@@ -5,7 +5,7 @@ go 1.27.2
 require (
 	github.com/coreos/go-oidc/v3 v3.19.0
 	github.com/jackc/pgx/v5 v5.11.0
-	golang.org/x/oauth2 v0.36.0
+	golang.org/x/oauth2 v0.38.0
 )
 
 require (
