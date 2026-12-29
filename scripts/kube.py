@@ -205,6 +205,13 @@ def wait_web():
     raise RuntimeError('Gateway readiness timed out')
 
 
+def matches_runtime_image(image, expected, cri):
+    # CRI can report any immutable alias of the same platform config when
+    # two independently built OCI indexes reference identical image layers.
+    return (image.split('@')[-1] in (cri['id'], expected)
+            or ('@sha256:' in image and image in (cri.get('repoDigests') or [])))
+
+
 def verify(refs, ids):
     refs, ids = workload_values(refs), workload_values(ids)
     for part, app in WORKLOADS.items():
@@ -224,7 +231,7 @@ def verify(refs, ids):
         for pod in pods:
             status = next(c for c in pod['status']['containerStatuses'] if c['name'] == app)
             if (container(pod, part)['image'] != refs[part] or not status['ready']
-                    or status['imageID'].split('@')[-1] not in (cri['id'], ids[part])):
+                    or not matches_runtime_image(status['imageID'], ids[part], cri)):
                 raise RuntimeError('Running image ID mismatch for ' + app)
 
 

@@ -3,7 +3,7 @@
 import argparse
 import fcntl
 import html
-from http.client import HTTPConnection, HTTPSConnection
+from http.client import HTTPConnection, HTTPSConnection, HTTPException
 import ssl
 import io
 import json
@@ -244,7 +244,16 @@ def rollout(client, base, refs, state_path, rollback, journal, receipt):
 
 
 def require_original_actor(client, receipt):
-    if 'actor' in receipt and receipt['actor'] != client.call('/me')['id']:
+    if 'actor' not in receipt:
+        return
+    try:
+        actor = client.call('/me')['id']
+    except (OSError, HTTPException):
+        # The local port forward reconnects after the gateway Pod is replaced.
+        # Retry only this identity read. A denied or changed identity must fail.
+        stack.wait_web()
+        actor = client.call('/me')['id']
+    if receipt['actor'] != actor:
         raise Refused('Use the original publisher account to reconcile this operation')
 
 
