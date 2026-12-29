@@ -3,7 +3,12 @@ import { ref, watch } from 'vue'
 import { Upload } from '@lucide/vue'
 import { label } from './navigation'
 
-const props = defineProps<{ project: string; original?: string; server?: string; ca?: string }>()
+const props = defineProps<{
+  project: string
+  original?: string
+  server?: string
+  ca?: string
+}>()
 const sealed = defineModel<string>('sealed', { required: true })
 const ready = defineModel<boolean>('ready', { required: true })
 const encrypt = ref(!!props.original)
@@ -16,6 +21,7 @@ const picker = ref<HTMLInputElement>()
 const choices = ref<string[]>([])
 const issue = ref('')
 const reading = ref(false)
+const dragging = ref(false)
 const limit = 1024 * 1024
 const tooBig = '配置不能超过 1 MiB|Configuration must be at most 1 MiB'
 const invalid =
@@ -70,11 +76,26 @@ function switchMode(value: boolean) {
   manual.value = value
   encrypt.value = false
 }
-async function importFile(event: Event) {
+function importFile(event: Event) {
   const control = event.target as HTMLInputElement
   const file = control.files?.[0]
   if (!file) return
   control.value = ''
+  void readFile(file)
+}
+function drop(event: DragEvent) {
+  dragging.value = false
+  const files = event.dataTransfer?.files
+  if (!files?.length) return
+  event.preventDefault()
+  if (files.length !== 1) {
+    clear()
+    issue.value = '请一次导入一个文件|Import one file at a time'
+    return
+  }
+  void readFile(files[0])
+}
+async function readFile(file: File) {
   clear()
   const id = revision
   if (file.size > limit) {
@@ -182,6 +203,9 @@ watch(
     <template v-else>
       <div class="bar">
         <strong>Kubeconfig</strong>
+        <button v-if="raw || reading || issue" type="button" @click="clear">
+          {{ label('清空|Clear') }}
+        </button>
         <input type="file" ref="picker" hidden @change="importFile" />
         <button type="button" @click="picker?.click()">
           <Upload />{{ label('导入文件|Choose file') }}
@@ -190,6 +214,10 @@ watch(
       <textarea
         v-model="raw"
         aria-label="Kubeconfig"
+        :class="{ dragging }"
+        @dragover.prevent="dragging = !!$event.dataTransfer?.types.includes('Files')"
+        @dragleave="dragging = false"
+        @drop="drop"
         required
         autocomplete="off"
         autocapitalize="off"
@@ -197,7 +225,7 @@ watch(
         rows="10"
         :placeholder="
           label(
-            '粘贴 YAML 或 JSON，或选择本地配置文件（最大 1 MiB）|Paste YAML or JSON, or choose a local file (up to 1 MiB)',
+            '粘贴 YAML 或 JSON，或拖放配置文件到这里（最大 1 MiB）|Paste YAML or JSON, or drop a config file here (up to 1 MiB)',
           )
         "
       />
@@ -221,7 +249,9 @@ watch(
         >{{ label('选择上下文|Select context') }}
         <select v-searchable v-model="address" name="address" required>
           <option disabled value="">{{ label('请选择|Select') }}</option>
-          <option v-for="name in choices" :key="name" :value="name">{{ name }}</option>
+          <option v-for="name in choices" :key="name" :value="name">
+            {{ name }}
+          </option>
         </select></label
       >
     </template>
@@ -258,6 +288,9 @@ watch(
 .kube .bar {
   margin: 0;
 }
+.kube .bar strong {
+  margin-right: auto;
+}
 .kube [hidden] {
   display: none;
 }
@@ -265,11 +298,34 @@ textarea {
   font:
     13px/1.5 ui-monospace,
     monospace;
+  background: var(--canvas);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  padding: 12px 14px;
+  border-radius: 8px;
+  min-width: 0;
   min-height: 170px;
   max-height: 40vh;
   resize: vertical;
   white-space: pre;
   width: 100%;
   overflow: auto;
+}
+textarea::placeholder {
+  color: var(--muted);
+  white-space: normal;
+}
+textarea:focus,
+textarea.dragging {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+textarea.dragging {
+  background: var(--active);
+}
+@media (max-width: 680px) {
+  textarea {
+    font-size: 16px;
+  }
 }
 </style>

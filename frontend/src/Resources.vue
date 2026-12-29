@@ -173,7 +173,9 @@ async function save() {
         <option value="true">{{ label('启用|Enabled') }}</option>
         <option value="false">{{ label('停用|Disabled') }}</option>
       </select>
-      <button :disabled="busy" :title="t('shell.retry')" @click="load"><RefreshCw /></button>
+      <button :disabled="busy" :title="t('shell.retry')" @click="load">
+        <RefreshCw />
+      </button>
       <button v-if="writable" class="primary" :disabled="busy || !!error" @click="edit()">
         <Plus />{{
           label(
@@ -262,6 +264,9 @@ async function save() {
   </template>
   <Modal
     v-if="draft"
+    :class="{
+      'cluster-import': !env && kind === 'kubernetes' && (!draft.id || rotate),
+    }"
     :title="title + ' · ' + label(draft.id ? '编辑|Edit' : '新增|Add')"
     :busy="saving"
     :error="issue"
@@ -290,7 +295,9 @@ async function save() {
               :disabled="!!draft.id"
               required
             >
-              <option value="" disabled>{{ label('请选择资源|Choose resource') }}</option>
+              <option value="" disabled>
+                {{ label('请选择资源|Choose resource') }}
+              </option>
               <option v-for="r in resources" :disabled="!r.enabled" :key="r.id" :value="r.id">
                 {{ r.name }} · {{ r.address }} ({{ r.kind }})
               </option>
@@ -375,6 +382,9 @@ async function save() {
   >
 </template>
 <style scoped>
+.cluster-import {
+  width: min(760px, 94vw);
+}
 .identity {
   overflow-wrap: anywhere;
 }
