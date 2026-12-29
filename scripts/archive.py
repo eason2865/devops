@@ -41,7 +41,9 @@ def archive(artifact, restore=None):
     if restore is not None:
         with restore.open('xb') as output:
             output.write(data)
-    print('Verified s3://devops-artifacts/' + artifact.key)
+    location = 's3://' + target['Bucket'] + '/' + artifact.key
+    print('Verified', location)
+    return location
 
 
 def main():

@@ -9,8 +9,8 @@ from deliver import Client
 from kube import ROOT
 
 
-def credential(name):
-    folder = Path(os.environ.get('DEVOPS_TOOLS_SECRETS', ROOT / '.local/tools/secrets'))
+def credential(name, folder=None):
+    folder = folder or Path(os.environ.get('DEVOPS_TOOLS_SECRETS', ROOT / '.local/tools/secrets'))
     path = folder / name
     if path.is_symlink() or not path.is_file() or path.stat().st_mode & 0o077:
         raise ValueError('Expected a private credential file: ' + name)
@@ -26,19 +26,24 @@ class Artifact:
     run: str
     digest: str
     data: bytes
+    template: str = ''
 
     @property
     def key(self):
         return f'projects/{self.project}/runs/{self.run}/{self.digest}.zip'
 
 
-def checked(project, run):
-    if min(project, run) < 1:
-        raise ValueError('Project and run IDs must be positive')
+def publisher():
     token = sys.stdin.readline().strip()
     if not token.startswith('pat_'):
         raise ValueError('Pass the project publisher PAT on stdin')
-    client = Client(token)
+    return Client(token)
+
+
+def checked(project, run, client=None):
+    if min(project, run) < 1:
+        raise ValueError('Project and run IDs must be positive')
+    client = client or publisher()
     base = '/projects/' + str(project)
     # This server-side filter enforces the latest quality result and requires
     # release.create. The download independently enforces artifact.download.
@@ -49,4 +54,21 @@ def checked(project, run):
     digest = sha256(data).hexdigest()
     if 'sha256:' + digest != entry['artifact_digest']:
         raise ValueError('Build artifact digest mismatch')
-    return Artifact(str(project), str(run), digest, data)
+    return Artifact(str(project), str(run), digest, data, entry['template_ref'])
+
+
+def approved(client, project, release):
+    if min(project, release) < 1:
+        raise ValueError('Project and release IDs must be positive')
+    path = f'/projects/{project}/releases'
+    plan = next((p for p in client.entries(path) if p['id'] == str(release)), None)
+    if (not plan or plan['target'] != 'staging' or plan['status'] != 'approved'
+            or plan['check_status'] != 'passed' or not plan['cd_ready']
+            or not plan['reviewed_by'] or plan['reviewed_by'] == plan['created_by']):
+        raise ValueError('Expected an approved staging release and a current passing check')
+    artifact = checked(project, int(plan['run_id']), client)
+    # The release download re-evaluates the server-side gate independently.
+    if ('sha256:' + artifact.digest != plan['artifact_digest']
+            or client.call(f'{path}/{release}/download') != artifact.data):
+        raise ValueError('The release and retained artifact do not match')
+    return artifact

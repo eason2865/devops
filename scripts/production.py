@@ -15,6 +15,7 @@ import uuid
 
 from deliver import Client, GateRejected, check_environment
 from kube import ROOT
+from deployment_credentials import credentials
 
 MARK = 'delivery.devops.local/operation'
 TERMINAL = ('done', 'rolled_back', 'failed')
@@ -225,7 +226,7 @@ def approved(client, target, release, *, recovery=False):
             'Approved production plan required')
     target.validate(plan.get('image', ''))
     config = target.config
-    check_environment(client, target.base, plan,
+    target.environment = check_environment(client, target.base, plan,
                       dict(kind='kubernetes', address=config['context'], namespace=config['namespace'],
                            environment_id=config.get('environment_id', '')), recovery=recovery)
     return plan
@@ -247,6 +248,12 @@ def run(client, target, release, rollback=False):
     # Match the immutable coordinates before contacting Kubernetes. A revoked
     # gate must still allow the original operation to reconcile or roll back.
     plan = approved(client, target, release, recovery=True)
+    with credentials(client, target, release, target.environment):
+        return execute(client, target, release, rollback, actor, plan)
+
+
+def execute(client, target, release, rollback, actor, plan):
+    config = target.config
     stable = target.get('stable')
     state = target.operation(stable)
     scope = fingerprint(config)

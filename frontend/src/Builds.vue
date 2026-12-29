@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ListPager from './ListPager.vue'
+import { withSearch } from './usePages'
+import { useCursorPages } from './useCursorPages'
 import CellText from './CellText.vue'
 import { permits, type BuildOptions } from './api'
 import { t, locale, translateError } from './i18n'
@@ -46,8 +49,8 @@ function showLog(id: string, stage = '') {
 const pipelines = ref<Pipeline[]>([])
 const selectedPipeline = ref('')
 const available = computed(() => pipelines.value.some((item) => item.id === selectedPipeline.value))
-const cursors = ref([''])
-const next = ref('')
+const history = useCursorPages()
+const query = ref('')
 const error = ref('')
 const receipt = ref<{ id: string; canceled: boolean }>()
 const loading = ref(false)
@@ -99,17 +102,25 @@ async function load(silent = false) {
   loading.value = true
   if (!silent && !rows.value.length) error.value = ''
   try {
-    const result = await page<Run>(scoped(path + '/runs'), cursors.value.at(-1), controller.signal)
+    const result = await page<Run>(
+      withSearch(scoped(path + '/runs'), query.value),
+      history.cursor.value,
+      controller.signal,
+    )
     if (version !== loadVersion) return
+    if (!history.accept(result)) {
+      rows.value = []
+      await load()
+      return
+    }
     rows.value = result.items
-    next.value = result.next_cursor
     error.value = ''
   } catch (err) {
     if (version !== loadVersion || controller.signal.aborted) return
     error.value = explain(err)
     if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
       rows.value = []
-      next.value = ''
+      history.reset()
       receipt.value = undefined
       action.value = undefined
       logRun.value = undefined
@@ -122,7 +133,7 @@ async function load(silent = false) {
     if (
       version === loadVersion &&
       !controller.signal.aborted &&
-      (active || cursors.value.length === 1)
+      (active || history.pageNumber.value === 1)
     ) {
       timer = window.setTimeout(
         () => {
@@ -133,11 +144,9 @@ async function load(silent = false) {
     }
   }
 }
-function navigate(forward: boolean) {
+function navigate(target: number) {
   receipt.value = undefined
-  if (forward) cursors.value.push(next.value)
-  else cursors.value.pop()
-  next.value = ''
+  if (!history.jump(target)) return
   rows.value = []
   void load()
 }
@@ -160,7 +169,7 @@ async function applyAction() {
       reason: reason.value.trim(),
     })
     receipt.value = { id: result.id, canceled: target.kind === 'cancel' }
-    if (target.kind === 'rerun') cursors.value = ['']
+    if (target.kind === 'rerun') history.reset()
     action.value = undefined
     await load()
   } catch (err) {
@@ -206,7 +215,7 @@ async function run() {
         : {}),
     })
     receipt.value = { id: result.id, canceled: false }
-    cursors.value = ['']
+    history.reset()
     open.value = false
     if (pipelineId.value && pipelineId.value !== selectedPipeline.value)
       pipelineId.value = selectedPipeline.value
@@ -222,10 +231,19 @@ async function run() {
     busy.value = false
   }
 }
+watch(query, () => {
+  loadVersion++
+  clearTimeout(timer)
+  history.reset()
+  rows.value = []
+  error.value = ''
+  receipt.value = undefined
+  loading.value = true
+  timer = window.setTimeout(() => void load(), 220)
+})
 watch(pipelineId, () => {
   rows.value = []
-  cursors.value = ['']
-  next.value = ''
+  history.reset()
   action.value = undefined
   logRun.value = undefined
   open.value = false
@@ -260,6 +278,7 @@ onBeforeUnmount(() => {
   <PipelineFilter
     :project
     :snapshots="rows"
+    v-model:search="query"
     v-model="pipelineId"
     :disabled="busy"
     @update:model-value="receipt = undefined"
@@ -369,20 +388,26 @@ onBeforeUnmount(() => {
   </section>
   <section v-else-if="!error" class="card empty" role="status">
     <Hammer />
-    <h2>{{ loading ? t('runs.loading') : t('runs.empty') }}</h2>
-    <p v-if="!loading && !project.builds_paused">
+    <h2>
+      {{
+        loading
+          ? t('runs.loading')
+          : query.trim()
+            ? label('没有匹配的构建|No matching builds')
+            : t('runs.empty')
+      }}
+    </h2>
+    <p v-if="!loading && !query.trim() && !project.builds_paused">
       {{ canStart ? t('runs.choose') : t('runs.ask') }}
     </p>
   </section>
-  <div class="actions" v-if="next || cursors.length > 1">
-    <button :disabled="loading || cursors.length === 1" @click="navigate(false)">
-      {{ t('workspace.previous') }}
-    </button>
-    <span class="page-index" aria-current="page">{{
-      t('workspace.page', { n: cursors.length })
-    }}</span>
-    <button :disabled="loading || !next" @click="navigate(true)">{{ t('workspace.next') }}</button>
-  </div>
+  <ListPager
+    cursor
+    :model-value="history.pageNumber.value"
+    :pages="history.knownPages.value"
+    @update:model-value="navigate"
+    :disabled="loading || busy"
+  />
   <RunLog
     v-if="logRun && permits(project, 'pipeline.view')"
     :key="logRun"

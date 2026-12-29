@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ListPager from './ListPager.vue'
+import { useLocalPages } from './useLocalPages'
 import { label } from './navigation'
 import CellText from './CellText.vue'
 import { usePages } from './usePages'
@@ -14,7 +16,6 @@ const props = defineProps<{ me: User; projects: Project[] }>()
 const emit = defineEmits<{ refresh: [] }>()
 type Entry = Pick<Project, 'id' | 'name' | 'slug'> & { maintainers?: string[] }
 const query = ref('')
-const currentPage = ref(0)
 const directory = usePages<Entry>(
   () => '/admin/projects?' + new URLSearchParams({ q: query.value.trim() }),
 )
@@ -26,9 +27,10 @@ function refreshDirectory() {
   void directory.load()
 }
 watch(query, () => {
-  currentPage.value = 0
   if (!props.me.is_admin) return
   window.clearTimeout(debounce)
+  directory.reset()
+  loading.value = true
   debounce = window.setTimeout(refreshDirectory, 250)
 })
 if (props.me.is_admin) refreshDirectory()
@@ -42,21 +44,11 @@ const matches = computed(() =>
     (p.name + ' ' + p.slug).toLowerCase().includes(query.value.trim().toLowerCase()),
   ),
 )
+const { pageRows, pageNumber, pageCount } = useLocalPages(() => matches.value, [query])
 const filtered = computed<Entry[]>(() =>
-  props.me.is_admin
-    ? directory.items.value
-    : matches.value.slice(currentPage.value * 20, currentPage.value * 20 + 20),
+  props.me.is_admin ? directory.items.value : pageRows.value,
 )
-const previous = computed(() =>
-  props.me.is_admin ? directory.previous.value : currentPage.value > 0,
-)
-const more = computed(() =>
-  props.me.is_admin ? !!directory.next.value : (currentPage.value + 1) * 20 < matches.value.length,
-)
-function navigate(forward: boolean) {
-  if (props.me.is_admin) void directory.load(forward ? 'next' : 'previous')
-  else currentPage.value += forward ? 1 : -1
-}
+const paged = computed(() => (props.me.is_admin ? directory.knownPages.value : pageCount.value) > 1)
 function roleNames(id: string) {
   if (props.me.is_admin) return t('shell.admin')
   const p = mine.value.get(id)
@@ -166,7 +158,7 @@ function canEdit(id: string) {
     <h2>
       {{ me.is_admin ? t('projects.all') : label('我的项目|My projects') }}
       <span v-if="!loading && !loadError" class="count">{{
-        more || previous ? t('workspace.pageCount', { count: filtered.length }) : filtered.length
+        paged ? t('workspace.pageCount', { count: filtered.length }) : filtered.length
       }}</span>
     </h2>
     <div class="actions">
@@ -241,15 +233,15 @@ function canEdit(id: string) {
       {{ me.is_admin ? t('projects.adminHint') : t('projects.join') }}
     </p>
   </section>
-  <div class="actions" v-if="more || previous">
-    <button :disabled="!previous" @click="navigate(false)">
-      {{ t('workspace.previous') }}</button><span class="page-index" aria-current="page">{{
-      t('workspace.page', { n: me.is_admin ? directory.pageNumber.value : currentPage + 1 })
-    }}</span
-    ><button :disabled="!more" @click="navigate(true)">
-      {{ t('workspace.next') }}
-    </button>
-  </div>
+  <ListPager
+    v-if="me.is_admin"
+    cursor
+    :model-value="directory.pageNumber.value"
+    :pages="directory.knownPages.value"
+    @update:model-value="directory.load"
+    :disabled="loading"
+  />
+  <ListPager v-else v-model="pageNumber" :pages="pageCount" />
   <Modal v-if="open && me.is_admin" :title="t('projects.new')" :busy :error @close="open = false">
     <form @submit.prevent="create">
       <fieldset :disabled="busy">

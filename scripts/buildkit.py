@@ -33,13 +33,27 @@ def bundle(artifact):
     return data, report['tag']
 
 
-def export(artifact, part, output, builder, layout=None):
+def ensure_builder(builder, *, local_only=False):
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', builder):
+        raise ValueError('Invalid builder name')
     info = runner.output('docker', 'buildx', 'inspect', builder)
     if not re.search(r'^Driver:\s+docker-container\s*$', info, re.M):
         raise ValueError('A dedicated docker-container builder is required')
+    if local_only:
+        if not re.search(r'^Status:[ \t]+running$', info, re.M):
+            raise ValueError('Start the dedicated builder before offline publication')
+        nodes = re.findall(r'^Endpoint:[ \t]+(\S+)', info, re.M)
+        if len(nodes) != 1 or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', nodes[0]):
+            raise ValueError('Expected a single local Docker context')
+        endpoint = runner.output('docker', 'context', 'inspect', nodes[0],
+                                 '--format', '{{.Endpoints.docker.Host}}')
+        if not endpoint.startswith('unix://'):
+            raise ValueError('The toolchain requires a local Docker socket')
+
+
+def export(data, tag, part, output, builder, layout=None):
     if os.path.lexists(output):
         raise FileExistsError(output)
-    data, tag = bundle(artifact)
     with tempfile.TemporaryDirectory(dir=output.parent) as tmp:
         directory = Path(tmp)
         runner.unpack_bundle(data, directory)
@@ -60,12 +74,16 @@ def export(artifact, part, output, builder, layout=None):
                     raise ValueError('Expected a pinned nginx base and a local OCI image layout')
                 source = f'gateway-base=oci-layout://{layout.resolve()}@{match[1]}'
                 extra = ['--build-context', source, '--build-arg', 'NGINX_BASE=gateway-base']
+        # File modification times and image metadata must survive retries.
+        for path in context.rglob('*'):
+            os.utime(path, (0, 0))
         image = directory / 'image.tar'
         # The reviewed operator Dockerfile is outside the job's build context.
         reference = f'devops-{part}:{tag}'
         with image.open('xb') as stream:
             subprocess.run(['docker', 'buildx', 'build', '--builder', builder, '--network=none',
-                            '--output=type=docker,dest=-', '--tag', reference, *extra,
+                            '--build-arg', 'SOURCE_DATE_EPOCH=0', '--output=type=docker,dest=-',
+                            '--tag', reference, *extra,
                             '--file', ROOT / part / 'Dockerfile', context],
                            stdout=stream, check=True, timeout=300)
         if not image.stat().st_size:
@@ -85,13 +103,12 @@ def main():
     args = parser.parse_args()
     if args.nginx_layout is not None and args.component != 'frontend':
         parser.error('--nginx-layout only applies to frontend')
-    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', args.builder):
-        parser.error('Invalid builder name')
     artifact = checked(args.project, args.run)
     runner.prepare()
     with (runner.STATE / 'runner.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        export(artifact, args.component, args.output, args.builder, args.nginx_layout)
+        ensure_builder(args.builder)
+        export(*bundle(artifact), args.component, args.output, args.builder, args.nginx_layout)
 
 
 if __name__ == '__main__':

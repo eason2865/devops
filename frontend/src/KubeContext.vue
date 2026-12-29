@@ -3,6 +3,12 @@ import { ref, watch } from 'vue'
 import { Upload } from '@lucide/vue'
 import { label } from './navigation'
 
+const props = defineProps<{ project: string; original?: string; server?: string; ca?: string }>()
+const sealed = defineModel<string>('sealed', { required: true })
+const ready = defineModel<boolean>('ready', { required: true })
+const encrypt = ref(!!props.original)
+const message = ref('')
+const identity = ref('')
 const address = defineModel<string>({ required: true })
 const manual = ref(false)
 const raw = ref('')
@@ -15,6 +21,43 @@ const tooBig = '配置不能超过 1 MiB|Configuration must be at most 1 MiB'
 const invalid =
   '无法识别 Kubeconfig，请检查格式、上下文名称和集群引用。|Invalid kubeconfig. Check the format, context names and cluster references.'
 let revision = 0
+let source: Parameters<typeof import('./sealConfig').sealConfig>[0] | undefined
+let attempt = 0
+watch(
+  [address, encrypt],
+  async ([context, enabled]) => {
+    const id = ++attempt
+    sealed.value = message.value = identity.value = ''
+    ready.value = !enabled
+    if (!context || !enabled || !source) return
+    if (props.original && props.original !== context) {
+      message.value = '请选择原集群上下文|Choose the original context'
+      return
+    }
+    try {
+      const { sealConfig } = await import('./sealConfig')
+      if (id !== attempt) return
+      const result = await sealConfig(source, context, props.project)
+      if (id !== attempt) return
+      if (props.server && (result.server !== props.server || result.ca !== props.ca)) {
+        message.value =
+          '集群地址或 CA 已改变，请登记新集群|Server or CA changed. Register a new cluster.'
+        return
+      }
+      identity.value = result.server + ' · CA SHA-256 ' + result.ca
+      sealed.value = result.sealed
+      ready.value = true
+    } catch (error) {
+      if (id !== attempt) return
+      message.value =
+        error instanceof RangeError
+          ? '所选凭据过大|Selected credentials are too large'
+          : '无法加密。请检查部署公钥和 HTTPS 地址，使用内嵌 CA 和令牌或客户端证书与私钥。|Cannot encrypt. Check the deployment key, HTTPS endpoint, embedded CA and token or client certificate and key.'
+    }
+  },
+  { flush: 'sync' },
+)
+
 function clear() {
   revision++
   issue.value = raw.value = address.value = ''
@@ -25,6 +68,7 @@ function switchMode(value: boolean) {
   if (value === manual.value) return
   clear()
   manual.value = value
+  encrypt.value = false
 }
 async function importFile(event: Event) {
   const control = event.target as HTMLInputElement
@@ -51,10 +95,11 @@ async function importFile(event: Event) {
   }
 }
 
-// Extract deployment context names locally. Never forward YAML or parser diagnostics.
+// Do not send YAML or parser diagnostics to the API.
 watch(
   raw,
   (text, _, cleanup) => {
+    source = undefined
     const id = ++revision
     address.value = issue.value = ''
     choices.value = []
@@ -94,12 +139,16 @@ watch(
           names.push(name)
         }
         if (!names.length) throw Error()
+        source = data
         choices.value = names
-        address.value = names.includes(data['current-context'])
-          ? data['current-context']
-          : names.length === 1
-            ? names[0]
-            : ''
+        address.value =
+          props.original && names.includes(props.original)
+            ? props.original
+            : names.includes(data['current-context'])
+              ? data['current-context']
+              : names.length === 1
+                ? names[0]
+                : ''
       } catch {
         if (id === revision) issue.value = invalid
       } finally {
@@ -113,7 +162,7 @@ watch(
 </script>
 <template>
   <div class="kube">
-    <div class="modes">
+    <div v-if="!original" class="modes">
       <button type="button" :aria-pressed="!manual" @click="switchMode(false)">
         {{ label('导入 Kubeconfig|Import kubeconfig') }}
       </button>
@@ -152,11 +201,20 @@ watch(
           )
         "
       />
+      <label v-if="!original" class="opt"
+        ><input type="checkbox" v-model="encrypt" name="encrypt" />{{
+          label('加密保存生产部署凭据|Encrypt and save production credentials')
+        }}</label
+      >
       <small>{{
         label(
-          '仅在浏览器解析，保存所选上下文名称。部署端需配置同名上下文和凭据。|Parsed in your browser. Only the selected context name is saved. Configure matching credentials on the deployment host.',
+          encrypt
+            ? '只加密所选上下文的内嵌凭据，解密私钥留在部署机。|Only embedded credentials for the selected context are encrypted. The private key stays on the deployment host.'
+            : '仅保存上下文名称，部署端需配置同名上下文。|Save the context name only. Configure it on the deployment host.',
         )
       }}</small>
+      <small v-if="identity" class="identity">{{ identity }}</small>
+      <p v-if="message" role="alert" class="error">{{ label(message) }}</p>
       <p v-if="issue" role="alert" class="error">{{ label(issue) }}</p>
       <small v-else-if="reading" role="status">{{ label('正在解析…|Reading…') }}</small>
       <label v-else-if="choices.length"
@@ -170,6 +228,18 @@ watch(
   </div>
 </template>
 <style scoped>
+.opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.opt input {
+  width: 16px;
+  height: 16px;
+}
+.identity {
+  overflow-wrap: anywhere;
+}
 .kube {
   display: grid;
   gap: 10px;

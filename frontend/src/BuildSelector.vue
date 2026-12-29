@@ -1,10 +1,11 @@
 <script setup lang="ts">
+import type { RemoteOptions } from './useChoicePages'
 import type { Run } from './api'
-import { locale, t } from './i18n'
+import { locale, t, translateError } from './i18n'
 import { pipelineName } from './stages'
 import { label } from './navigation'
 
-defineProps<{ runs: Run[]; selected?: Run; verified?: boolean }>()
+defineProps<{ runs: Run[]; selected?: Run; verified?: boolean; remote: RemoteOptions }>()
 const runId = defineModel<string>({ required: true })
 
 function shortName(run: Run) {
@@ -23,13 +24,26 @@ function shortSource(source: string) {
         ? label('复检通过的构建|Build with a passing check')
         : label('成功构建|Successful build')
     }}
-    <select v-searchable name="run_id" v-model="runId" required>
-      <option value="" disabled>{{ label('选择构建|Choose a build') }}</option>
+    <select v-searchable="remote" name="run_id" v-model="runId" required>
+      <option value="" disabled>
+        {{
+          remote.query.trim()
+            ? label('筛选|Filter') + ' · ' + remote.query
+            : label('选择构建|Choose a build')
+        }}
+      </option>
       <option v-for="run in runs" :key="run.id" :value="run.id">
         #{{ run.id }} · {{ shortName(run) }} · {{ shortSource(run.source_ref) }}
       </option>
     </select>
   </label>
+  <small v-if="remote.error" role="alert">
+    {{ translateError(remote.error) }}
+    <button type="button" @click="remote.search(remote.query)">{{ t('shell.retry') }}</button>
+  </small>
+  <small v-else-if="remote.active && !remote.loading && !runs.length" role="status">{{
+    label('没有匹配的构建|No matching builds')
+  }}</small>
   <div v-if="selected" class="selection" aria-live="polite">
     <strong
       >{{ pipelineName(selected.pipeline_id, selected.pipeline_name)

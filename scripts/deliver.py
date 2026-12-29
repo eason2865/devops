@@ -129,6 +129,7 @@ def check_environment(client, base, plan, destination, *, recovery=False):
     if not recovery and (not item['enabled'] or item['version'] != plan['environment_version']
                          or item['name'] != plan['environment_name']):
         raise Refused('The approved environment is disabled or has changed')
+    return item
 
 
 def staging_target(project, kind, plan, site_target):

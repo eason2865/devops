@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ListPager from './ListPager.vue'
 import CellText from './CellText.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { Copy, KeyRound, Trash2, Pencil, RefreshCw, Search } from '@lucide/vue'
@@ -22,7 +23,7 @@ const endpoint = '/me/tokens'
 const query = ref(''),
   status = ref('')
 const list = useFilteredPages<Token>(endpoint, () => ({ q: query.value, status: status.value }))
-const { items, loading, next, previous, error } = list
+const { items, loading, error } = list
 const mode = ref<'edit' | 'new' | 'issued' | 'delete'>()
 const busy = ref(false)
 const failure = ref('')
@@ -254,15 +255,13 @@ onBeforeUnmount(() => {
       )
     }}
   </p>
-  <div v-if="previous || next" class="actions">
-    <button :disabled="loading || !previous" @click="list.load('previous')">
-      {{ t('workspace.previous') }}</button><span class="page-index" aria-current="page">{{
-      t('workspace.page', { n: list.pageNumber.value })
-    }}</span>
-    <button :disabled="loading || !next" @click="list.load('next')">
-      {{ t('workspace.next') }}
-    </button>
-  </div>
+  <ListPager
+    cursor
+    :model-value="list.pageNumber.value"
+    :pages="list.knownPages.value"
+    @update:model-value="list.load"
+    :disabled="loading || busy"
+  />
   <Teleport to="body">
     <Modal
       v-if="mode"

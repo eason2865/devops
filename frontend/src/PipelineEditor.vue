@@ -35,7 +35,7 @@ const canRun = computed(
 const archived = ref(false)
 const query = ref('')
 const pages = usePages<Pipeline>(() => endpoint + (archived.value ? '?archived=true' : ''))
-const { items, loading, error, previous, next, load, pageNumber } = pages
+const { items, loading, error, knownPages, load, pageNumber } = pages
 const source = computed(() => items.value.find((item) => item.id === 'default'))
 const visible = computed(() =>
   items.value.filter((item) =>
@@ -226,15 +226,14 @@ onBeforeUnmount(() => {
       {{ loading ? t('shell.loading') : label('没有符合条件的流水线|No matching pipelines') }}
     </section>
     <ListPager v-if="!archived" v-model="activePage" :pages="pageCount" :disabled="loading" />
-    <div v-else-if="previous || next" class="actions paging">
-      <button :disabled="!previous || loading" @click="load('previous')">
-        {{ t('workspace.previous') }}
-      </button>
-      <span class="page-index" aria-current="page">{{
-        t('workspace.page', { n: pageNumber })
-      }}</span>
-      <button :disabled="!next || loading" @click="load('next')">{{ t('workspace.next') }}</button>
-    </div>
+    <ListPager
+      v-else
+      cursor
+      :model-value="pageNumber"
+      :pages="knownPages"
+      @update:model-value="load"
+      :disabled="loading"
+    />
     <Modal
       v-if="more"
       :title="pipelineName(more.id, more.name)"

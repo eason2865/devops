@@ -6,7 +6,7 @@ DevOps is a bilingual CI/CD console for a trusted local Kubernetes environment. 
 
 ## Start locally
 
-Use a single-node Docker Desktop Kubernetes cluster with context `docker-desktop`, node `desktop-control-plane`, native sidecar support, a default StorageClass and the local Docker engine. Install Git, Bash, Make, Python 3.10+, Go as specified in [go.mod](backend/go.mod), Node.js 24, pnpm 11 and kubectl with Kustomize. The local driver requires macOS or Linux.
+Use a single-node Docker Desktop Kubernetes cluster with context `docker-desktop`, node `desktop-control-plane`, native sidecar support, a default StorageClass and the local Docker engine. Install Git, Bash, Make, OpenSSL, Python 3.10+, Go as specified in [go.mod](backend/go.mod), Node.js 24, pnpm 11 and kubectl with Kustomize. The local driver requires macOS or Linux.
 
 ```sh
 make verify contract guards manifests
@@ -40,7 +40,8 @@ python3 scripts/deliver.py 1 1 --rollback < "$PUBLISHER_TOKEN_FILE"
 - The API and worker run the same backend image with different commands and database credentials. Ephemeral build Jobs use a separate toolchain image. The operator binds trusted sources and promotes the approved artifacts using Docker and kubectl. Never bind an untrusted repository. Keep the local archives, build receipts and Docker images for as long as rollback is required.
 - Admins can create ordinary accounts and rotate their console credentials in Users. New accounts have no project access until a maintainer assigns roles. Resetting a credential revokes all active sessions and personal tokens for that user.
 - From Projects, edit a project to rename it or pause new builds and reruns. Existing jobs continue and remain cancelable.
-- Each project can have multiple CI and CD pipelines. Bind one main repository and up to eight additional repositories. Drag stages, add parallel tasks and double-click a task to set its name, timeout and non-secret parameters. Filter runs, artifacts and checks by CI pipeline.
+- Each project can have multiple CI and CD pipelines. Bind one main repository and up to eight additional repositories. Drag stages, add parallel tasks and double-click a task to set its name, timeout and non-secret parameters. Filter runs, artifacts and checks by CI pipeline. Filter releases and deployments by both CI and CD. A single build can have pending requests for different environments.
+- Paste or import a Kubeconfig under Resources. By default only the context name is saved. Optionally encrypt the selected credentials in the browser for [production rollouts](docs/production.zh-CN.md). Back up the operator key in `.local/k8s/secrets/deployment.pem` separately from the database.
 - Register clusters or VMs under Resources. Configure environments under Releases and assign each named CD pipeline an environment. Select an eligible build at release time. Service health shows authorized workloads, Pods, node names and warnings.
 - Run history includes the last 16 KiB per stage for new builds. Release requests, approval, staging downloads and successful deployment reports require the latest check of the exact artifact to pass. Retrying an interrupted rollout reconciles the saved Pod templates before reporting the outcome.
 - Use the local staging driver or an operator-run [Kubernetes production rollout](docs/production.zh-CN.md) with an approved OCI digest, a canary replica and readiness-based rollback.

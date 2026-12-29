@@ -32,7 +32,7 @@ func Database(ctx context.Context, mode string) (*pgxpool.Pool, error) {
 
 	// Rollback images still require revision 1. New images accept compatible
 	// additions but must see every migration in their own required prefix.
-	const required = 30
+	const required = 32
 	var ready bool
 	err = p.QueryRow(ctx, `
 		SELECT (SELECT count(*)=1 AND min(revision)=1 FROM schema_revision)

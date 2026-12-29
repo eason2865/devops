@@ -1,6 +1,9 @@
 <script setup lang="ts">
+import ListPager from './ListPager.vue'
 import CellText from './CellText.vue'
-import { onBeforeUnmount, watch, ref } from 'vue'
+import { useDeliveryFilters } from './usePipelineFilter'
+import DeliveryFilters from './DeliveryFilters.vue'
+import { onBeforeUnmount, watch } from 'vue'
 import type { CDPipeline, DeliverySnapshot } from './CDPipelines.vue'
 import { pipelineName } from './stages'
 import { CircleCheck, CircleX, RefreshCw, Rocket } from '@lucide/vue'
@@ -25,31 +28,26 @@ interface Deployment extends DeliverySnapshot {
 
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ project: Project }>()
-const filter = ref('')
+const { pipelineId, filter, scoped } = useDeliveryFilters()
 const choices = usePages<CDPipeline>(() => '/projects/' + props.project.id + '/cd_pipelines')
 const deliveryName = (row: Deployment) =>
   !row.cd_id || row.cd_id === 'default' ? label('默认发布|Default release') : row.cd_name
-const { items, next, previous, error, loading, reset, load, pageNumber } = usePages<Deployment>(
-  () =>
-    '/projects/' +
-    props.project.id +
-    '/deployments' +
-    (filter.value ? '?cd_id=' + encodeURIComponent(filter.value) : ''),
+const { items, knownPages, error, loading, reset, load, pageNumber } = usePages<Deployment>(() =>
+  scoped('/projects/' + props.project.id + '/deployments'),
 )
 function refresh() {
   void load()
   void choices.load('poll')
 }
-function applyFilter() {
+watch([pipelineId, filter], () => {
   reset()
   void load()
-}
+})
 watch(
   () => props.project.id,
   () => {
     reset()
     choices.reset()
-    filter.value = ''
     void load()
     void choices.load()
   },
@@ -70,21 +68,13 @@ onBeforeUnmount(() => {
       </p>
     </div>
     <div class="actions">
-      <select
-        v-searchable
-        v-if="choices.items.value.length || filter"
-        class="cd-select"
-        :aria-label="label('筛选 CD 流水线|Filter CD pipelines')"
-        v-model="filter"
-        name="cd_filter"
-        @change="applyFilter"
-      >
-        <option value="">{{ label('全部 CD 流水线|All CD pipelines') }}</option>
-        <option value="default">{{ label('默认发布|Default release') }}</option>
-        <option v-for="line in choices.items.value" :key="line.id" :value="line.id">
-          {{ line.name }}
-        </option>
-      </select>
+      <DeliveryFilters
+        :project
+        :lines="choices.items.value"
+        :snapshots="items"
+        v-model:pipeline="pipelineId"
+        v-model:cd="filter"
+      />
       <button :disabled="loading" @click="refresh"><RefreshCw />{{ label('刷新|Refresh') }}</button>
     </div>
   </div>
@@ -169,20 +159,16 @@ onBeforeUnmount(() => {
       }}</time>
     </article>
   </section>
-  <div v-if="previous || next" class="actions">
-    <button :disabled="!previous || loading" @click="load('previous')">
-      {{ t('workspace.previous') }}
-    </button>
-    <span class="page-index" aria-current="page">{{ t('workspace.page', { n: pageNumber }) }}</span>
-    <button :disabled="!next || loading" @click="load('next')">{{ t('workspace.next') }}</button>
-  </div>
+  <ListPager
+    cursor
+    :model-value="pageNumber"
+    :pages="knownPages"
+    @update:model-value="load"
+    :disabled="loading"
+  />
 </template>
 
 <style scoped>
-.cd-select {
-  max-width: min(240px, 100%);
-  width: auto;
-}
 .secondary small {
   display: block;
   margin-top: 3px;

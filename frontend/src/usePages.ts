@@ -1,47 +1,49 @@
-import { computed, ref, shallowRef } from 'vue'
+import { ref, shallowRef } from 'vue'
 import { explain, page } from './api'
+import { useCursorPages, type PageTarget } from './useCursorPages'
+
+export function withSearch(path: string, query: string) {
+  const q = query.trim()
+  return q ? path + (path.includes('?') ? '&' : '?') + new URLSearchParams({ q }) : path
+}
 
 // Clear old rows and abort stale requests before changing page or project.
 export function usePages<T>(url: () => string, include: (row: T) => boolean = () => true) {
   const items = shallowRef<T[]>([])
-  const cursors = ref([''])
-  const next = ref('')
+  const history = useCursorPages()
   const loading = ref(false)
   const error = ref('')
   let controller: AbortController | undefined
   function reset() {
     controller?.abort()
-    cursors.value = ['']
-    next.value = error.value = ''
+    history.reset()
+    error.value = ''
     items.value = []
     loading.value = false
   }
-  async function load(direction: 'next' | 'previous' | 'refresh' | 'poll' = 'refresh') {
+  async function load(direction: PageTarget = 'refresh') {
+    if (!history.jump(direction)) return
     controller?.abort()
     controller = new AbortController()
     const { signal } = controller
-    if (direction === 'next' && next.value) cursors.value.push(next.value)
-    if (direction === 'previous' && cursors.value.length > 1) cursors.value.pop()
     loading.value = true
     if (direction !== 'poll') {
       items.value = []
-      error.value = next.value = ''
+      error.value = ''
     }
     try {
-      const result = await page<T>(url(), cursors.value.at(-1), signal)
-      if (signal.aborted) return
-      // The last row may disappear while this page is open.
-      if (!result.items.length && !result.next_cursor && cursors.value.length > 1) {
-        await load('previous')
+      const path = url()
+      while (!signal.aborted) {
+        const result = await page<T>(path, history.cursor.value, signal)
+        if (signal.aborted) return
+        if (!history.accept(result)) continue
+        error.value = ''
+        items.value = result.items.filter(include)
         return
       }
-      error.value = ''
-      items.value = result.items.filter(include)
-      next.value = result.next_cursor
     } catch (err) {
       if (!signal.aborted) {
         items.value = []
-        next.value = ''
         error.value = explain(err)
       }
     } finally {
@@ -50,9 +52,10 @@ export function usePages<T>(url: () => string, include: (row: T) => boolean = ()
   }
   return {
     items,
-    next,
-    pageNumber: computed(() => cursors.value.length),
-    previous: computed(() => cursors.value.length > 1),
+    next: history.next,
+    previous: history.previous,
+    pageNumber: history.pageNumber,
+    knownPages: history.knownPages,
     loading,
     error,
     load,

@@ -230,6 +230,21 @@ func list(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 			query += " AND pipeline_id=$" + strconv.Itoa(len(args))
 		}
 	}
+	q := values.Get("q")
+	if len(values["q"]) > 1 || !utf8.ValidString(q) || utf8.RuneCountInString(q) > 200 || strings.ContainsRune(q, 0) {
+		return nil, api.Fail(400, "invalid_query", "请检查构建搜索条件")
+	}
+	if words := strings.Fields(q); len(words) > 0 {
+		// Match literal substrings, including '%' and '_', across all eligible runs.
+		escape := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+		for i, word := range words {
+			words[i] = "%" + escape.Replace(word) + "%"
+		}
+		args = append(args, words)
+		query += ` AND concat_ws(' ', '#' || id::text,
+			CASE WHEN pipeline_id IS NULL THEN 'Default pipeline 默认流水线' ELSE pipeline_name END,
+			source_ref, template_ref, sha, artifact_digest) ILIKE ALL($` + strconv.Itoa(len(args)) + `::text[])`
+	}
 	rows, err := tx.Query(r.Context(), query+" ORDER BY build_run.created_at DESC,build_run.id DESC LIMIT $2", args...)
 	if err != nil {
 		return nil, err

@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DevOps Kubernetes API",
-    "version": "0.4.0",
+    "version": "0.5.0",
     "description": "通过 Kubernetes 的 web 服务访问控制台 API，默认使用 kubectl port-forward 转发至回环地址。所有写请求使用 X-Requested-With，除会话登录和退出外，写请求都需提供幂等键。请求体最大 64 KiB。错误结构描述 Go API 响应，网关拦截请求时可能直接返回非 JSON 内容。"
   },
   "servers": [
@@ -1045,6 +1045,15 @@
                 "artifacts",
                 "release"
               ]
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "跨页搜索构建编号、CI 流水线名称、源码引用、模板引用、源码与制品摘要。按空白分词，所有词都须匹配，忽略大小写，按字面匹配子串。",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
             }
           },
           {
@@ -5481,6 +5490,12 @@
                   },
                   "address": {
                     "type": "string"
+                  },
+                  "sealed_config": {
+                    "type": "string",
+                    "maxLength": 60000,
+                    "description": "可选，仅 Kubernetes。使用部署公钥加密的紧凑 JWE。不得提交明文。",
+                    "writeOnly": true
                   }
                 },
                 "required": [
@@ -5613,6 +5628,12 @@
                   },
                   "version": {
                     "$ref": "#/components/schemas/Id"
+                  },
+                  "sealed_config": {
+                    "type": "string",
+                    "maxLength": 60000,
+                    "description": "可选，仅 Kubernetes。使用部署公钥加密的紧凑 JWE。不得提交明文。",
+                    "writeOnly": true
                   }
                 },
                 "required": [
@@ -5957,6 +5978,151 @@
             }
           }
         }
+      }
+    },
+    "/api/projects/{id}/resources/kubeconfig_key": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "get": {
+        "operationId": "getDeploymentPublicKey",
+        "tags": [
+          "Projects"
+        ],
+        "summary": "获取部署加密公钥",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "public_key": {
+                          "type": "string"
+                        },
+                        "kid": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "public_key",
+                        "kid"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          }
+        },
+        "description": "仅限有 project.manage 权限的控制台用户。"
+      }
+    },
+    "/api/projects/{id}/releases/{release_id}/kubeconfig/download": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        },
+        {
+          "$ref": "#/components/parameters/release_id"
+        }
+      ],
+      "get": {
+        "operationId": "downloadSealedConfig",
+        "tags": [
+          "Projects"
+        ],
+        "summary": "读取审批环境的密文",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "sealed_config": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "sealed_config"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          }
+        },
+        "description": "只返回已批准生产计划的 JWE，要求 release.view、deployments.view 和 deployments.report。审计记录包含请求路径与状态。"
       }
     }
   },
@@ -7159,7 +7325,7 @@
             ]
           }
         },
-        "description": "默认和命名发布均可选择本项目任意 CI 已通过最近复检的制品。指定命名发布流水线需提交 cd_id、cd_version、environment_version 以及绑定环境的 target，服务端核对构建来源、流水线和启用的环境与资源。每个构建在同一环境类型只允许一张待审批申请。"
+        "description": "默认和命名发布均可选择本项目任意 CI 已通过最近复检的制品。指定命名发布流水线需提交 cd_id、cd_version、environment_version 以及绑定环境的 target，服务端核对构建来源、流水线和启用的环境与资源。命名 CD 按构建和具体环境防重，默认发布按构建和环境类型防重。"
       },
       "ReviewRelease": {
         "type": "object",
@@ -8870,6 +9036,15 @@
           },
           "namespace": {
             "type": "string"
+          },
+          "api_server": {
+            "type": "string",
+            "format": "uri",
+            "description": "加密凭据对应的 Kubernetes HTTPS 地址。"
+          },
+          "ca_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           }
         },
         "required": [
@@ -8924,6 +9099,15 @@
           },
           "resource_name": {
             "type": "string"
+          },
+          "api_server": {
+            "type": "string",
+            "format": "uri",
+            "description": "加密凭据对应的 Kubernetes HTTPS 地址。"
+          },
+          "ca_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
           }
         },
         "required": [

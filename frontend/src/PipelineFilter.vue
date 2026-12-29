@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, watch } from 'vue'
-import { RefreshCw } from '@lucide/vue'
+import { RefreshCw, Search } from '@lucide/vue'
 import { permits, type Project, type Run } from './api'
 import { label } from './navigation'
 import { t, translateError } from './i18n'
@@ -12,6 +12,8 @@ const props = defineProps<{
   snapshots?: Pick<Run, 'pipeline_id' | 'pipeline_name'>[]
   disabled?: boolean
 }>()
+const search = defineModel<string>('search')
+const hint = computed(() => label('构建号、来源、摘要|Build ID, source, digest'))
 const selected = defineModel<string>({ required: true })
 const { items, loading, error, load, reset } = usePages<Pipeline>(
   () => '/projects/' + props.project.id + '/pipelines',
@@ -39,7 +41,20 @@ onBeforeUnmount(reset)
 </script>
 <template>
   <div class="pipeline-filter">
-    <select v-searchable
+    <label v-if="search !== undefined" class="search">
+      <Search />
+      <input
+        type="search"
+        v-model="search"
+        name="run_search"
+        maxlength="200"
+        :disabled
+        :aria-label="hint"
+        :placeholder="hint"
+      />
+    </label>
+    <select
+      v-searchable
       name="pipeline_filter"
       :aria-label="label('筛选 CI 流水线|Filter CI pipelines')"
       v-model="selected"
@@ -66,6 +81,8 @@ onBeforeUnmount(reset)
   flex-wrap: wrap;
   margin: 0 0 14px;
 }
+.pipeline-filter .search,
+.pipeline-filter .search input,
 .pipeline-filter select {
   width: min(258px, 100%);
   max-width: 100%;

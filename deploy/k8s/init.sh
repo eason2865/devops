@@ -30,8 +30,8 @@ INSERT INTO schema_migrations(version, filename, sha256)
 \endif
 SQL
 done
-if [ "$version" -lt 30 ] || [ "$version" -gt 999 ]; then
-    echo "Expected migrations 001 through at least 030, got $version files" >&2
+if [ "$version" -lt 32 ] || [ "$version" -gt 999 ]; then
+    echo "Expected migrations 001 through at least 032, got $version files" >&2
     exit 1
 fi
 # The old installer had no ledger. Pin its original sorted file checksums.

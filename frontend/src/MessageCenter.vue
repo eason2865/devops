@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ListPager from './ListPager.vue'
+import { useCursorPages } from './useCursorPages'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { CheckCheck, Plus, RefreshCw, Search, Trash2, ArrowUpRight } from '@lucide/vue'
 import { ApiError, explain, mutation, request, type User } from './api'
@@ -74,7 +76,7 @@ const heading = '消息中心|Message center'
 const category = ref<keyof typeof categories>('all')
 const search = ref('')
 const page = ref<Page>()
-const cursors = ref([''])
+const history = useCursorPages()
 const selected = ref<Notice>()
 const composing = ref(false)
 const confirm = ref(false)
@@ -115,11 +117,16 @@ async function load() {
   const params = new URLSearchParams()
   if (category.value !== 'all') params.set('category', category.value)
   if (search.value.trim()) params.set('q', search.value.trim())
-  const cursor = cursors.value.at(-1)
+  const cursor = history.cursor.value
   if (cursor) params.set('cursor', cursor)
   try {
     const result = await request<Page>('/notices' + (params.size ? '?' + params : ''), { signal })
     if (signal.aborted) return
+    if (!history.accept(result)) {
+      page.value = undefined
+      await load()
+      return
+    }
     page.value = result
     updateCount(result.unread)
     error.value = ''
@@ -138,15 +145,14 @@ function reset(debounce = false) {
   stop()
   page.value = undefined
   error.value = ''
-  cursors.value = ['']
+  history.reset()
   if (debounce) {
     loading.value = true
     timer = window.setTimeout(load, 250)
   } else void load()
 }
-function move(next: boolean) {
-  if (next) cursors.value.push(page.value?.next_cursor || '')
-  else cursors.value.pop()
+function move(target: number) {
+  if (!history.jump(target)) return
   page.value = undefined
   void load()
 }
@@ -318,15 +324,13 @@ onBeforeUnmount(() => {
     <section v-else-if="!error" role="status" class="card empty">
       {{ loading ? t('shell.loading') : label('没有符合条件的消息|No matching messages') }}
     </section>
-    <div v-if="cursors.length > 1 || page?.next_cursor" class="actions pages">
-      <button :disabled="loading || busy || cursors.length === 1" @click="move(false)">
-        {{ t('workspace.previous') }}</button><span class="page-index" aria-current="page">{{
-        t('workspace.page', { n: cursors.length })
-      }}</span>
-      <button :disabled="loading || busy || !page?.next_cursor" @click="move(true)">
-        {{ t('workspace.next') }}
-      </button>
-    </div>
+    <ListPager
+      cursor
+      :model-value="history.pageNumber.value"
+      :pages="history.knownPages.value"
+      @update:model-value="move"
+      :disabled="loading || busy"
+    />
     <AnnouncementEditor
       v-if="composing"
       :admin="me.is_admin"
@@ -449,7 +453,6 @@ time,
 time {
   text-align: right;
 }
-.pages,
 .notice-panel .actions {
   margin-top: 16px;
 }

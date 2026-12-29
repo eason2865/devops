@@ -102,19 +102,22 @@ def verify(artifact, use_redis=False):
     raise TimeoutError('Jenkins verification still pending. Check the queue and retry.')
 
 
+def verify_once(artifact, use_redis=False):
+    folder = ROOT / '.local/tools'
+    folder.mkdir(parents=True, exist_ok=True)
+    with (folder / 'submit.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return verify(artifact, use_redis)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('project', type=int)
     parser.add_argument('run', type=int)
     parser.add_argument('--redis', action='store_true', help='Require Redis for a short submission lease')
     args = parser.parse_args()
-    artifact = checked(args.project, args.run)
     os.umask(0o077)
-    folder = ROOT / '.local/tools'
-    folder.mkdir(parents=True, exist_ok=True)
-    with (folder / 'submit.lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        verify(artifact, args.redis)
+    verify_once(checked(args.project, args.run), args.redis)
 
 
 if __name__ == '__main__':

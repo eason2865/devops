@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ListPager from './ListPager.vue'
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { RefreshCw, Search } from '@lucide/vue'
 import { locale, t, translateError } from './i18n'
@@ -43,7 +44,7 @@ const {
   pageNumber,
   loading: pending,
   error,
-  next,
+  knownPages,
   previous,
   filtered,
   refresh: reload,
@@ -165,13 +166,13 @@ const date = (s: string) =>
         }}
       </p>
     </section>
-    <div class="actions" v-if="next || previous">
-      <button :disabled="pending || !previous" @click="load('previous')">
-        {{ t('workspace.previous') }}</button><span class="page-index" aria-current="page">{{
-        t('workspace.page', { n: pageNumber })
-      }}</span>
-      <button :disabled="pending || !next" @click="load('next')">{{ t('workspace.next') }}</button>
-    </div>
+    <ListPager
+      cursor
+      :model-value="pageNumber"
+      :pages="knownPages"
+      @update:model-value="load"
+      :disabled="pending"
+    />
   </template>
 </template>
 <style scoped>

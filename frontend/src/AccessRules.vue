@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ListPager from './ListPager.vue'
+import { useLocalPages } from './useLocalPages'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { Plus, RefreshCw, Search, Trash2 } from '@lucide/vue'
 import { explain, mutation } from './api'
@@ -18,9 +20,7 @@ interface AccessRule {
 
 const title = 'OpenAPI白名单|OpenAPI allowlist'
 const path = '/admin/access_rules'
-const { items, next, pageNumber, previous, loading, error, load, reset } = usePages<AccessRule>(
-  () => path,
-)
+const { items, loading, error, load, reset } = usePages<AccessRule>(() => path)
 const query = ref('')
 const effectLabel = (value: string) =>
   value === 'allow' ? label('允许|Allow') : label('拒绝|Deny')
@@ -33,6 +33,7 @@ const matches = computed(() => {
     ),
   )
 })
+const { pageRows, pageNumber, pageCount } = useLocalPages(() => matches.value, [query])
 const submit = mutation()
 const open = ref(false)
 const busy = ref(false)
@@ -167,7 +168,7 @@ onBeforeUnmount(() => {
       :title="title"
       :columns="['策略|Effect', '方法|Method', '路径模式|Path pattern', '操作|Actions']"
     >
-      <article v-for="r in matches" :key="r.id" role="row">
+      <article v-for="r in pageRows" :key="r.id" role="row">
         <span role="cell" class="badge" :class="r.effect === 'allow' ? 'succeeded' : 'failed'">{{
           effectLabel(r.effect)
         }}</span>
@@ -186,13 +187,7 @@ onBeforeUnmount(() => {
         </div>
       </article>
     </AdminList>
-    <div class="actions pages" v-if="previous || next">
-      <button :disabled="loading || !previous" @click="load('previous')">
-        {{ t('workspace.previous') }}</button><span class="page-index" aria-current="page">{{
-        t('workspace.page', { n: pageNumber })
-      }}</span>
-      <button :disabled="loading || !next" @click="load('next')">{{ t('workspace.next') }}</button>
-    </div>
+    <ListPager v-model="pageNumber" :pages="pageCount" />
     <Modal v-if="open" :title="action" :busy :error="formError" @close="open = false">
       <form @submit.prevent="save">
         <div v-if="selected">
@@ -318,9 +313,6 @@ onBeforeUnmount(() => {
   --columns: 86px 96px minmax(0, 1fr) 94px;
   --compact-columns: 62px minmax(0, 1fr) 42px;
   --compact-areas: 'effect method actions' 'pattern pattern actions';
-}
-.pages {
-  margin-top: 16px;
 }
 @container admin-list (max-width: 660px) {
   article .badge {

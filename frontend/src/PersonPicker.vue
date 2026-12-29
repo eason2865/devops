@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import ListPager from './ListPager.vue'
+import { useCursorPages } from './useCursorPages'
 import { t, displayName, translateError } from './i18n'
-import { computed, ref, watch } from 'vue'
+import { ref, watch } from 'vue'
 import { explain, page, type Principal } from './api'
 const props = defineProps<{ path: string; label: string; exclude?: string }>()
 const selected = defineModel<string>({ required: true })
@@ -8,9 +10,8 @@ const matches = ref<Principal[]>([])
 const query = ref('')
 const error = ref('')
 const waiting = ref(true)
-const cursors = ref([''])
-const cursor = computed(() => cursors.value.at(-1)!)
-const next = ref('')
+const history = useCursorPages()
+const { cursor, next, pageNumber, knownPages } = history
 const retry = ref(0)
 function accountLabel(person: Principal) {
   const name = displayName(person.display_name)
@@ -20,12 +21,11 @@ function accountLabel(person: Principal) {
   return duplicate || cursor.value || next.value ? name + ' · #' + person.id : name
 }
 watch([query, () => props.path, () => props.exclude], () => {
-  cursors.value = ['']
+  history.reset()
 })
 watch(
   [query, cursor, retry, () => props.path, () => props.exclude],
   ([text], _, cleanup) => {
-    next.value = ''
     const controller = new AbortController()
     selected.value = ''
     error.value = ''
@@ -43,8 +43,8 @@ watch(
           controller.signal,
         )
         if (!controller.signal.aborted) {
+          if (!history.accept(rows)) return
           matches.value = rows.items.filter((p) => p.id !== props.exclude)
-          next.value = rows.next_cursor
         }
       } catch (err) {
         if (!controller.signal.aborted) error.value = explain(err)
@@ -84,15 +84,11 @@ watch(
       }}
     </label>
   </fieldset>
-  <div v-if="next || cursor" class="actions">
-    <button type="button" :disabled="waiting || !cursor" @click="cursors.pop()">
-      {{ t('workspace.previous') }}
-    </button>
-    <span class="page-index" aria-current="page">{{
-      t('workspace.page', { n: cursors.length })
-    }}</span>
-    <button type="button" :disabled="waiting || !next" @click="cursors.push(next)">
-      {{ t('workspace.next') }}
-    </button>
-  </div>
+  <ListPager
+    cursor
+    :model-value="pageNumber"
+    :pages="knownPages"
+    @update:model-value="history.jump"
+    :disabled="waiting"
+  />
 </template>

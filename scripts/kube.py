@@ -74,9 +74,29 @@ def provision(name, keys, *, database=False):
         kubectl('create', 'secret', 'generic', name, *args)
 
 
+def deployment_key():
+    # Only the public half is distributed. Never silently replace a lost key.
+    path = STATE / 'secrets' / 'deployment.pem'
+    name = 'devops-deployment-key'
+    existing = kubectl('get', 'configmap/' + name, '--ignore-not-found', '-o', 'json')
+    if not path.exists() and not existing:
+        with path.open('xb') as output_key:
+            os.fchmod(output_key.fileno(), 0o600)
+            subprocess.run(['openssl', 'genrsa', '3072'], stdout=output_key, check=True)
+    if not path.is_file() or path.is_symlink() or path.stat().st_mode & 0o077:
+        raise RuntimeError('Restore the original, private deployment.pem key before continuing')
+    public = output('openssl', 'rsa', '-in', str(path), '-pubout')
+    if existing:
+        if json.loads(existing)['data'].get('public.pem', '').strip() != public:
+            raise RuntimeError('Deployment key does not match the installed public key')
+    else:
+        kubectl('create', 'configmap', name, '--from-literal=public.pem=' + public)
+
+
 def credentials():
     provision('devops-credentials', CREDENTIALS, database=True)
     provision('devops-runner', ('runner',))
+    deployment_key()
 
 
 def import_images(refs):

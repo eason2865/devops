@@ -66,10 +66,13 @@ spec:
             requests: {cpu: 25m, memory: 32Mi}
             limits: {memory: 256Mi}
           volumeMounts:
+            - {name: deployment-key, mountPath: /run/deployment-key, readOnly: true}
             - {name: runtime, mountPath: /run/devops-runtime, readOnly: true}
             - {name: oidc, mountPath: /run/devops-oidc, readOnly: true}
             - {name: credentials, mountPath: /run/secrets, readOnly: true}
       volumes:
+        - name: deployment-key
+          configMap: {name: devops-deployment-key, optional: true}
         - name: runtime
           configMap: {name: devops-runtime, optional: true}
         - name: oidc

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ListPager from './ListPager.vue'
+import type { PageTarget } from './useCursorPages'
 import { pipelineName } from './stages'
 import { usePipelineFilter } from './usePipelineFilter'
 import PipelineFilter from './PipelineFilter.vue'
@@ -8,6 +10,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { CircleCheck, CircleX, Download, FileCheck, Play, RefreshCw } from '@lucide/vue'
 import { explain, mutation, type Project, type Run } from './api'
 import { locale, t, translateError } from './i18n'
+import { useChoicePages } from './useChoicePages'
 import { usePages } from './usePages'
 import Modal from './Modal.vue'
 import BuildSelector from './BuildSelector.vue'
@@ -54,23 +57,16 @@ const json = (row: Check) =>
 
 const { pipelineId, scoped } = usePipelineFilter()
 const checks = usePages<Check>(() => scoped(path.value + '/checks'))
-const { items: rows, loading, error, next, previous, pageNumber } = checks
-const builds = usePages<Run>(
+const { items: rows, loading, error } = checks
+const builds = useChoicePages<Run>(
   () => scoped(path.value + '/runs?view=artifacts'),
   (run) => run.status === 'succeeded' && !!run.artifact_digest,
 )
-const {
-  items: runs,
-  loading: waiting,
-  error: runError,
-  next: more,
-  previous: prior,
-  pageNumber: buildPage,
-} = builds
+const { items: runs, loading: waiting, error: runError } = builds
 const open = ref(false)
 const busy = ref(false)
 const formError = ref('')
-const runId = ref('')
+const runId = builds.selection
 const selected = computed(() => runs.value.find((r) => r.id === runId.value))
 const receipt = ref<Check>()
 let submit = mutation()
@@ -81,7 +77,7 @@ function close() {
   open.value = false
   formError.value = runId.value = ''
 }
-function choose(direction: 'next' | 'previous' | 'refresh' = 'refresh') {
+function choose(direction: PageTarget = 'refresh') {
   if (!canRun.value || busy.value) return
   open.value = true
   formError.value = runId.value = ''
@@ -227,15 +223,13 @@ onBeforeUnmount(reset)
       >
     </article>
   </section>
-  <div v-if="previous || next" class="actions">
-    <button :disabled="!previous || loading" @click="checks.load('previous')">
-      {{ t('workspace.previous') }}
-    </button>
-    <span class="page-index" aria-current="page">{{ t('workspace.page', { n: pageNumber }) }}</span>
-    <button :disabled="!next || loading" @click="checks.load('next')">
-      {{ t('workspace.next') }}
-    </button>
-  </div>
+  <ListPager
+    cursor
+    :model-value="checks.pageNumber.value"
+    :pages="checks.knownPages.value"
+    @update:model-value="checks.load"
+    :disabled="loading || busy"
+  />
 
   <Modal
     v-if="open && canRun"
@@ -247,31 +241,34 @@ onBeforeUnmount(reset)
     <form @submit.prevent="execute">
       <fieldset :disabled="busy">
         <strong>{{ project.name }} · {{ project.slug }}</strong>
-        <p v-if="waiting" role="status">{{ t('runs.loading') }}</p>
+        <BuildSelector
+          v-if="runs.length || builds.remote.active"
+          :remote="builds.remote"
+          v-model="runId"
+          :runs="runs"
+          :selected="selected"
+        />
+        <p v-else-if="waiting" role="status">{{ t('runs.loading') }}</p>
         <p v-else-if="runError" class="error" role="alert">
           {{ translateError(runError) }}
           <button type="button" @click="choose()">
             {{ t('shell.retry') }}
           </button>
         </p>
-        <BuildSelector v-else-if="runs.length" v-model="runId" :runs="runs" :selected="selected" />
+
         <p v-else role="status">
           {{ text('暂无生成制品的成功构建。', 'No successful builds with artifacts yet.') }}
           <RouterLink v-if="permits(project, 'pipeline.view')" :to="scoped(path + '/runs')">{{
             t('shell.runs')
           }}</RouterLink>
         </p>
-        <div v-if="prior || more" class="actions">
-          <button type="button" :disabled="!prior || waiting" @click="choose('previous')">
-            {{ t('workspace.previous') }}
-          </button>
-          <span class="page-index" aria-current="page">{{
-            t('workspace.page', { n: buildPage })
-          }}</span>
-          <button type="button" :disabled="!more || waiting" @click="choose('next')">
-            {{ t('workspace.next') }}
-          </button>
-        </div>
+        <ListPager
+          cursor
+          :model-value="builds.pageNumber.value"
+          :pages="builds.knownPages.value"
+          @update:model-value="choose"
+          :disabled="waiting || busy"
+        />
         <small>{{
           text(
             '每次复检都会生成独立报告，原构建结果不变。',

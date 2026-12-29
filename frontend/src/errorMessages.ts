@@ -1,4 +1,5 @@
 export const errorMessages: Record<string, string> = {
+  请检查构建搜索条件: 'Check the build filters.',
   请检查审计搜索条件: 'Check the audit filters.',
   请检查令牌搜索条件: 'Check the token filters.',
   '请检查项目名称、构建开关和设置版本':

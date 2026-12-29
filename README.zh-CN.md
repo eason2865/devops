@@ -6,7 +6,7 @@ DevOps 是面向本地 Kubernetes 的中英文 CI/CD 控制台。每个项目把
 
 ## 运行
 
-准备支持原生 sidecar 的单节点 Docker Desktop Kubernetes、默认存储类、Git、Bash、Make、Python 3.10 以上、[go.mod](backend/go.mod) 对应的 Go、Node.js 24、pnpm 11 和带 Kustomize 的 kubectl。脚本在 macOS 或 Linux 上执行，指定 `docker-desktop` 上下文和 `desktop-control-plane` 节点。
+准备支持原生 sidecar 的单节点 Docker Desktop Kubernetes、默认存储类、Git、Bash、Make、OpenSSL、Python 3.10 以上、[go.mod](backend/go.mod) 对应的 Go、Node.js 24、pnpm 11 和带 Kustomize 的 kubectl。脚本在 macOS 或 Linux 上执行，指定 `docker-desktop` 上下文和 `desktop-control-plane` 节点。
 
 ```sh
 make verify contract guards manifests
@@ -27,7 +27,9 @@ python3 scripts/runner.py bind 1 stack
 
 在「流水线 → CI 流水线」创建或选择流水线，拖动阶段、添加并行任务，双击任务卡配置实例。保存后触发构建。在执行记录中查看分阶段日志，进入「流水线 → 质量报告」复检制品。申请、审批通过、下载预发布制品和上报新部署成功都要求最新一次复检通过。由另一位审批人审核，发布人按[运维手册](docs/operations.zh-CN.md)部署或回退。修改代码后须重新绑定已提交版本。
 
-每个项目支持多条 CI 和独立的 CD 流水线。CI 可绑定一个主仓库和最多八个附加仓库。执行记录、构建制品、质量报告可按 CI 筛选。在「资源管理」登记 Kubernetes 集群或 VM，在「发布中心 → 环境配置」创建环境，CD 绑定环境，在申请发布时选择本项目复检通过的构建。
+每个项目支持多条 CI 和独立的 CD 流水线。CI 可绑定一个主仓库和最多八个附加仓库。执行记录、构建制品、质量报告可按 CI 筛选。在「资源管理」登记 Kubernetes 集群或 VM，在「发布中心 → 环境配置」创建环境，CD 绑定环境，在申请发布时选择本项目复检通过的构建。可按 CI、CD 组合筛选发布和部署记录。同一构建可向不同环境分别申请发布。
+
+集群支持粘贴或导入 Kubeconfig，默认只保存上下文名称。可选择在浏览器中加密所选凭据，供[生产发布](docs/production.zh-CN.md)使用。请将操作机私钥 `.local/k8s/secrets/deployment.pem` 与数据库分开备份。
 
 ## 功能边界
 

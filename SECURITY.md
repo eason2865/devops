@@ -3,6 +3,7 @@
 Fixes target the main branch. The bundled installer is for an isolated, trusted local Kubernetes cluster. Keep the gateway on loopback. The manifests assume a trusted cluster network and use no external TLS or identity service.
 
 - Protect the entire `.local` directory, Kubernetes Secrets, cluster credentials, tokens, cookies, artifacts, logs and database backups.
+- Keep the deployment private key on the trusted operator host. Back it up separately. Verify the API endpoint and CA digest independently before enabling encrypted imports. Use dedicated least-privilege credentials for each environment.
 - Bind only reviewed Git commits. Build commands run in Kubernetes Jobs. The operator workstation assembles images from approved build outputs and applies deployments. Keep the Worker credential separate from user credentials and keep Docker access off build Pods. Keep untrusted repositories off this machine.
 - Separate build, review and publishing privileges. Use short-lived personal tokens and revoke obsolete tokens. The approving user must differ from the applicant.
 - Restrict access to Kubernetes exec, Secret reads and workload changes. These operator privileges sit outside application RBAC.

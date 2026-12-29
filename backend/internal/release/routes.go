@@ -170,12 +170,14 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	} else if in.Image != nil {
 		return nil, api.Fail(422, "invalid_release", "预发布只使用构建制品")
 	}
+	// Let the two partial unique indexes arbitrate concurrent submissions:
+	// named destinations use the environment ID, default ones the target.
 	p, err := scan(tx.QueryRow(r.Context(), `INSERT INTO release_plan(project_id,run_id,artifact_digest,target,reason,created_by,image,
  cd_id,cd_name,cd_version,environment_id,environment_name,environment_version)
- VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'default')::bigint,$9,$10,NULLIF($11,'')::bigint,$12,$13) ON CONFLICT (project_id,run_id,target) WHERE status='pending' DO NOTHING RETURNING `+fields,
+ VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'default')::bigint,$9,$10,NULLIF($11,'')::bigint,$12,$13) ON CONFLICT DO NOTHING RETURNING `+fields,
 		r.PathValue("id"), id, digest, in.Target, in.Reason, a.ID, in.Image, destination.CDID, destination.CDName, destination.CDVersion, destination.EnvironmentID, destination.EnvironmentName, destination.EnvironmentVersion))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, api.Fail(409, "duplicate_plan", "该构建在同一环境类型已有待审批计划")
+		return nil, api.Fail(409, "duplicate_plan", "该构建在此环境已有待审批计划")
 	}
 	return p, err
 }

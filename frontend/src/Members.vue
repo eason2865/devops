@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import ListPager from './ListPager.vue'
+import { useCursorPages } from './useCursorPages'
 import { t, translateError, displayName } from './i18n'
 import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
 import { UserPlus, RefreshCw } from '@lucide/vue'
@@ -21,12 +23,14 @@ defineOptions({ inheritAttrs: false })
 const props = defineProps<{ project: Project; me: User }>()
 const path = '/projects/' + props.project.id
 const rows = ref<Member[]>([])
+const history = useCursorPages()
+const { pageNumber, knownPages, next } = history
 const manage = computed(() => permits(props.project, 'members.manage'))
 const custom = ref<Record<string, string>>({})
 const roles = computed<Record<string, string>>(() => ({ ...builtins, ...custom.value }))
 const last = computed(() => rows.value.filter((m) => m.roles.includes('maintainer')).length === 1)
 const locked = (m: Member) =>
-  last.value && !next.value && cursors.value.length === 1 && m.roles.includes('maintainer')
+  last.value && !next.value && pageNumber.value === 1 && m.roles.includes('maintainer')
 const mode = ref<'add' | 'edit' | 'remove'>()
 const titles = { add: 'members.add', edit: 'members.edit', remove: 'members.remove' } as const
 const notices = { add: 'members.added', edit: 'members.edited', remove: 'members.removed' } as const
@@ -56,7 +60,7 @@ function memberLabel(member: Member) {
   const duplicate = rows.value.some(
     (m) => m.id !== member.id && displayName(m.display_name) === name,
   )
-  return duplicate || next.value || cursors.value.length > 1
+  return duplicate || next.value || pageNumber.value > 1
     ? name + ' · #' + member.principal_id
     : name
 }
@@ -67,11 +71,9 @@ const formError = ref('')
 const notice = ref<keyof typeof notices>()
 const submit = mutation()
 const controller = new AbortController()
-const cursors = ref([''])
-const next = ref('')
-function navigate(forward: boolean) {
-  if (forward) cursors.value.push(next.value)
-  else cursors.value.pop()
+function navigate(target: number) {
+  if (!history.jump(target)) return
+  rows.value = []
   void load()
 }
 async function load() {
@@ -80,7 +82,10 @@ async function load() {
   reviewList.value = false
   error.value = ''
   try {
-    const result = await page<Member>(path + '/members', cursors.value.at(-1), controller.signal)
+    let result
+    do {
+      result = await page<Member>(path + '/members', history.cursor.value, controller.signal)
+    } while (!history.accept(result))
     if (
       manage.value ||
       result.items.some((member) => member.roles.some((code) => code.startsWith('custom_')))
@@ -95,7 +100,6 @@ async function load() {
       )
     }
     rows.value = result.items
-    next.value = result.next_cursor
   } catch (err) {
     rows.value = []
     error.value = explain(err)
@@ -128,9 +132,9 @@ async function save() {
         'PATCH',
         member.version,
       )
-    if (!member) cursors.value = ['']
-    else if (mode.value === 'remove' && rows.value.length === 1 && cursors.value.length > 1)
-      cursors.value.pop()
+    if (!member) history.reset()
+    else if (mode.value === 'remove' && rows.value.length === 1 && pageNumber.value > 1)
+      history.jump('previous')
     notice.value = mode.value
     mode.value = undefined
     await load()
@@ -156,7 +160,7 @@ onBeforeUnmount(() => controller.abort())
     <h2>
       {{ t('members.title') }}
       <span v-if="!loading && (!error || reviewList)" class="count">{{
-        next || cursors.length > 1 ? t('workspace.pageCount', { count: rows.length }) : rows.length
+        knownPages > 1 ? t('workspace.pageCount', { count: rows.length }) : rows.length
       }}</span>
     </h2>
     <div class="actions">
@@ -212,15 +216,13 @@ onBeforeUnmount(() => controller.abort())
       </div>
     </template>
   </section>
-  <div class="actions" v-if="next || cursors.length > 1">
-    <button :disabled="loading || cursors.length === 1" @click="navigate(false)">
-      {{ t('workspace.previous') }}</button><span class="page-index" aria-current="page">{{
-      t('workspace.page', { n: cursors.length })
-    }}</span
-    ><button :disabled="loading || !next" @click="navigate(true)">
-      {{ t('workspace.next') }}
-    </button>
-  </div>
+  <ListPager
+    cursor
+    :model-value="pageNumber"
+    :pages="knownPages"
+    @update:model-value="navigate"
+    :disabled="loading || busy"
+  />
   <Modal v-if="mode" :title="t(titles[mode])" :error="formError" :busy @close="mode = undefined">
     <form @submit.prevent="save">
       <fieldset :disabled="busy">

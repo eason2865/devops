@@ -13,6 +13,8 @@ import CellText from './CellText.vue'
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ project: Project; tool: string }>()
 interface Entry {
+  api_server?: string
+  ca_sha256?: string
   id: string
   name: string
   kind: 'kubernetes' | 'vm'
@@ -47,6 +49,10 @@ const keyword = ref(''),
   saving = ref(false),
   error = ref(''),
   issue = ref('')
+const sealed = ref('')
+const ready = ref(true)
+const rotate = ref(false)
+const replacement = ref('')
 const submit = mutation()
 const selected = computed(() => resources.value.find((e) => e.id === draft.value?.resource_id))
 const filtered = computed(() =>
@@ -81,6 +87,9 @@ async function load() {
 onMounted(load)
 onBeforeUnmount(() => abort.abort())
 function edit(row?: Entry) {
+  sealed.value = replacement.value = ''
+  rotate.value = false
+  ready.value = true
   issue.value = ''
   draft.value = row
     ? { ...row }
@@ -96,9 +105,14 @@ function edit(row?: Entry) {
         target: 'staging',
       }
 }
+function toggleImport() {
+  rotate.value = !rotate.value
+  sealed.value = replacement.value = ''
+  ready.value = !rotate.value
+}
 async function save() {
   const x = draft.value
-  if (!x || saving.value) return
+  if (!x || saving.value || !ready.value || (rotate.value && !sealed.value)) return
   saving.value = true
   issue.value = ''
   try {
@@ -114,7 +128,11 @@ async function save() {
               namespace: selected.value?.kind === 'vm' ? '' : x.namespace.trim(),
               target: x.target,
             }
-          : { address: x.address.trim(), kind }),
+          : {
+              address: x.address.trim(),
+              kind,
+              ...(sealed.value ? { sealed_config: sealed.value } : {}),
+            }),
       },
       x.id ? 'PATCH' : 'POST',
     )
@@ -179,8 +197,7 @@ async function save() {
     </p>
     <section v-if="filtered.length" class="card records-list inventory">
       <div class="record labels">
-        <span>{{ label('名称|Name') }}</span
-        ><span>{{
+        <span>{{ label('名称|Name') }}</span><span>{{
           label(env ? '部署目标|Resource' : kind === 'vm' ? '主机地址|Host' : '集群上下文|Context')
         }}</span
         ><span v-if="env">{{ label('类型|Target') }}</span
@@ -192,9 +209,15 @@ async function save() {
           <strong><CellText :text="r.name" /></strong><small>#{{ r.id }} · v{{ r.version }}</small>
         </div>
         <div>
-          <CellText :text="env ? r.resource_name || r.address : r.address" /><small v-if="env"
-            ><CellText :text="r.namespace || r.address"
-          /></small>
+          <CellText :text="env ? r.resource_name || r.address : r.address" />
+          <small v-if="!env && kind === 'kubernetes'"
+            ><CellText
+              :text="
+                r.api_server
+                  ? label('已加密|Encrypted') + ' · ' + r.api_server
+                  : label('部署机上下文|Local context')
+              " /></small
+          ><small v-if="env"><CellText :text="r.namespace || r.address" /></small>
         </div>
         <span v-if="env">{{
           label(r.target === 'production' ? '生产|Production' : '预发布|Staging')
@@ -284,7 +307,13 @@ async function save() {
               pattern="[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?"
           /></label>
         </template>
-        <KubeContext v-else-if="kind === 'kubernetes' && !draft.id" v-model="draft.address" />
+        <KubeContext
+          v-else-if="kind === 'kubernetes' && !draft.id"
+          v-model="draft.address"
+          :project="project.id"
+          v-model:sealed="sealed"
+          v-model:ready="ready"
+        />
         <label v-else
           >{{ label(kind === 'vm' ? '主机地址|Host address' : 'kubectl 上下文|kubectl context')
           }}<input
@@ -295,6 +324,32 @@ async function save() {
             v-model.trim="draft.address"
             maxlength="253"
         /></label>
+        <template v-if="!env && kind === 'kubernetes' && draft.id">
+          <small v-if="draft.api_server" class="identity"
+            >{{ draft.api_server }} · CA SHA-256 {{ draft.ca_sha256 }}</small
+          >
+          <button type="button" @click="toggleImport">
+            {{
+              label(
+                rotate
+                  ? '取消导入|Cancel import'
+                  : draft.api_server
+                    ? '更新部署凭据|Replace credentials'
+                    : '导入部署凭据|Import credentials',
+              )
+            }}
+          </button>
+          <KubeContext
+            v-if="rotate"
+            v-model="replacement"
+            :project="project.id"
+            :original="draft.address"
+            :server="draft.api_server"
+            :ca="draft.ca_sha256"
+            v-model:sealed="sealed"
+            v-model:ready="ready"
+          />
+        </template>
         <label class="enable"
           ><input type="checkbox" name="enabled" v-model="draft.enabled" />{{
             label('启用|Enabled')
@@ -303,10 +358,15 @@ async function save() {
       </fieldset>
       <div class="actions">
         <button type="button" :disabled="saving" @click="draft = undefined">
-          {{ t('workspace.cancel') }}</button
-        ><button
+          {{ t('workspace.cancel') }}</button><button
           class="primary"
-          :disabled="saving || !draft.name.trim() || (env ? !selected : !draft.address)"
+          :disabled="
+            saving ||
+            !ready ||
+            (rotate && !sealed) ||
+            !draft.name.trim() ||
+            (env ? !selected : !draft.address)
+          "
         >
           {{ label('保存|Save') }}
         </button>
@@ -315,6 +375,9 @@ async function save() {
   >
 </template>
 <style scoped>
+.identity {
+  overflow-wrap: anywhere;
+}
 .inventory {
   --columns: 1.3fr 1.5fr 1fr auto;
 }

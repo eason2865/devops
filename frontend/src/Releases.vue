@@ -1,7 +1,10 @@
 <script setup lang="ts">
+import ListPager from './ListPager.vue'
+import type { PageTarget } from './useCursorPages'
 import CellText from './CellText.vue'
-import { computed, inject, onBeforeUnmount, ref, watch } from 'vue'
-import { routeLocationKey } from 'vue-router'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useDeliveryFilters } from './usePipelineFilter'
+import DeliveryFilters from './DeliveryFilters.vue'
 import { pipelineName } from './stages'
 import type { CDPipeline, DeliverySnapshot } from './CDPipelines.vue'
 import { ClipboardCheck, Plus, RefreshCw } from '@lucide/vue'
@@ -16,6 +19,7 @@ import {
   type User,
 } from './api'
 import { locale, t, translateError } from './i18n'
+import { useChoicePages } from './useChoicePages'
 import { usePages } from './usePages'
 import Modal from './Modal.vue'
 import BuildSelector from './BuildSelector.vue'
@@ -110,8 +114,7 @@ const disclaimer = computed(() =>
   ),
 )
 
-const route = inject(routeLocationKey, undefined)
-const filter = ref('')
+const { pipelineId, filter, scoped } = useDeliveryFilters()
 const choices = usePages<CDPipeline>(() => path.value + '/cd_pipelines')
 const { items: lines } = choices
 const cdId = ref('default')
@@ -126,34 +129,23 @@ const stamp = (row: Release) =>
     : '')
 const ciStamp = (row: Release) =>
   pipelineName(row.pipeline_id, row.pipeline_name) + ' · v' + (row.pipeline_version || '0')
-const list = usePages<Release>(
-  () =>
-    path.value +
-    '/releases?view=' +
-    view.value +
-    (filter.value ? '&cd_id=' + encodeURIComponent(filter.value) : ''),
-)
-function applyFilter() {
+const list = usePages<Release>(() => scoped(path.value + '/releases?view=' + view.value))
+watch([pipelineId, filter], () => {
   expanded.value = ''
+  notice.value = undefined
   list.reset()
-  void list.load()
-}
-const { items, loading, error, next, previous } = list
-const builds = usePages<Run & { check_status: CheckStatus }>(
+  if (canList.value) void list.load()
+})
+const { items, loading, error } = list
+const builds = useChoicePages<Run & { check_status: CheckStatus }>(
   () => path.value + '/runs?view=release',
   (r) => r.status === 'succeeded' && !!r.artifact_digest && r.check_status === 'passed',
 )
-const {
-  items: runs,
-  loading: runsLoading,
-  error: runsError,
-  next: moreRuns,
-  previous: priorRuns,
-} = builds
+const { items: runs, loading: runsLoading, error: runsError } = builds
 
 const modal = ref<'create' | 'review'>()
 const selected = ref<Release>()
-const runId = ref('')
+const runId = builds.selection
 const run = computed(() => runs.value.find((r) => r.id === runId.value))
 const target = ref<Target>('staging')
 const image = ref('')
@@ -163,7 +155,7 @@ watch([target, runId], () => {
   image.value = ''
   if (target.value === 'production' && runId.value) void images.load()
 })
-function changeImages(direction: 'next' | 'previous' | 'refresh') {
+function changeImages(direction: PageTarget) {
   image.value = ''
   void images.load(direction)
 }
@@ -228,12 +220,12 @@ function changeLine() {
   target.value = chosen.value?.target ?? 'staging'
   formError.value = ''
 }
-function changeBuildPage(direction: 'next' | 'previous' | 'refresh') {
+function changeBuildPage(direction: PageTarget) {
   runId.value = ''
   formError.value = ''
   void builds.load(direction)
 }
-function refreshList(direction: 'next' | 'previous' | 'refresh' = 'refresh') {
+function refreshList(direction: PageTarget = 'refresh') {
   notice.value = undefined
   void list.load(direction)
   if (direction === 'refresh' && permits(props.project, 'release.view')) void choices.load('poll')
@@ -317,8 +309,8 @@ async function save() {
       formError.value =
         err instanceof ApiError && err.code === 'duplicate_plan'
           ? text(
-              '该构建在同一环境类型已有待审批计划。',
-              'This build already has a pending request for this environment type.',
+              '该构建在此环境已有待审批计划。',
+              'This build already has a pending request for this destination.',
             )
           : explain(err)
       if (
@@ -354,14 +346,11 @@ watch(
     path,
     () => props.me.id,
     () => props.tool,
-    () => route?.query.cd_id,
     () => props.project.roles.join(),
     () => props.project.permissions?.join(),
   ],
   () => {
     reset()
-    const id = route?.query.cd_id
-    filter.value = typeof id === 'string' && /^(default|[1-9][0-9]{0,18})$/.test(id) ? id : ''
     if (canList.value) {
       void list.load()
       if (permits(props.project, 'release.view') || canCreate.value) void choices.load()
@@ -379,19 +368,14 @@ onBeforeUnmount(reset)
       <p>{{ disclaimer }}</p>
     </div>
     <div v-if="canList" class="actions">
-      <select
-        v-searchable
-        v-if="lines.length || filter"
-        class="cd-select"
-        :aria-label="text('筛选 CD 流水线', 'Filter CD pipelines')"
-        name="cd_filter"
-        v-model="filter"
-        @change="applyFilter"
-      >
-        <option value="">{{ text('全部 CD 流水线', 'All CD pipelines') }}</option>
-        <option value="default">{{ text('默认发布', 'Default release') }}</option>
-        <option v-for="line in lines" :key="line.id" :value="line.id">{{ line.name }}</option>
-      </select>
+      <DeliveryFilters
+        :project
+        :lines
+        :snapshots="items"
+        :disabled="busy"
+        v-model:pipeline="pipelineId"
+        v-model:cd="filter"
+      />
       <button
         :aria-label="text('刷新申请', 'Refresh requests')"
         :disabled="loading || busy"
@@ -567,17 +551,13 @@ onBeforeUnmount(reset)
         </dl>
       </article>
     </section>
-    <div v-if="next || previous" class="actions">
-      <button :disabled="loading || !previous" @click="refreshList('previous')">
-        {{ t('workspace.previous') }}
-      </button>
-      <span class="page-index" aria-current="page">{{
-        t('workspace.page', { n: list.pageNumber.value })
-      }}</span>
-      <button :disabled="loading || !next" @click="refreshList('next')">
-        {{ t('workspace.next') }}
-      </button>
-    </div>
+    <ListPager
+      cursor
+      :model-value="list.pageNumber.value"
+      :pages="list.knownPages.value"
+      @update:model-value="refreshList"
+      :disabled="loading || busy"
+    />
   </template>
   <Modal
     v-if="modal"
@@ -693,6 +673,14 @@ onBeforeUnmount(reset)
               )
             }}
           </p>
+          <BuildSelector
+            v-else-if="runs.length || builds.remote.active"
+            :remote="builds.remote"
+            v-model="runId"
+            :runs="runs"
+            :selected="run"
+            verified
+          />
           <p v-else-if="runsLoading" role="status">{{ t('runs.loading') }}</p>
           <p v-else-if="runsError" class="error" role="alert">
             {{ translateError(runsError) }}
@@ -700,13 +688,7 @@ onBeforeUnmount(reset)
               {{ t('shell.retry') }}
             </button>
           </p>
-          <BuildSelector
-            v-else-if="runs.length"
-            v-model="runId"
-            :runs="runs"
-            :selected="run"
-            verified
-          />
+
           <div v-else class="no-candidates" role="status">
             {{
               text(
@@ -740,25 +722,13 @@ onBeforeUnmount(reset)
               }}
             </small>
           </div>
-          <div v-if="priorRuns || moreRuns" class="actions">
-            <button
-              type="button"
-              :disabled="runsLoading || !priorRuns"
-              @click="changeBuildPage('previous')"
-            >
-              {{ t('workspace.previous') }}
-            </button>
-            <span class="page-index" aria-current="page">{{
-              t('workspace.page', { n: builds.pageNumber.value })
-            }}</span>
-            <button
-              type="button"
-              :disabled="runsLoading || !moreRuns"
-              @click="changeBuildPage('next')"
-            >
-              {{ t('workspace.next') }}
-            </button>
-          </div>
+          <ListPager
+            cursor
+            :model-value="builds.pageNumber.value"
+            :pages="builds.knownPages.value"
+            @update:model-value="changeBuildPage"
+            :disabled="runsLoading || busy"
+          />
           <label
             >{{ text('目标环境', 'Target environment') }}
             <select v-searchable name="target" v-model="target" :disabled="!!chosen">
@@ -792,25 +762,13 @@ onBeforeUnmount(reset)
               </select>
               <code v-if="image">{{ image }}</code>
             </label>
-            <div v-if="images.previous.value || images.next.value" class="actions">
-              <button
-                type="button"
-                :disabled="images.loading.value || !images.previous.value"
-                @click="changeImages('previous')"
-              >
-                {{ t('workspace.previous') }}
-              </button>
-              <span class="page-index" aria-current="page">{{
-                t('workspace.page', { n: images.pageNumber.value })
-              }}</span>
-              <button
-                type="button"
-                :disabled="images.loading.value || !images.next.value"
-                @click="changeImages('next')"
-              >
-                {{ t('workspace.next') }}
-              </button>
-            </div>
+            <ListPager
+              cursor
+              :model-value="images.pageNumber.value"
+              :pages="images.knownPages.value"
+              @update:model-value="changeImages"
+              :disabled="images.loading.value || busy"
+            />
           </template>
         </template>
         <label
@@ -848,10 +806,6 @@ onBeforeUnmount(reset)
 </template>
 
 <style scoped>
-.cd-select {
-  max-width: min(240px, 100%);
-  width: auto;
-}
 .record strong small {
   display: block;
   font-weight: 400;

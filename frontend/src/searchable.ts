@@ -1,4 +1,5 @@
 import { h, render, type ObjectDirective } from 'vue'
+import type { RemoteOptions } from './useChoicePages'
 import SearchOptions from './SearchOptions.vue'
 
 const bindings = new WeakMap<HTMLSelectElement, () => void>()
@@ -6,8 +7,8 @@ let active: (() => void) | undefined
 
 // Keep the native select as the form control and source of truth. The overlay
 // only handles choosing a value, so Vue model modifiers and typed values survive.
-export const searchable: ObjectDirective<HTMLSelectElement> = {
-  mounted(select) {
+export const searchable: ObjectDirective<HTMLSelectElement, RemoteOptions | undefined> = {
+  mounted(select, binding) {
     let host: HTMLElement | undefined
     function close(restore = false) {
       if (!host) return
@@ -30,7 +31,7 @@ export const searchable: ObjectDirective<HTMLSelectElement> = {
       // A modal makes everything outside its own DOM subtree inert.
       const parent = select.closest('dialog, [popover]') || document.body
       parent.append(host)
-      render(h(SearchOptions, { select, initial, onClose: close }), host)
+      render(h(SearchOptions, { select, initial, remote: binding.value, onClose: close }), host)
     }
     function click(event: MouseEvent) {
       if (event.button === 0) open(event)

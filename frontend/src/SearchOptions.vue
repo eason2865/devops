@@ -1,15 +1,26 @@
 <script setup lang="ts">
 import { Check, Search } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { translateError } from './i18n'
+import type { RemoteOptions } from './useChoicePages'
 import { label } from './navigation'
 
-const props = defineProps<{ select: HTMLSelectElement; initial: string }>()
+const props = defineProps<{ select: HTMLSelectElement; initial: string; remote?: RemoteOptions }>()
 const emit = defineEmits<{ close: [restore?: boolean] }>()
 const select = props.select
 const root = ref<HTMLElement>()
 const search = ref<HTMLInputElement>()
 const viewport = ref<HTMLElement>()
-const query = ref(props.initial)
+const query = ref(props.initial || props.remote?.query || '')
+if (props.remote) {
+  watch(
+    query,
+    (text) => {
+      if (props.remote && props.remote.query !== text) props.remote.search(text)
+    },
+    { immediate: true },
+  )
+}
 const selected = ref(select.selectedIndex)
 const current = ref(-1)
 const listId = 'search-' + crypto.randomUUID()
@@ -29,6 +40,10 @@ function options() {
 }
 const rows = shallowRef(options())
 const matches = computed(() => {
+  if (props.remote) {
+    if (props.remote.loading || props.remote.error) return []
+    return rows.value.filter((row) => !row.disabled)
+  }
   const words = normalize(query.value).split(/\s+/)
   return rows.value.filter((row) => words.every((term) => row.match.includes(term)))
 })
@@ -161,6 +176,7 @@ onBeforeUnmount(() => {
         :aria-label="label('搜索选项|Search options')"
         :placeholder="label('搜索选项|Search options')"
         v-model="query"
+        :maxlength="remote ? 200 : undefined"
         autocomplete="off"
         @keydown="keyboard"
       />
@@ -186,7 +202,9 @@ onBeforeUnmount(() => {
         <span>{{ row.text }}</span><Check v-if="row.index === selected" />
       </div>
     </div>
-    <small role="status" v-if="!matches.length">{{
+    <small role="status" v-if="remote?.loading">{{ label('正在搜索…|Searching…') }}</small>
+    <small role="alert" v-else-if="remote?.error">{{ translateError(remote.error) }}</small>
+    <small role="status" v-else-if="!matches.length">{{
       label('没有匹配的选项|No matching options')
     }}</small>
   </div>

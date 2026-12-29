@@ -15,6 +15,8 @@ import (
 )
 
 func registerInventory(m *http.ServeMux) {
+	api.Handle(m, "GET /api/projects/{id}/resources/kubeconfig_key", deploymentKey)
+	api.Handle(m, "GET /api/projects/{id}/releases/{release_id}/kubeconfig/download", releaseConfig)
 	api.Handle(m, "GET /api/projects/{id}/resources", resources)
 	api.Handle(m, "POST /api/projects/{id}/resources", resources)
 	api.Handle(m, "PATCH /api/projects/{id}/resources/{resource_id}", resources)
@@ -24,6 +26,8 @@ func registerInventory(m *http.ServeMux) {
 }
 
 type inventoryRow struct {
+	Server       string `json:"api_server,omitempty"`
+	CA           string `json:"ca_sha256,omitempty"`
 	ID           string `json:"id"`
 	Name         string `json:"name"`
 	Kind         string `json:"kind"`
@@ -81,7 +85,7 @@ func resources(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	}
 	ctx, project, id := r.Context(), r.PathValue("id"), r.PathValue("resource_id")
 	if r.Method == "GET" {
-		rows, err := tx.Query(ctx, "SELECT id::text,name,kind,address,version::text,enabled FROM project_resource WHERE project_id=$1 ORDER BY id DESC", project)
+		rows, err := tx.Query(ctx, "SELECT id::text,name,kind,address,version::text,enabled,api_server AS server,ca_sha256 AS ca FROM project_resource WHERE project_id=$1 ORDER BY id DESC", project)
 		if err != nil {
 			return nil, err
 		}
@@ -92,6 +96,7 @@ func resources(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 		edit
 		Kind    string `json:"kind"`
 		Address string `json:"address"`
+		Sealed  string `json:"sealed_config"`
 	}
 	if err := api.Decode(r, &in); err != nil {
 		return nil, err
@@ -104,9 +109,17 @@ func resources(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 		return nil, err
 	}
 	var out string
+	var identity clusterIdentity
+	if in.Sealed != "" {
+		var valid bool
+		identity, valid = validateConfig(in.Sealed, project, in.Address)
+		if !valid || in.Kind != "kubernetes" {
+			return nil, api.Fail(422, "invalid_kubeconfig", "请重新导入并加密集群配置")
+		}
+	}
 	if id == "" {
-		err := tx.QueryRow(ctx, `INSERT INTO project_resource(project_id,name,kind,address,enabled) SELECT $1,$2,$3,$4,$5
- WHERE (SELECT count(*) FROM project_resource WHERE project_id=$1)<100 RETURNING id::text`, project, in.Name, in.Kind, in.Address, *in.Enabled).Scan(&out)
+		err := tx.QueryRow(ctx, `INSERT INTO project_resource(project_id,name,kind,address,enabled,sealed_config,api_server,ca_sha256) SELECT $1,$2,$3,$4,$5,nullif($6,''),$7,$8
+ WHERE (SELECT count(*) FROM project_resource WHERE project_id=$1)<100 RETURNING id::text`, project, in.Name, in.Kind, in.Address, *in.Enabled, in.Sealed, identity.Server, identity.CA).Scan(&out)
 		return inventoryResult(out, err)
 	}
 	var used bool
@@ -116,8 +129,11 @@ func resources(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	if used && !*in.Enabled {
 		return nil, api.Fail(409, "resource_used", "请先停用引用此资源的环境")
 	}
-	err := tx.QueryRow(ctx, `UPDATE project_resource SET name=$3,enabled=$4,version=version+1
- WHERE project_id=$1 AND id=$2 AND version=$5 AND kind=$6 AND address=$7 RETURNING id::text`, project, id, in.Name, *in.Enabled, in.Version, in.Kind, in.Address).Scan(&out)
+	err := tx.QueryRow(ctx, `UPDATE project_resource SET name=$3,enabled=$4,version=version+1,
+ sealed_config=coalesce(nullif($8,''),sealed_config),api_server=coalesce(nullif($9,''),api_server),ca_sha256=coalesce(nullif($10,''),ca_sha256)
+ WHERE project_id=$1 AND id=$2 AND version=$5 AND kind=$6 AND address=$7
+ AND ($8='' OR (api_server=$9 AND ca_sha256=$10) OR (sealed_config IS NULL AND NOT $11))
+ RETURNING id::text`, project, id, in.Name, *in.Enabled, in.Version, in.Kind, in.Address, in.Sealed, identity.Server, identity.CA, used).Scan(&out)
 	return inventoryResult(out, err)
 }
 func environments(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
@@ -127,7 +143,7 @@ func environments(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	ctx, project, id := r.Context(), r.PathValue("id"), r.PathValue("environment_id")
 	if r.Method == "GET" {
 		rows, err := tx.Query(ctx, `SELECT e.id::text,e.name,r.kind,r.address,e.version::text,e.enabled,e.resource_id::text AS resourceid,
- r.name AS resourcename,e.target,e.namespace FROM project_environment e JOIN project_resource r ON r.id=e.resource_id AND r.project_id=e.project_id WHERE e.project_id=$1 ORDER BY e.id DESC`, project)
+ r.name AS resourcename,r.api_server AS server,r.ca_sha256 AS ca,e.target,e.namespace FROM project_environment e JOIN project_resource r ON r.id=e.resource_id AND r.project_id=e.project_id WHERE e.project_id=$1 ORDER BY e.id DESC`, project)
 		if err != nil {
 			return nil, err
 		}

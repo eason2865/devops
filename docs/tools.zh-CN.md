@@ -23,6 +23,23 @@ python3 -m venv .local/tools/env
 .local/tools/env/bin/python3 scripts/archive.py 1 12 --restore .local/restored.zip < "$PUBLISHER_TOKEN_FILE"
 ```
 
+## 用一条命令处理已审批的预发布
+
+[组合命令](../scripts/toolchain.py)接收项目号和预发布计划号。独立执行上面的 Jenkins、S3 或 BuildKit 脚本时，第二个参数才是构建号。组合命令还需要 `release.view`、`release.download` 和对应的 OpenAPI 访问规则。先准备上面的 Python 环境及凭据，stack 项目还需按下节准备独立的本机 BuildKit、离线 Nginx 基础镜像和私有 Harbor。
+
+```sh
+.local/tools/env/bin/python3 scripts/toolchain.py "$PROJECT_ID" "$RELEASE_ID" < "$PUBLISHER_TOKEN_FILE"
+```
+
+1. 校验计划属于本项目，目标为 staging，由另一位成员批准，CD 配置仍有效，最近一次复检通过。依据计划确定构建号，核对计划下载、构建下载及 SHA-256。
+2. 提交固定 Jenkins 校验任务。启用 Redis 保护首次提交，队列或历史中已有匹配任务时复用同一次执行。Jenkins 未返回成功时停止。
+3. 重新检查授权和审批，条件写入并回读 S3 对象。site 到此结束。
+4. stack 从 Worker 获取一次已核对的编译包，在独立目录中构建两个组件。两个镜像均生成后才开始推送。每个组件上传前重新核对门禁，上传后逐字节比对 Harbor 清单和摘要。临时镜像包随命令结束清理。
+
+命令标准输出只有一行 JSON，包含项目、计划、构建、ZIP 摘要、Jenkins 编号、S3 地址和两个组件的不可变镜像引用。site 的 `images` 为空对象。进度发往标准错误。该命令不会登记生产镜像，不会改写门禁、执行部署或切换默认仓库。
+
+重试时使用相同的计划号。Jenkins 历史、S3 对象和同摘要的 Harbor 标签均可复用。若同名标签已有不同摘要，命令会失败。各系统无法一起回滚，部分失败可能已留下 S3 对象或单个镜像，修复问题后重试即可。应在 Harbor 服务端同时启用不可变标签，防止其他发布者并发覆盖。
+
 ## Jenkins 和 Redis
 
 预先建立自由风格任务 `devops-verify`，启用字符串参数 `PROJECT_ID`、`RUN_ID`、`ARTIFACT_SHA256` 和文件参数 `ARTIFACT`。任务应在受限执行器上验证 ZIP 的摘要、结构和完整性，拒绝超限文件和意外条目，禁止执行制品内容。限制文件参数及工作区的保留时间与读权限。自动化账号只需 Jenkins 读取权限和该任务的读取、构建权限，不授予配置、脚本或管理权限。
@@ -51,6 +68,21 @@ python3 scripts/buildkit.py 1 12 frontend .local/frontend.tar < "$PUBLISHER_TOKE
 ```
 
 脚本校验构建号、ZIP、交付清单及 Worker 编译包的摘要，使用仓库内对应的 Dockerfile，并拒绝覆盖已有输出文件。可用 `--builder` 指定另一个受信任的 `docker-container` 构建器。目标架构应与编译包架构一致。构建时禁用 RUN 指令的网络，前端解析基础镜像仍可能需要访问仓库。离线使用时，额外传入 `--nginx-layout <OCI 布局目录>`，目录中必须包含与 `frontend/Dockerfile` 固定摘要一致的 Nginx 索引和目标架构的层。
+
+### 组合命令的本机配置
+
+- 构建器默认为 `devops-buildkit`。使用 `--builder` 选择其他已启动的构建器时，需要单节点 `docker-container` 驱动及绑定本机 Unix 套接字的 Docker 上下文。组合命令不自动拉取基础镜像。
+- Nginx OCI 布局默认在 `.local/harbor/nginx-layout`，可用 `--nginx-layout` 指定。已有本机镜像时，可用支持 OCI 导出的 Docker 将指定镜像保存到新建的空目录。仅对本机受信任镜像执行下方命令。
+- 通过 TLS 回环转发访问 Harbor 的 `127.0.0.1:18443`，可用 `DEVOPS_HARBOR_PORT` 覆盖端口。证书须包含该 IP 地址。预建私有项目 `devops` 或用 `--harbor-project` 选择其他项目。预建仅可在目标项目拉取和推送镜像的机器人。将 `ca.crt`、`robot-name`、`robot-token` 分别放入 `.local/harbor/secrets/` 或 `DEVOPS_HARBOR_SECRETS` 指定的目录，凭据文件权限设为 0600。
+- 组合命令要求 Buildx 的 Docker 导出包含单镜像 OCI 清单和 `index.json`。仅支持单架构镜像，单个 OCI 层上限 256 MiB。标签格式为 `p<项目号>-r<计划号>-<构建标签>`。保留历史构建对应的工具链与打包配方，升级配方后重新构建并审批。
+
+```sh
+base=$(sed -n 's/^ARG NGINX_BASE=//p' frontend/Dockerfile)
+mkdir -p .local/harbor
+mkdir .local/harbor/nginx-layout && docker image save "$base" | tar -xf - -C .local/harbor/nginx-layout
+```
+
+### 独立发布
 
 在 Harbor 预建私有项目，配置只允许目标仓库推送和拉取的机器人。操作机需信任仓库的 TLS 证书并事先配置独立登录凭据。建议开启不可变标签。用 `crane` 发布单镜像的 Docker 归档时，应按同一工具转换后的清单摘要做对比。以下命令要求使用尚未占用的标签。
 

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { withSearch } from './usePages'
+import { useCursorPages } from './useCursorPages'
 import RunImages from './RunImages.vue'
 import ListPager from './ListPager.vue'
 import { useLocalPages } from './useLocalPages'
@@ -34,8 +36,9 @@ const sources = useLocalPages(
   filters,
 )
 const artifacts = ref<Run[]>([])
-const cursors = ref([''])
-const next = ref('')
+const history = useCursorPages()
+const query = ref('')
+let timer: number | undefined
 const loading = ref(false)
 const error = ref('')
 let controller: AbortController | undefined
@@ -58,27 +61,30 @@ const title = computed(() => {
 })
 
 async function load() {
+  window.clearTimeout(timer)
   controller?.abort()
   const current = new AbortController()
   controller = current
   const { signal } = current
   options.value = undefined
   artifacts.value = []
-  next.value = ''
   error.value = ''
   loading.value = true
   try {
     if (props.tool === 'artifacts') {
       const result = await page<Run>(
-        scoped(path.value + '/runs?view=artifacts'),
-        cursors.value.at(-1),
+        withSearch(scoped(path.value + '/runs?view=artifacts'), query.value),
+        history.cursor.value,
         signal,
       )
       if (signal.aborted) return
+      if (!history.accept(result)) {
+        await load()
+        return
+      }
       artifacts.value = result.items.filter(
         (run) => run.status === 'succeeded' && run.artifact_digest,
       )
-      next.value = result.next_cursor
     } else if (
       props.tool === 'templates' ||
       (props.tool === 'repositories' && permits(props.project, 'pipeline.view'))
@@ -93,33 +99,38 @@ async function load() {
   }
 }
 
-function navigate(forward: boolean) {
-  if (forward) cursors.value.push(next.value)
-  else cursors.value.pop()
+function navigate(target: number) {
+  if (!history.jump(target)) return
   void load()
 }
 
+watch(query, () => {
+  controller?.abort()
+  window.clearTimeout(timer)
+  history.reset()
+  artifacts.value = []
+  error.value = ''
+  loading.value = true
+  timer = window.setTimeout(() => void load(), 220)
+})
 watch(
   [path, pipelineId, () => props.tool, () => props.project.roles.join()],
   () => {
-    cursors.value = ['']
+    history.reset()
     void load()
   },
   { immediate: true },
 )
-onBeforeUnmount(() => controller?.abort())
+onBeforeUnmount(() => {
+  window.clearTimeout(timer)
+  controller?.abort()
+})
 </script>
 
 <template>
   <div class="bar">
     <h2>{{ title }}</h2>
     <div class="actions">
-      <PipelineFilter
-        v-if="tool === 'artifacts'"
-        :project
-        v-model="pipelineId"
-        :snapshots="artifacts"
-      />
       <button :disabled="loading" :aria-label="text('刷新', 'Refresh')" @click="load">
         <RefreshCw />
       </button>
@@ -133,6 +144,13 @@ onBeforeUnmount(() => controller?.abort())
     </div>
   </div>
 
+  <PipelineFilter
+    v-if="tool === 'artifacts'"
+    :project
+    v-model="pipelineId"
+    v-model:search="query"
+    :snapshots="artifacts"
+  />
   <GitSettings v-if="tool === 'repositories'" :project />
   <div v-if="error" class="bar error" role="alert">
     {{ translateError(error) }}
@@ -191,7 +209,13 @@ onBeforeUnmount(() => controller?.abort())
     </section>
     <section v-else class="card empty" role="status">
       <Package />
-      <h2>{{ text('暂无制品', 'No artifacts yet') }}</h2>
+      <h2>
+        {{
+          query.trim()
+            ? text('没有匹配的制品', 'No matching artifacts')
+            : text('暂无制品', 'No artifacts yet')
+        }}
+      </h2>
     </section>
   </template>
 
@@ -275,15 +299,14 @@ onBeforeUnmount(() => controller?.abort())
     </section>
   </template>
 
-  <div v-if="tool === 'artifacts' && (next || cursors.length > 1)" class="actions">
-    <button :disabled="loading || cursors.length === 1" @click="navigate(false)">
-      {{ t('workspace.previous') }}</button><span class="page-index" aria-current="page">{{
-      t('workspace.page', { n: cursors.length })
-    }}</span>
-    <button :disabled="loading || !next" @click="navigate(true)">
-      {{ t('workspace.next') }}
-    </button>
-  </div>
+  <ListPager
+    v-if="tool === 'artifacts'"
+    cursor
+    :model-value="history.pageNumber.value"
+    :pages="history.knownPages.value"
+    @update:model-value="navigate"
+    :disabled="loading"
+  />
 </template>
 
 <style scoped>
