@@ -20,6 +20,8 @@ export default defineConfig(({ command, mode }) => {
   }
   return {
     plugins,
+    // Avoid a dev-server reload on the first kubeconfig import or encryption.
+    optimizeDeps: { include: ['yaml', 'jose'] },
     server: {
       proxy: { '^/(?:openapi|api)(?:/|$)': { target: url.origin, changeOrigin: true } },
     },
