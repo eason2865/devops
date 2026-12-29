@@ -101,9 +101,22 @@ kubectl --context docker-desktop -n devops logs deployment/worker --tail=50
 curl -fsS http://127.0.0.1:18180/readyz
 ```
 
-构建排队时检查 Worker、来源快照及构建 Job。迁移失败时检查对应 Job 日志和 PVC，再修复后重试。若部署上报中断，先核对实际 Pod 镜像和项目审计记录。数据库可通过以下命令备份，恢复演练应使用隔离库。禁止把备份和登录文件放入仓库。
+构建排队时检查 Worker、来源快照及构建 Job。迁移失败时检查对应 Job 日志和 PVC，再修复后重试。若部署上报中断，先核对实际 Pod 镜像和项目审计记录。
 
-```sh
-umask 077
-kubectl --context docker-desktop -n devops exec db-0 -- pg_dump -U postgres -d devops -Fc > ".local/k8s/devops-$(date +%Y%m%d%H%M%S).dump"
+## 本机数据库备份与恢复
+
+运行 `python3 scripts/backup.py` 生成私有备份目录。脚本在 Docker Desktop 上以自定义归档格式导出 PostgreSQL，核对导出前后的角色依赖，读取归档并生成 SHA-256 校验清单。只有成功的归档才会出现在 `.local/k8s/backups/devops-*` 下。将目录加密备份至独立存储。不得将备份或登录文件加入 Git。外部数据库请使用供应方的快照和时间点恢复能力。
+
+`roles.sql` 只列出当前数据库对象依赖的角色，使用 NOLOGIN。已接入 Grafana 的实例可能额外依赖只读角色。文件不含密码、成员关系和全局授权。先核对清单，已有角色不要重建。脚本不包含持久卷、操作机和密钥备份。恢复整套安装时应先暂停写入和清理任务、排空构建，同期备份 devops-delivery 卷、操作机交付记录及密钥，分别保存恢复点和版本。
+
+在隔离网络中准备新的空数据库，指定 RESTORE_HOST 和 BACKUP_DIR。以下步骤只用于可信备份和空的恢复目标，禁止指向运行中的实例。使用与源库匹配的 PostgreSQL 工具和管理账号。
+
+```bash
+set -euo pipefail
+cd "${BACKUP_DIR:?}"
+shasum -a 256 -c SHA256SUMS
+psql -X -v ON_ERROR_STOP=1 -h "${RESTORE_HOST:?}" -U postgres -d devops -f roles.sql
+pg_restore --exit-on-error --single-transaction -h "$RESTORE_HOST" -U postgres -d devops database.dump
 ```
+
+对照源库恢复点的迁移版本、项目、构建、发布、部署和审计记录数。以应用角色验证读写范围，核对构建摘要与卷内文件，使用独立凭据验证登录、构建及回退。恢复服务前通过密钥管理系统分别配置登录权限和凭据，检查回滚时间窗内已撤销的会话与令牌，避免旧凭据重新生效。单独恢复数据库无法证明整套系统可恢复。
