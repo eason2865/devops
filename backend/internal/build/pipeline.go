@@ -165,13 +165,18 @@ func selectPipeline(r *http.Request, tx pgx.Tx, id int64, template, selected str
 func invalidPipeline() error {
 	return api.Fail(422, "invalid_pipeline", "请检查请求字段与格式")
 }
+
+func pipelineChanged() error {
+	return api.Fail(409, "pipeline_changed", "数据已变化，请刷新后重新确认。")
+}
+
 func pipelineConflict(err error) error {
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.Code == "23505" && pg.ConstraintName == "pipeline_active_name" {
 		return api.Fail(409, "pipeline_name_taken", "流水线名称已存在")
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return api.Fail(409, "pipeline_changed", "数据已变化，请刷新后重新确认。")
+		return pipelineChanged()
 	}
 	return err
 }

@@ -1122,7 +1122,7 @@
           "Builds"
         ],
         "summary": "提交构建",
-        "description": "需要 pipeline.run 权限。省略 pipeline_id 选用默认流水线。根据当前模板与来源固定源码 SHA-256、流水线 ID、名称、版本、任务分组、标题和实例配置。202 表示已入队。排队或执行超过 20 分钟会超时，不自动重试。",
+        "description": "需要 pipeline.run 权限。省略 pipeline_id 选用默认流水线。建议同时传入选定时的 pipeline_version，版本变化则返回 409 pipeline_changed，不创建任务。根据当前模板与来源固定源码 SHA-256、流水线 ID、名称、版本、任务分组、标题和实例配置。202 表示已入队。排队或执行超过 20 分钟会超时，不自动重试。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -1365,7 +1365,7 @@
           "Builds"
         ],
         "summary": "重新构建",
-        "description": "需要 pipeline.run 与 pipeline.rerun 权限。原构建须已结束且模板、来源和摘要与当前项目选项一致。保留原记录并新建一条关联运行。",
+        "description": "需要 pipeline.run 与 pipeline.rerun 权限。原构建须已结束且模板、来源和摘要与当前项目选项一致。保留原记录并新建一条关联运行。沿用原构建的流水线版本与任务快照，不接受 pipeline_version 覆盖。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -6751,6 +6751,10 @@
           },
           "pipeline_id": {
             "$ref": "#/components/schemas/PipelineId"
+          },
+          "pipeline_version": {
+            "$ref": "#/components/schemas/PipelineVersion",
+            "description": "可选，取自所选流水线的 version，包括初始默认版本 0。与当前版本不符时返回 409 pipeline_changed。省略时采用当前版本。"
           },
           "archive_sha": {
             "type": "string",

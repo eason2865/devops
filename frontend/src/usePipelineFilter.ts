@@ -39,6 +39,7 @@ export function useDeliveryFilters() {
   return {
     pipelineId: ci.pipelineId,
     filter: cd.pipelineId,
+    scopeBuilds: ci.scoped,
     scoped: (path: string) => ci.scoped(cd.scoped(path)),
   }
 }

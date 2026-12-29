@@ -114,12 +114,27 @@ const disclaimer = computed(() =>
   ),
 )
 
-const { pipelineId, filter, scoped } = useDeliveryFilters()
+const { pipelineId, filter, scoped, scopeBuilds } = useDeliveryFilters()
 const choices = usePages<CDPipeline>(() => path.value + '/cd_pipelines')
 const { items: lines } = choices
 const cdId = ref('default')
 const chosen = computed(() => lines.value.find((x) => x.id === cdId.value))
 const readyLines = computed(() => lines.value.filter((x) => x.ready))
+// A named destination must never silently turn into a default release.
+const unavailable = computed(
+  () =>
+    !!filter.value &&
+    filter.value !== 'default' &&
+    !readyLines.value.some((line) => line.id === filter.value),
+)
+const canOpen = computed(
+  () =>
+    canCreate.value &&
+    !busy.value &&
+    !choices.loading.value &&
+    !choices.error.value &&
+    !unavailable.value,
+)
 const deliveryName = (row: Release) =>
   !row.cd_id || row.cd_id === 'default' ? text('默认发布', 'Default release') : row.cd_name
 const stamp = (row: Release) =>
@@ -131,6 +146,8 @@ const ciStamp = (row: Release) =>
   pipelineName(row.pipeline_id, row.pipeline_name) + ' · v' + (row.pipeline_version || '0')
 const list = usePages<Release>(() => scoped(path.value + '/releases?view=' + view.value))
 watch([pipelineId, filter], () => {
+  // Browser history may change the filter while a modal or download is in flight.
+  resetActions()
   expanded.value = ''
   notice.value = undefined
   list.reset()
@@ -138,7 +155,7 @@ watch([pipelineId, filter], () => {
 })
 const { items, loading, error } = list
 const builds = useChoicePages<Run & { check_status: CheckStatus }>(
-  () => path.value + '/runs?view=release',
+  () => scopeBuilds(path.value + '/runs?view=release'),
   (r) => r.status === 'succeeded' && !!r.artifact_digest && r.check_status === 'passed',
 )
 const { items: runs, loading: runsLoading, error: runsError } = builds
@@ -206,12 +223,12 @@ function close() {
   runId.value = comment.value = formError.value = ''
 }
 function open(item?: Release) {
-  if (item ? !canReview(item) : !canCreate.value) return
+  if (item ? !canReview(item) : !canOpen.value) return
   notice.value = undefined
   selected.value = item
   modal.value = item ? 'review' : 'create'
   if (!item && canSeeBuilds.value) {
-    cdId.value = readyLines.value.some((x) => x.id === filter.value) ? filter.value : 'default'
+    cdId.value = filter.value || 'default'
     changeLine()
     changeBuildPage('refresh')
   }
@@ -329,17 +346,20 @@ async function save() {
     if (active === generation) busy.value = false
   }
 }
-function reset() {
+function resetActions() {
   generation++
   downloadController?.abort()
   downloading.value = ''
   close()
+  busy.value = false
+  submit = mutation()
+}
+function reset() {
+  resetActions()
   expanded.value = ''
   list.reset()
   choices.reset()
-  busy.value = false
   notice.value = undefined
-  submit = mutation()
 }
 watch(
   [
@@ -383,12 +403,7 @@ onBeforeUnmount(reset)
       >
         <RefreshCw />
       </button>
-      <button
-        v-if="canCreate"
-        :disabled="busy || choices.loading.value"
-        class="primary"
-        @click="open()"
-      >
+      <button v-if="canCreate" :disabled="!canOpen" class="primary" @click="open()">
         <Plus />{{ text('新建发布申请', 'New request') }}
       </button>
     </div>
@@ -404,6 +419,14 @@ onBeforeUnmount(reset)
     <p v-if="choices.error.value" role="alert" class="error">
       {{ translateError(choices.error.value) }}
       <button @click="choices.load()">{{ t('shell.retry') }}</button>
+    </p>
+    <p v-else-if="canCreate && unavailable && !choices.loading.value" role="alert" class="error">
+      {{
+        text(
+          '当前 CD 流水线或目标环境不可用。请切换流水线，或刷新后重试。',
+          'This CD pipeline or destination is unavailable. Choose another pipeline or refresh.',
+        )
+      }}
     </p>
     <p v-if="notice" role="status" class="success">
       {{ text('申请', 'Request') }} #{{ notice.id }} · {{ outcome(notice.status) }}

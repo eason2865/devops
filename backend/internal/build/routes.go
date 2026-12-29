@@ -1,6 +1,7 @@
 package build
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -148,9 +149,10 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	}
 	var in struct {
 		input
-		ArchiveSHA string   `json:"archive_sha"`
-		GitHub     *gitPush `json:"github,omitempty"`
-		Pipeline   string   `json:"pipeline_id"`
+		ArchiveSHA      string          `json:"archive_sha"`
+		GitHub          *gitPush        `json:"github,omitempty"`
+		Pipeline        string          `json:"pipeline_id"`
+		PipelineVersion json.RawMessage `json:"pipeline_version"`
 	}
 	if err := api.Decode(r, &in); err != nil {
 		return nil, err
@@ -165,6 +167,17 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	p, err := selectPipeline(r, tx, id, src.Template, in.Pipeline)
 	if err != nil {
 		return nil, err
+	}
+	// Compare the exact snapshot we are about to persist. Omission selects
+	// the current revision, while "0" pins the initial default pipeline.
+	if in.PipelineVersion != nil {
+		var version string
+		if json.Unmarshal(in.PipelineVersion, &version) != nil || !validNumber(version, 0) {
+			return nil, api.Fail(422, "invalid_input", "流水线版本必须是非负整数字符串")
+		}
+		if version != strconv.FormatInt(p.Version, 10) {
+			return nil, pipelineChanged()
+		}
 	}
 	item, err := src.readRun(tx.QueryRow(r.Context(), `INSERT INTO build_run(project_id,created_by,template_ref,source_ref,sha,stages,pipeline_version,pipeline_id,pipeline_name,stage_groups,group_names,task_options,extra_sources)
         VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'default')::bigint,$9,$10,$11,$12,$13) RETURNING `+columns, id, a.ID, in.Template, in.Source, src.sha, p.Stages, p.Version, p.ID, p.Name, p.Groups, p.GroupNames, p.TaskOptions, src.extras), a.ID, access)

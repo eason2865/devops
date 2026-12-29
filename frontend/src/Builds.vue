@@ -48,7 +48,7 @@ function showLog(id: string, stage = '') {
 }
 const pipelines = ref<Pipeline[]>([])
 const selectedPipeline = ref('')
-const available = computed(() => pipelines.value.some((item) => item.id === selectedPipeline.value))
+const selected = computed(() => pipelines.value.find((item) => item.id === selectedPipeline.value))
 const history = useCursorPages()
 const query = ref('')
 const error = ref('')
@@ -63,7 +63,7 @@ const selectedSource = computed(() => options.value?.sources.find((s) => s.ref =
 const formError = ref('')
 const validOptions = computed(
   () =>
-    available.value &&
+    !!selected.value?.version &&
     !!template.value &&
     !!source.value &&
     options.value?.templates.some((o) => o.ref === template.value) &&
@@ -179,20 +179,20 @@ async function applyAction() {
     busy.value = false
   }
 }
-async function choose() {
+async function choose(preferred = pipelineId.value || 'default') {
   if (!canStart.value || busy.value) return
   receipt.value = undefined
   open.value = true
   busy.value = true
   formError.value = ''
   options.value = undefined
+  selectedPipeline.value = preferred
   try {
     const [result, list] = await Promise.all([
       request<BuildOptions>(path + '/build_options', { signal: controller.signal }),
       page<Pipeline>(path + '/pipelines', '', controller.signal),
     ])
     pipelines.value = list.items.filter((item) => !item.archived && item.kind !== 'unbound')
-    selectedPipeline.value = pipelineId.value || 'default'
     options.value = result
     template.value = result.templates[0]?.ref ?? ''
     source.value = result.sources[0]?.ref ?? ''
@@ -203,11 +203,13 @@ async function choose() {
   }
 }
 async function run() {
-  if (!canStart.value || busy.value || !validOptions.value) return
+  const pipeline = selected.value
+  if (!canStart.value || busy.value || !validOptions.value || !pipeline) return
   busy.value = true
   try {
     const result = await submit<Run>(path + '/runs', {
-      pipeline_id: selectedPipeline.value,
+      pipeline_id: pipeline.id,
+      pipeline_version: pipeline.version,
       template_ref: template.value,
       source_ref: source.value,
       ...(selectedSource.value?.extra_sources?.length
@@ -221,7 +223,18 @@ async function run() {
       pipelineId.value = selectedPipeline.value
     else await load()
   } catch (err) {
-    if (err instanceof ApiError && err.code === 'source_changed') {
+    if (
+      err instanceof ApiError &&
+      ['pipeline_changed', 'pipeline_unavailable'].includes(err.code ?? '')
+    ) {
+      options.value = undefined
+      formError.value = label(
+        '流水线已更新或归档，请重新加载并确认版本。|The pipeline changed or was archived. Reload and confirm the version.',
+      )
+    } else if (
+      err instanceof ApiError &&
+      ['source_changed', 'unsupported_build'].includes(err.code ?? '')
+    ) {
       options.value = undefined
       formError.value = label(
         '源码版本已变更，请刷新后重新选择。|The source changed. Refresh and choose again.',
@@ -270,7 +283,7 @@ onBeforeUnmount(() => {
       <button :disabled="loading" :aria-label="t('runs.refresh')" @click="load()">
         <RefreshCw />
       </button>
-      <button class="primary" v-if="canStart" :disabled="loading || busy" @click="choose">
+      <button class="primary" v-if="canStart" :disabled="loading || busy" @click="choose()">
         <Play />{{ t('runs.start') }}
       </button>
     </div>
@@ -474,7 +487,7 @@ onBeforeUnmount(() => {
         <label
           >{{ label('CI 流水线|CI pipeline')
           }}<select v-searchable name="pipeline_id" v-model="selectedPipeline" required>
-            <option v-if="!available" :value="selectedPipeline" disabled>
+            <option v-if="!selected" :value="selectedPipeline" disabled>
               {{ label('当前流水线不可用，请重新选择|Unavailable. Select a pipeline') }}
             </option>
             <option v-for="p in pipelines" :key="p.id" :value="p.id">
@@ -508,7 +521,12 @@ onBeforeUnmount(() => {
         <button type="button" :disabled="busy" @click="open = false">
           {{ t('workspace.cancel') }}
         </button>
-        <button type="button" v-if="!busy && !validOptions" class="primary" @click="choose">
+        <button
+          type="button"
+          v-if="!busy && !validOptions"
+          class="primary"
+          @click="choose(selectedPipeline)"
+        >
           {{ t('shell.retry') }}
         </button>
         <button v-else class="primary" :disabled="busy || !validOptions">
