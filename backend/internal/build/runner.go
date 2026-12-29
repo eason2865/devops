@@ -32,16 +32,17 @@ type jobKey struct {
 
 type assignment struct {
 	jobKey
-	Kind            string      `json:"kind"`
-	Commit          string      `json:"commit"`
-	SHA             string      `json:"sha"`
-	Attempt         int         `json:"attempt"`
-	Stages          []string    `json:"stages"`
-	PipelineVersion int64       `json:"pipeline_version,string"`
-	PipelineID      string      `json:"pipeline_id,omitempty"`
-	PipelineName    string      `json:"pipeline_name,omitempty"`
-	Groups          [][]string  `json:"groups,omitempty"`
-	TaskOptions     taskOptions `json:"task_options,omitempty"`
+	Extras          []sourceRevision `json:"extra_sources,omitempty"`
+	Kind            string           `json:"kind"`
+	Commit          string           `json:"commit"`
+	SHA             string           `json:"sha"`
+	Attempt         int              `json:"attempt"`
+	Stages          []string         `json:"stages"`
+	PipelineVersion int64            `json:"pipeline_version,string"`
+	PipelineID      string           `json:"pipeline_id,omitempty"`
+	PipelineName    string           `json:"pipeline_name,omitempty"`
+	Groups          [][]string       `json:"groups,omitempty"`
+	TaskOptions     taskOptions      `json:"task_options,omitempty"`
 }
 
 type result struct {
@@ -209,7 +210,12 @@ func (key jobKey) transition(ctx context.Context, db *pgxpool.Pool, r *result) (
 			if !opts.valid(stages) || !defaultPipeline(src.Template).validPlan(stages, groups) {
 				return errors.New("invalid pipeline snapshot")
 			}
-			a = assignment{jobKey: key, Stages: stages, PipelineVersion: version, PipelineID: pid, PipelineName: name, Groups: groups, TaskOptions: opts, Kind: strings.TrimSuffix(strings.TrimPrefix(src.Template, "local-"), "@1"), Commit: strings.TrimPrefix(src.Source, "git@"), SHA: src.sha}
+			a = assignment{
+				jobKey: key, Stages: stages, Groups: groups, TaskOptions: opts,
+				PipelineVersion: version, PipelineID: pid, PipelineName: name,
+				Kind:   strings.TrimSuffix(strings.TrimPrefix(src.Template, "local-"), "@1"),
+				Commit: strings.TrimPrefix(src.Source, "git@"), SHA: src.sha, Extras: src.extras,
+			}
 			return tx.QueryRow(ctx, `UPDATE build_run SET status='running',attempt=attempt+1,lease_until=clock_timestamp()+interval '20 minutes'
                 WHERE id=$1 AND created_at>clock_timestamp()-interval '20 minutes' RETURNING attempt`, key.Run).Scan(&a.Attempt)
 		}
