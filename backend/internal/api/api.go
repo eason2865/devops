@@ -118,8 +118,16 @@ func execute(r *http.Request, env requestEnv, h Handler) (any, int, error) {
 	if err != nil {
 		return nil, 0, err
 	}
+	op := r.Method + " " + r.URL.Path
 	if isExternal(r) {
+		op = r.Method + " " + r.Context().Value(externalKey{}).(string)
 		if err := checkRules(r, tx); err != nil {
+			var denial *problem
+			if errors.As(err, &denial) && denial.Status == http.StatusForbidden {
+				if auditErr := auditAndCommit(ctx, tx, env.rid, a.ID, op, denial.Status); auditErr != nil {
+					return nil, 0, auditErr
+				}
+			}
 			return nil, 0, err
 		}
 	}
@@ -129,10 +137,6 @@ func execute(r *http.Request, env requestEnv, h Handler) (any, int, error) {
 			e = tx.Commit(ctx)
 		}
 		return d, 200, e
-	}
-	op := r.Method + " " + r.URL.Path
-	if isExternal(r) {
-		op = r.Method + " " + r.Context().Value(externalKey{}).(string)
 	}
 	sub, err := tx.Begin(ctx)
 	if err != nil {
@@ -160,14 +164,19 @@ func execute(r *http.Request, env requestEnv, h Handler) (any, int, error) {
 	} else if e := sub.Commit(ctx); e != nil {
 		return nil, 0, e
 	}
-	if _, e := tx.Exec(ctx, "insert into audit_event(request_id,actor_id,operation,status) values($1,$2,$3,$4)", env.rid, a.ID, op, status); e != nil {
-		return nil, 0, e
-	}
-	if e := tx.Commit(ctx); e != nil {
+	if e := auditAndCommit(ctx, tx, env.rid, a.ID, op, status); e != nil {
 		return nil, 0, e
 	}
 	return data, status, err
 }
+
+func auditAndCommit(ctx context.Context, tx pgx.Tx, requestID string, actorID int64, operation string, status int) error {
+	if _, err := tx.Exec(ctx, "insert into audit_event(request_id,actor_id,operation,status) values($1,$2,$3,$4)", requestID, actorID, operation, status); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func write(r *http.Request, tx pgx.Tx, a Actor, op string, h Handler, body []byte) (any, int, error) {
 	ctx := r.Context()
 	key := r.Header.Get("Idempotency-Key")
