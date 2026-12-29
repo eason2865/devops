@@ -34,7 +34,7 @@ type identityProvider struct {
 	http   *http.Client
 }
 
-func identityFrom(dir string) (*identityProvider, error) {
+func identityFrom(dir string, host origin) (*identityProvider, error) {
 	data, err := os.ReadFile(dir + "/client.json")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -47,7 +47,11 @@ func identityFrom(dir string) (*identityProvider, error) {
 		return nil, errors.New("invalid OIDC client configuration")
 	}
 	u, err := url.Parse(c.Redirect)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost") || u.User != nil || u.Path != oidcCallback || u.RawQuery != "" || u.Fragment != "" {
+	if host != "" {
+		if c.Redirect != "https://"+string(host)+oidcCallback {
+			return nil, errors.New("OIDC callback must match the configured HTTPS origin")
+		}
+	} else if err != nil || (u.Scheme != "http" && u.Scheme != "https") || (u.Hostname() != "127.0.0.1" && u.Hostname() != "localhost") || u.User != nil || u.Path != oidcCallback || u.RawQuery != "" || u.Fragment != "" {
 		return nil, errors.New("expected a loopback OIDC callback")
 	}
 	for sub, id := range c.Subjects {

@@ -1,6 +1,6 @@
 # Security
 
-Fixes target the main branch. The bundled installer is for an isolated, trusted local Kubernetes cluster. Keep the gateway on loopback. The manifests assume a trusted cluster network and use no external TLS or identity service.
+Fixes target the main branch. The default installer is for an isolated, trusted local Kubernetes cluster. Keep the gateway on loopback. The [separate cluster profile](docs/cluster.zh-CN.md) requires a TLS gateway and verified database TLS. Its internal HTTP traffic assumes a trusted network with enforced NetworkPolicies. Keep the API and Worker private.
 
 - Protect the entire `.local` directory, Kubernetes Secrets, cluster credentials, tokens, cookies, artifacts, logs and database backups.
 - Keep the deployment private key on the trusted operator host. Back it up separately. Verify the API endpoint and CA digest independently before enabling encrypted imports. Use dedicated least-privilege credentials for each environment.

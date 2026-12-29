@@ -2,9 +2,11 @@
 
 [English](README.md) · [部署与运维](docs/operations.zh-CN.md) · [接口契约](backend/api/README.md)
 
-DevOps 是面向本地 Kubernetes 的中英文 CI/CD 控制台。每个项目把 Git 提交、流水线版本、阶段执行、制品、质量报告、审批与部署记录串在一起。菜单和按钮随当前项目角色变化，服务端独立校验权限。
+DevOps 是面向 Kubernetes 的中英文 CI/CD 控制台。每个项目把 Git 提交、流水线版本、阶段执行、制品、质量报告、审批与部署记录串在一起。菜单和按钮随当前项目角色变化，服务端独立校验权限。
 
-## 运行
+独立集群请使用[HTTPS 网关和外部 PostgreSQL 部署手册](docs/cluster.zh-CN.md)。下方命令用于本机 Docker Desktop。
+
+## 本机运行
 
 准备支持原生 sidecar 的单节点 Docker Desktop Kubernetes、默认存储类、Git、Bash、Make、OpenSSL、Python 3.10 以上、[go.mod](backend/go.mod) 对应的 Go、Node.js 24、pnpm 11 和带 Kustomize 的 kubectl。脚本在 macOS 或 Linux 上执行，指定 `docker-desktop` 上下文和 `desktop-control-plane` 节点。
 
@@ -37,7 +39,7 @@ python3 scripts/runner.py bind 1 stack
 - 支持本机预发布与[生产灰度发布](docs/production.zh-CN.md)。生产审批绑定 OCI 镜像摘要，由操作员执行。
 - 可接入[统一登录与镜像仓库](docs/integrations.zh-CN.md)、[GitHub 推送](docs/git.zh-CN.md)和[自定义流水线步骤](docs/pipeline.zh-CN.md)。「项目管理 → 概览」展示 24 小时构建结果、耗时和当前队列，可选跳转 Grafana。
 - 点击铃铛进入消息列表，支持搜索、分类、已读管理和富文本公告预览。管理员可按操作者、请求、状态和时间筛选审计日志。点击侧栏底部的头像或用户名，可进入「个人访问令牌」管理多条令牌。外部集成通过 `/openapi/`，可导出 MCP 适配器所需的接口描述。
-- 「项目管理 → 服务状态」查看授权命名空间内的工作负载、节点、Pod 和告警事件。可选接入 [Jenkins、Redis、S3 和 BuildKit](docs/tools.zh-CN.md)。
+- 「项目管理 → 服务状态」查看授权命名空间内的工作负载、节点、Pod 和告警事件。可选接入 [Jenkins、Redis、S3、BuildKit 和 Harbor](docs/tools.zh-CN.md)。
 - 单节点配置适合本机使用。公网接入、企业身份认证、远程构建隔离和数据库高可用需要额外建设。
 
 [贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md) · [Apache License 2.0](LICENSE)

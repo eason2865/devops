@@ -20,6 +20,8 @@ kubectl --context docker-desktop -n devops port-forward --address 127.0.0.1 serv
 
 Run the OpenAPI-to-MCP adapter separately on the host where this forward is active. Import the generated document and keep the forwarded port consistent with `--port`.
 
+The [cluster profile](../../docs/cluster.zh-CN.md) serves the same routes at the configured HTTPS origin. Pass `--https-host ci.example.org` to export that origin for the adapter. Use the actual DNS name and verify the exported server before providing a token. The loopback export targets the local forward by default.
+
 ## Personal tokens
 
 Create a personal access token in the console and configure it in the adapter's secret store as a Bearer token. The server checks the token owner's current grants on each request. Use only the external `/openapi/` routes in the generated document. The internal browser endpoints require a session and reject Bearer credentials.

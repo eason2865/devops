@@ -2,6 +2,26 @@
 set -eu
 export LC_ALL=C PGCLIENTENCODING=UTF8
 umask 077
+unset PGHOSTADDR PGSERVICE
+export PGCONNECT_TIMEOUT=3
+host=db
+if [ "${DEVOPS_DB_HOST+x}" = x ]; then
+    host=$DEVOPS_DB_HOST
+    label='[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?'
+    case "$host" in
+        *[!a-z0-9.-]*) valid=no ;;
+        *[a-z]*) valid=yes ;;
+        *) valid=no ;;
+    esac
+    if [ "$valid" != yes ] || [ "${#host}" -gt 253 ] ||
+       ! printf '%s\n' "$host" | grep -Eq "^$label([.]$label)+$"; then
+        echo 'DEVOPS_DB_HOST must be a lower-case DNS name without scheme or port' >&2
+        exit 1
+    fi
+    export PGSSLMODE=verify-full PGSSLROOTCERT=/run/devops-db/ca.crt PGGSSENCMODE=disable
+    [ -s "$PGSSLROOTCERT" ] || { echo "Missing database CA at $PGSSLROOTCERT" >&2; exit 1; }
+fi
+
 # Pin one ConfigMap revision. Hash the same private copies psql will execute.
 source=/setup
 if [ -d "$source/..data" ]; then source="$(readlink -f "$source/..data")"; fi
@@ -46,9 +66,10 @@ PGPASSWORD=$(cat /run/secrets/db)
 API_SECRET=$(cat /run/secrets/api)
 WORKER_SECRET=$(cat /run/secrets/worker)
 export PGPASSWORD API_SECRET WORKER_SECRET
-psql -X -q -v ON_ERROR_STOP=1 -h db -U postgres -d devops <<'SQL'
+psql -X -q -w -v ON_ERROR_STOP=1 -h "$host" -p 5432 -U postgres -d devops <<'SQL'
 BEGIN;
 SET LOCAL lock_timeout = '5s';
+SET LOCAL statement_timeout = '90s';
 SET LOCAL search_path = public;
 SELECT pg_advisory_xact_lock(74261902);
 SELECT to_regclass('schema_revision') IS NULL AS initialize,

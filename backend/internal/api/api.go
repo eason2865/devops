@@ -11,7 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"io"
 	"log"
-	"net"
+
 	"net/http"
 	"strconv"
 	"strings"
@@ -24,23 +24,24 @@ type requestEnv struct {
 	db         *pgxpool.Pool
 	rid        string
 	cookieName string
+	secure     bool
 }
 
-func serve(db *pgxpool.Pool, m *http.ServeMux, cookieName string) http.Handler {
+func serve(db *pgxpool.Pool, m *http.ServeMux, host origin) http.Handler {
+	cookieName := "devops_staging"
+	if host != "" {
+		cookieName = "__Secure-devops"
+	}
 	registerCommon(m)
 	registerPAT(m)
 	registerRules(m)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		env := requestEnv{db, rand.Text(), cookieName}
+		env := requestEnv{db, rand.Text(), cookieName, host != ""}
 		w.Header().Set("X-Request-ID", env.rid)
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		host, _, e := net.SplitHostPort(r.Host)
-		if e != nil {
-			host = r.Host
-		}
-		if host != "localhost" && host != "127.0.0.1" && host != "::1" {
-			reply(w, env, nil, 0, Fail(403, "invalid_host", "仅限本机访问"))
+		if !host.allows(r) {
+			reply(w, env, nil, 0, Fail(403, "invalid_host", "请求来源无效"))
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, "/openapi/") {

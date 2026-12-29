@@ -9,6 +9,7 @@ Without --output, writes the JSON document to standard output.
 import argparse
 import copy
 import json
+import re
 from pathlib import Path
 import sys
 
@@ -74,7 +75,13 @@ def dependencies(source, paths):
     return result
 
 
-def export(doc, port=18180):
+def export(doc, port=18180, *, https_host=None):
+    if https_host is not None and (
+        len(https_host) > 253 or "." not in https_host or not re.search("[a-z]", https_host)
+        or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", part)
+                   for part in https_host.split("."))
+    ):
+        raise ValueError("expected a DNS name without scheme or port")
     if not 1 <= port <= 65535:
         raise ValueError("port must be in 1..65535")
     paths = {}
@@ -108,7 +115,7 @@ def export(doc, port=18180):
                 "写操作必须提供 Idempotency-Key，请求体最大 64 KiB。下载响应为二进制 ZIP。"
             ),
         },
-        "servers": [{"url": f"http://127.0.0.1:{port}"}],
+        "servers": [{"url": f"https://{https_host}" if https_host else f"http://127.0.0.1:{port}"}],
         "security": [{"PersonalToken": []}],
         "paths": paths,
         "components": components,
@@ -120,14 +127,16 @@ def export(doc, port=18180):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-o", "--output", type=Path)
-    parser.add_argument("--port", type=int, default=18180, help="forwarded Kubernetes web service port")
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--https-host", help="cluster gateway DNS name")
+    target.add_argument("--port", type=int, default=18180, help="forwarded Kubernetes web service port")
     args = parser.parse_args()
     master = HERE / "openapi.json"
     if args.output and args.output.resolve() == master.resolve():
         parser.error("choose a separate output file")
     doc = json.loads(master.read_text(encoding="utf-8"), object_pairs_hook=unique)
     try:
-        payload = json.dumps(export(doc, args.port), ensure_ascii=False, indent=2) + "\n"
+        payload = json.dumps(export(doc, args.port, https_host=args.https_host), ensure_ascii=False, indent=2) + "\n"
     except (ValueError, KeyError) as exc:
         parser.error(f"cannot export external contract: {exc}")
     if args.output:

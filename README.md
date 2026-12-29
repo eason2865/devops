@@ -2,7 +2,9 @@
 
 [中文](README.zh-CN.md) · [Kubernetes operations](docs/operations.zh-CN.md) · [HTTP API](backend/api/README.md)
 
-DevOps is a bilingual CI/CD console for a trusted local Kubernetes environment. A project connects pinned Git revisions with versioned CI pipelines, artifacts, quality reports, review decisions and deployment history. Effective permissions determine access to menus and actions. The API enforces the same grants on every request.
+DevOps is a bilingual CI/CD console for trusted Kubernetes environments. A project connects pinned Git revisions with versioned CI pipelines, artifacts, quality reports, review decisions and deployment history. Effective permissions determine access to menus and actions. The API enforces the same grants on every request.
+
+For a separate cluster, see the [HTTPS gateway and external PostgreSQL installation](docs/cluster.zh-CN.md). The default installer targets Docker Desktop.
 
 ## Start locally
 

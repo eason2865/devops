@@ -8,6 +8,7 @@ import re
 import tempfile
 
 from kube import STATE
+from cluster import configured
 
 
 def decode(value):
@@ -67,7 +68,9 @@ def credentials(client, target, release, environment):
         raise ValueError('Pin api_server and ca_sha256 in the trusted target before deployment')
     response = client.call(target.base + '/releases/' + release + '/kubeconfig/download')
     try:
-        data = unseal(response['sealed_config'], config, STATE / 'secrets' / 'deployment.pem')
+        cluster = configured()
+        directory = cluster.directory if cluster else STATE
+        data = unseal(response['sealed_config'], config, directory / 'secrets' / 'deployment.pem')
     except ImportError:
         raise RuntimeError('Install jwcrypto on the deployment host') from None
     except Exception:

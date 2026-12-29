@@ -2,6 +2,16 @@
 
 `make init` 只准备数据库、凭据和迁移任务。`make up` 会先完成相同的迁移，再更新应用。日常镜像发布不会自动执行 SQL。涉及结构或权限变更时，先备份数据库、构建持久卷和凭据，再从本次发布对应的代码执行 `make init`。部署与应用回退步骤见[运维手册](operations.zh-CN.md)。
 
+## 数据库连接
+
+本机安装不设置 `DEVOPS_DB_HOST`，连接命名空间内的 `db`。使用外部 PostgreSQL 时，请预建独立的 `devops` 数据库，确保迁移账号 `postgres` 有建表、创建登录角色及授权所需权限。迁移 Job、API 和 Worker 须配置同一个 `DEVOPS_DB_HOST`。端口固定为 5432，主机名必须包含点和小写英文字母，标签可含数字和连字符。空值、IP 地址、连接串及带端口的地址会导致启动失败。
+
+将可信 PostgreSQL CA 的 PEM 证书链存入 `devops-db-ca` ConfigMap 的 `ca.crt`，在上述三个工作负载中只读挂载为 `/run/devops-db/ca.crt`。服务器证书的 DNS 名称须与配置一致。外部连接强制 `verify-full`，校验失败时不会回退到明文或本机库。轮换 CA 时先合并新旧信任链并重启客户端，确认新证书可用后再移除原 CA 并再次重启。
+
+迁移账号使用挂载的 `/run/secrets/db`，API 和 Worker 分别使用 `/run/secrets/api` 和 `/run/secrets/worker`。首次安装时，脚本使用后两个文件为 `devops_api` 和 `devops_worker` 设置密码。重复迁移不会重设密码。从已有数据库恢复时须同步还原角色和凭据。修改连接地址不会搬迁数据。
+
+连接超时为 3 秒，应用启动时检查数据库迁移版本的总时限为 10 秒，迁移事务中单条 SQL 的执行时限为 90 秒。外部环境使用受信任的运维连接执行下文核验 SQL，跳过针对本机 `db-0` 的命令。
+
 ## 安装和升级
 
 1. 操作机将 [SQL 目录](../backend/migrations/) 的所有 `*.sql` 与[安装脚本](../deploy/k8s/init.sh)一起放入 ConfigMap。迁移 Job 从同一个挂载版本复制文件到临时内存卷，按三位数字前缀排序，逐个计算 SHA-256。

@@ -3,7 +3,8 @@
 import argparse
 import fcntl
 import html
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPSConnection
+import ssl
 import io
 import json
 import re
@@ -20,7 +21,7 @@ class GateRejected(RuntimeError):
 
 
 class Client:
-    """Use direct loopback HTTP only. No redirects, proxies or token-bearing command lines."""
+    """Use direct loopback HTTP or the configured TLS gateway. No redirects, proxies or token-bearing command lines."""
     def __init__(self, token=None):
         self.token = token
         self.cookie = ''
@@ -34,7 +35,12 @@ class Client:
             headers['X-Requested-With'] = 'fetch'
             if self.cookie:
                 headers['Cookie'] = self.cookie
-        conn = HTTPConnection('127.0.0.1', stack.PORT, timeout=15)
+        cluster = runner.CLUSTER
+        if cluster:
+            context = ssl.create_default_context(cafile=str(cluster.directory / 'gateway-ca.crt'))
+            conn = HTTPSConnection(cluster.host, context=context, timeout=15)
+        else:
+            conn = HTTPConnection('127.0.0.1', stack.PORT, timeout=15)
         try:
             conn.request(method or ('GET' if data is None else 'POST'), prefix+path,
                          json.dumps(data).encode() if data is not None else None, headers)
@@ -284,6 +290,8 @@ def submit_receipt(client, base, path):
 
 
 def promote(client, project, release, *, rollback=False, site_handler=None, site_target=None):
+    if runner.CLUSTER:
+        raise Refused('The local staging driver cannot deploy a remote installation')
     with (stack.STATE/'promote.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         return promote_locked(client, project, release, rollback, site_handler, site_target)

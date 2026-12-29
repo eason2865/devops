@@ -20,9 +20,11 @@ import time
 from urllib.parse import urlencode
 
 import kube as stack
+from cluster import configured
 
 ROOT = stack.ROOT
-STATE = ROOT / '.local' / 'delivery'
+CLUSTER = configured()
+STATE = (CLUSTER.directory if CLUSTER else ROOT / '.local') / 'delivery'
 SOURCES = STATE / 'sources'
 RUNS = STATE / 'runs'
 MIB = 1 << 20
@@ -46,8 +48,10 @@ def output(*args, cwd=ROOT):
 def operator():
     # A short-lived, loopback-only tunnel to the internal Worker. No host daemon
     # or exec permissions are needed by the build job.
-    token = (stack.STATE/'secrets/runner').read_text().strip()
-    proc = subprocess.Popen([*stack.KUBE, 'port-forward', '--address=127.0.0.1',
+    directory = CLUSTER.directory if CLUSTER else stack.STATE
+    kube = CLUSTER.kube if CLUSTER else stack.KUBE
+    token = (directory/'secrets/runner').read_text().strip()
+    proc = subprocess.Popen([*kube, 'port-forward', '--address=127.0.0.1',
                              'service/worker', ':8081'], stdout=subprocess.PIPE)
     try:
         with selectors.DefaultSelector() as poll:

@@ -10,18 +10,22 @@ import (
 
 // Staging authenticates console sessions with provisioned and administrator-issued credentials.
 func Staging(db *pgxpool.Pool, m *http.ServeMux, tokens map[int64]string) http.Handler {
-	return withProvider(db, m, tokens, nil)
+	return withProvider(db, m, tokens, nil, "")
 }
 
 func Console(db *pgxpool.Pool, m *http.ServeMux, tokens map[int64]string) (http.Handler, error) {
-	provider, err := identityFrom("/run/devops-oidc")
+	host, err := consoleOrigin()
 	if err != nil {
 		return nil, err
 	}
-	return withProvider(db, m, tokens, provider), nil
+	provider, err := identityFrom("/run/devops-oidc", host)
+	if err != nil {
+		return nil, err
+	}
+	return withProvider(db, m, tokens, provider, host), nil
 }
 
-func withProvider(db *pgxpool.Pool, m *http.ServeMux, tokens map[int64]string, provider *identityProvider) http.Handler {
+func withProvider(db *pgxpool.Pool, m *http.ServeMux, tokens map[int64]string, provider *identityProvider, host origin) http.Handler {
 	provider.register(m)
 	accounts := make(map[[sha256.Size]byte]int64, len(tokens))
 	for id, token := range tokens {
@@ -57,7 +61,7 @@ func withProvider(db *pgxpool.Pool, m *http.ServeMux, tokens map[int64]string, p
 		}
 		startSession(w, r, 0, key[:])
 	})
-	return serve(db, m, "devops_staging")
+	return serve(db, m, host)
 }
 
 func credential(token string) ([sha256.Size]byte, bool) {

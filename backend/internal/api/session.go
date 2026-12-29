@@ -55,7 +55,7 @@ func startSession(w http.ResponseWriter, r *http.Request, id int64, key []byte) 
 func issueSession(w http.ResponseWriter, r *http.Request, id int64, key []byte) error {
 	ctx := r.Context()
 	env := ctx.Value(envKey{}).(requestEnv)
-	cookie := &http.Cookie{Name: env.cookieName, Path: "/api", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1}
+	cookie := &http.Cookie{Name: env.cookieName, Path: "/api", HttpOnly: true, Secure: env.secure, SameSite: http.SameSiteStrictMode, MaxAge: -1}
 	err := pgx.BeginFunc(ctx, env.db, func(tx pgx.Tx) error {
 		// Lock the principal before touching sessions, in the same order as reset.
 		if key != nil {
