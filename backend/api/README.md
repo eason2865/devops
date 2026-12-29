@@ -1,0 +1,39 @@
+# DevOps Kubernetes API contracts
+
+[openapi.json](openapi.json) describes the console API exposed by the Kubernetes `web` Service, including session login and administration. Use the following commands from the repository root to check the console inventory and generate a separate OpenAPI 3.1 document for an OpenAPI-to-MCP adapter.
+
+```sh
+python3 backend/api/check.py
+python3 backend/api/export_mcp.py --output .local/mcp.openapi.json
+uvx openapi-spec-validator .local/mcp.openapi.json
+```
+
+The generator needs Python 3.10+ and only the standard library. The last command is optional and uses an external validator. Pass `--port` to change the forwarded port. Omitting `--output` prints the document to stdout. The generated file contains no credentials.
+
+## Connecting to Kubernetes
+
+In the namespace where DevOps is installed, forward the `web` Service to the adapter host. Use the deployed namespace in place of `devops` if needed.
+
+```sh
+kubectl --context docker-desktop -n devops port-forward --address 127.0.0.1 service/web 18180:8080
+```
+
+Run the OpenAPI-to-MCP adapter separately on the host where this forward is active. Import the generated document and keep the forwarded port consistent with `--port`.
+
+## Personal tokens
+
+Create a personal access token in the console and configure it in the adapter's secret store as a Bearer token. The server checks the token owner's current grants on each request. Use only the external `/openapi/` routes in the generated document. The internal browser endpoints require a session and reject Bearer credentials.
+
+The exported operations cover identity, project lookup, build options, Git trigger settings (read only), OCI image registration and lookup, pipeline configuration, runs, stage logs, artifact downloads, checks, releases, deployment reports and monitoring. Administration, membership, token issuance and session endpoints are excluded. Access rules can further restrict the available operations. A deny rule wins and unmatched requests are denied. A single `*` matches one path segment. A trailing `/**` includes the named path and its descendants.
+
+For writes, send one unique `Idempotency-Key` per command. Retry a lost response with the original key and identical request body. Submission of a build returns HTTP 202. Poll the project's runs for completion. A release approval records a decision. Deployment reporting records an outcome from a separate executor. ZIP downloads require binary response support in the client.
+
+Project settings writes are console-only. When `builds_paused` is true, new run and rerun requests return HTTP 409. Queued runs continue and cancellation remains available.
+
+Use `view=artifacts` on the runs collection to page over successful builds with an artifact. Use `view=release` for builds whose latest check passed. Release rows include `check_status`. A failed or missing check blocks a new request, approval, staging download or successful deployment report. A rollback or failure report remains possible. Deployment keys are unique per project and persist beyond the general request cache. Retry with the original identity.
+
+## Pipelines and sources
+
+Use `/projects/{id}/pipelines` for named CI pipelines and `/projects/{id}/pipeline` for the default. A pipeline stores ordered groups of up to three parallel tasks. Additional instances have stable suffixes such as `unit.2`. Optional `task_options` are keyed by instance ID. Never supply secrets in task parameters. Pass the selected `pipeline_id` to create or filter runs. Multi-repository submissions must also send `archive_sha` from the selected build source. Run history preserves the exact task settings and source revisions.
+
+Named CD pipelines target environments. Release creation selects a checked build independently of its CI pipeline. Cluster inventory and service telemetry are console-only. Kubeconfig imports resolve locally to a context name. Credentials remain on the deployment host.

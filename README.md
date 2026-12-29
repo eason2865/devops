@@ -1,71 +1,53 @@
 # DevOps
 
-[简体中文](README.zh-CN.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Apache-2.0](LICENSE)
+[中文](README.zh-CN.md) · [Kubernetes operations](docs/operations.zh-CN.md) · [HTTP API](backend/api/README.md)
 
-A local CI/CD lab for exploring how project permissions, build queues and artifact delivery interact. Run a build, revoke the developer’s access, then try to download its ZIP. Stop the worker, submit the same request twice and watch a single queued build finish when the worker comes back.
+DevOps is a bilingual CI/CD console for a trusted local Kubernetes environment. A project connects pinned Git revisions with versioned CI pipelines, artifacts, quality reports, review decisions and deployment history. Effective permissions determine access to menus and actions. The API enforces the same grants on every request.
 
-The Go API and worker share PostgreSQL. A Vue console provides a Chinese-language UI. Docker Compose adds a separate Nginx target for testing static releases and rollback.
+## Start locally
 
-![Build details showing the source digest, artifact digest and ZIP download](docs/build.png)
-
-## Quick start
-
-Use a local Docker engine, Go 1.27.2, Node.js 24, pnpm 11.25.0, Bash, curl and OpenSSL. Run on macOS or Linux. The first start downloads dependencies and a PostgreSQL image.
+Use a single-node Docker Desktop Kubernetes cluster with context `docker-desktop`, node `desktop-control-plane`, native sidecar support, a default StorageClass and the local Docker engine. Install Git, Bash, Make, Python 3.10+, Go as specified in [go.mod](backend/go.mod), Node.js 24, pnpm 11 and kubectl with Kustomize. The local driver requires macOS or Linux.
 
 ```sh
-git clone https://github.com/eason2865/devops.git
-cd devops
-./local.sh demo
+make verify contract guards manifests
+make up
+make status
+make forward
 ```
 
-Open [the demo](http://127.0.0.1:5173/). It also uses port 8080. The database is temporary and is removed when you press Ctrl+C.
+Open [the console](http://127.0.0.1:18180). The foreground port forward binds to loopback. Initial sign-in credentials are private files under `.local/k8s/secrets/`. Use `admin` to create a project and assign a maintainer. Use the separate `maintainer`, `developer` and `tester` identities to manage membership, build or review according to their assigned roles. The built-in platform administrator has full access to all projects. Ordinary users need membership. Nobody can approve their own release. No projects are seeded.
 
-1. Choose **平台管理员** and create a project with **林澈** as its first maintainer.
-2. Switch to **林澈** in the sidebar, open **项目成员** and give **周宁** the **开发者** role.
-3. Switch to **周宁**, open **构建记录** and select **运行构建**. Expand the successful run to download the ZIP. Compare its SHA-256 digest with the value on screen.
+## Run a pipeline
 
-## Persistent sandbox
-
-With Docker Compose v2 or later and Python 3.10+, run these commands from the repository root.
+After creating a project, assign the developer the developer and publisher roles, and assign the reviewer the tester and approver roles. Replace the numeric arguments with actual project and release IDs.
 
 ```sh
-./scripts/stack.sh up
-./scripts/stack.sh status
+python3 scripts/runner.py bind 1 stack
 ```
 
-Open [the console](http://127.0.0.1:18180/). Use the generated credential in `.local/secrets/admin` to create a project and assign the maintainer. Sign out and use the respective `maintainer` and `developer` files for the remaining steps. Keep these files private. The database and the [target site](http://127.0.0.1:18181/) persist across `./scripts/stack.sh down` and subsequent starts.
+Binding snapshots the current Git HEAD. Rebind after a commit. The worker dispatches Kubernetes Jobs from PostgreSQL. No workstation daemon is required. Start a run in the console, inspect stage results, verify the artifact under **Pipelines → Quality reports**, submit a staging request and obtain a separate review.
 
-To publish a downloaded sample, compare its digest with the console and replace both arguments below. The release script accepts only a ZIP containing a single regular `index.html`. A mismatched digest stops the release. The target retains one previous page.
+Open the account menu at the bottom of the sidebar and select **Personal access tokens**. Use a publisher's personal access token on standard input to promote the approved images. Keep the forward running. The second command restores the recorded previous images.
 
 ```sh
-./scripts/site.sh /path/to/site.zip sha256:REPLACE_WITH_DIGEST
-./scripts/site.sh rollback
+python3 scripts/deliver.py 1 1 < "$PUBLISHER_TOKEN_FILE"
+python3 scripts/deliver.py 1 1 --rollback < "$PUBLISHER_TOKEN_FILE"
 ```
 
-## Scope and architecture
+## Operating model
 
-```mermaid
-flowchart LR
-    Browser --> Console[Vue / Nginx]
-    Console --> API[Go API]
-    API --> DB[(PostgreSQL)]
-    Worker[Go worker] <--> DB
-    API --> ZIP[Verified ZIP]
-    ZIP --> Script[Local release script]
-    Script --> Site[Isolated Nginx site]
-```
+- Kubernetes runs the Vue/Nginx gateway, Go API, worker, PostgreSQL StatefulSet and migration Jobs in namespace `devops`. Only the gateway needs port forwarding.
+- The API and worker run the same backend image with different commands and database credentials. Ephemeral build Jobs use a separate toolchain image. The operator binds trusted sources and promotes the approved artifacts using Docker and kubectl. Never bind an untrusted repository. Keep the local archives, build receipts and Docker images for as long as rollback is required.
+- Admins can create ordinary accounts and rotate their console credentials in Users. New accounts have no project access until a maintainer assigns roles. Resetting a credential revokes all active sessions and personal tokens for that user.
+- From Projects, edit a project to rename it or pause new builds and reruns. Existing jobs continue and remain cancelable.
+- Each project can have multiple CI and CD pipelines. Bind one main repository and up to eight additional repositories. Drag stages, add parallel tasks and double-click a task to set its name, timeout and non-secret parameters. Filter runs, artifacts and checks by CI pipeline.
+- Register clusters or VMs under Resources. Configure environments under Releases and assign each named CD pipeline an environment. Select an eligible build at release time. Service health shows authorized workloads, Pods, node names and warnings.
+- Run history includes the last 16 KiB per stage for new builds. Release requests, approval, staging downloads and successful deployment reports require the latest check of the exact artifact to pass. Retrying an interrupted rollout reconciles the saved Pod templates before reporting the outcome.
+- Use the local staging driver or an operator-run [Kubernetes production rollout](docs/production.zh-CN.md) with an approved OCI digest, a canary replica and readiness-based rollback.
+- Optional operator tools include [Jenkins, Redis, S3 and BuildKit](docs/tools.zh-CN.md).
+- Optional integrations include [OIDC and OCI registries](docs/integrations.zh-CN.md), [signed GitHub push triggers](docs/git.zh-CN.md) and [versioned pipeline steps](docs/pipeline.zh-CN.md).
+- Overview shows 24-hour build results, duration including queue time, and the current queue. An optional Grafana link carries the project and time range. The bell opens the searchable message center. Announcements support Markdown formatting and preview. The account menu lets users manage multiple personal tokens. Administrators can search the audit log by actor, operation, request ID, status and time range. The [external API](backend/api/README.md) can be exported for an MCP adapter.
 
-| Area | Current behavior |
-| --- | --- |
-| Access | Separate project membership, role checks, optimistic edits and authorization checks on retries |
-| Builds | Built-in static site, request deduplication, queue recovery, cancellation and reruns with fixed inputs |
-| Artifacts | ZIP validation, database digest checks, authenticated downloads and audit records |
-| Operations | Liveness and readiness checks, Compose services, persistent volumes and manual rollback |
+This is a single-node installation. A public ingress, a hosted identity provider, highly available database and remote build isolation are outside this deployment. See [Security](SECURITY.md) before use.
 
-**Local testing only.** Demo mode allows account switching. The persistent sandbox uses local tokens and HTTP. Keep both modes on loopback. The source digest represents the built-in sample file. External Git repositories, Jenkins, OIDC, production approvals and cluster deployments are outside the current implementation.
-
-## Development
-
-Run `./local.sh verify` with Chrome installed. It starts a disposable database, runs Go race tests, type checks and frontend tests, builds the console and exercises the demo in Chrome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the separate Compose checks.
-
-Licensed under the [Apache License 2.0](LICENSE).
+[Contributing](CONTRIBUTING.md) · [Code of conduct](CODE_OF_CONDUCT.md) · [Apache License 2.0](LICENSE)

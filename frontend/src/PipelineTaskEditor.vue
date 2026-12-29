@@ -1,0 +1,309 @@
+<script setup lang="ts">
+import { computed, nextTick, ref } from 'vue'
+import { Plus, Trash2, X } from '@lucide/vue'
+import type { TaskOptions } from './api'
+import Modal from './Modal.vue'
+import { label } from './navigation'
+import { tasks } from './pipelineTasks'
+import { stageName, taskType } from './stages'
+
+const props = defineProps<{ task: string; options?: TaskOptions; readonly: boolean }>()
+const emit = defineEmits<{ close: []; remove: []; apply: [options?: TaskOptions] }>()
+const type = taskType(props.task)
+const name = ref(props.options?.name ?? stageName(type))
+const timeout = ref<number | ''>(props.options?.timeout_seconds ?? 900)
+let seq = 0
+const params = ref(
+  Object.entries(props.options?.parameters ?? {}).map(([key, value]) => ({
+    id: ++seq,
+    key,
+    value,
+  })),
+)
+const list = ref<HTMLElement>()
+const nameValid = computed(
+  () =>
+    name.value.trim().length > 0 &&
+    [...name.value.trim()].length <= 64 &&
+    !/[\p{Cc}\u2028\u2029]/u.test(name.value),
+)
+const timeValid = computed(
+  () =>
+    typeof timeout.value === 'number' &&
+    Number.isInteger(timeout.value) &&
+    timeout.value >= 1 &&
+    timeout.value <= 900,
+)
+const issues = computed(() =>
+  params.value.map(({ key, value }) => {
+    if (!/^CI_[A-Z][A-Z0-9_]{0,31}$/.test(key))
+      return label(
+        '以 CI_ 和大写字母开头，之后最多 31 个大写字母、数字或下划线。|Use CI_ and an uppercase letter, then up to 31 uppercase letters, digits or underscores.',
+      )
+    if (/(PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|PRIVATE_KEY|API_KEY)/i.test(key))
+      return label('不能使用敏感参数名。|Sensitive parameter names are not allowed.')
+    if (params.value.filter((item) => item.key === key).length > 1)
+      return label('参数名重复。|Duplicate parameter name.')
+    if ([...value].length > 256 || /[\p{Cc}\u2028\u2029]/u.test(value))
+      return label('请填写不超过 256 个字符的单行值。|Use up to 256 characters on one line.')
+    return ''
+  }),
+)
+const valid = computed(
+  () =>
+    nameValid.value && timeValid.value && params.value.length <= 16 && !issues.value.some(Boolean),
+)
+async function add() {
+  if (props.readonly || params.value.length >= 16) return
+  params.value.push({ id: ++seq, key: 'CI_', value: '' })
+  await nextTick()
+  const input = list.value?.querySelectorAll<HTMLInputElement>('[name=parameter_key]')
+  input?.[input.length - 1]?.focus()
+}
+function apply() {
+  if (props.readonly || !valid.value) return
+  emit('apply', {
+    name: name.value.trim(),
+    timeout_seconds: Number(timeout.value),
+    parameters: Object.fromEntries(params.value.map((row) => [row.key, row.value])),
+  })
+}
+</script>
+
+<template>
+  <Modal
+    class="task-editor"
+    :title="label(readonly ? '任务详情|Task details' : '编辑任务|Edit task')"
+    :busy="false"
+    error=""
+    @close="$emit('close')"
+  >
+    <form @submit.prevent="apply">
+      <div class="task-grid">
+        <div class="task-info">
+          <span class="type"><component :is="tasks[type].icon" />{{ stageName(task) }}</span>
+          <code>{{ task }}</code>
+          <p>{{ label(tasks[type].description) }}</p>
+          <label
+            >{{ label('任务名称|Task name') }}
+            <input
+              name="task_name"
+              required
+              autofocus
+              v-model="name"
+              :readonly
+              :aria-invalid="!nameValid"
+              maxlength="64"
+            />
+          </label>
+          <small v-if="!nameValid" class="danger">{{
+            label('请填写 1 至 64 个字符的任务名称。|Enter a name of 1 to 64 characters.')
+          }}</small>
+        </div>
+        <div class="settings">
+          <label
+            >{{ label('超时时间（秒）|Timeout (seconds)') }}
+            <input
+              name="timeout_seconds"
+              type="number"
+              required
+              min="1"
+              max="900"
+              step="1"
+              :readonly
+              :aria-invalid="!timeValid"
+              v-model.number="timeout"
+            />
+          </label>
+          <small :class="{ danger: !timeValid }">{{
+            label('请输入 1 至 900 的整数。|Enter a whole number from 1 to 900.')
+          }}</small>
+          <div class="params-heading">
+            <strong>{{ label('任务参数|Task parameters') }} · {{ params.length }}/16</strong>
+            <button
+              v-if="!readonly"
+              class="text add-param"
+              type="button"
+              :disabled="params.length >= 16"
+              @click="add"
+            >
+              <Plus />{{ label('添加参数|Add parameter') }}
+            </button>
+          </div>
+          <small>{{
+            label(
+              '仅填写非敏感值。参数随快照保存，仅传给本任务的内置命令。|Use non-sensitive values only. Saved with the run and passed only to this task’s built-in commands.',
+            )
+          }}</small>
+          <div ref="list">
+            <div class="param" v-for="(row, index) of params" :key="row.id">
+              <input
+                v-model="row.key"
+                name="parameter_key"
+                :aria-label="label('参数名 |Parameter name ') + (index + 1)"
+                :readonly
+                :aria-invalid="!!issues[index]"
+                placeholder="CI_MODE"
+                required
+                maxlength="35"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <input
+                v-model="row.value"
+                name="parameter_value"
+                :aria-label="label('参数值 |Parameter value ') + (index + 1)"
+                :readonly
+                :placeholder="label('参数值|Value')"
+                maxlength="256"
+                autocomplete="off"
+              />
+              <button
+                v-if="!readonly"
+                class="icon"
+                type="button"
+                :aria-label="label('移除参数 |Remove parameter ') + (index + 1)"
+                @click="params.splice(index, 1)"
+              >
+                <X />
+              </button>
+              <small class="danger" v-if="issues[index]" role="alert">{{ issues[index] }}</small>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="commands" v-if="!readonly">
+        <button type="button" class="text danger remove-task" @click="$emit('remove')">
+          <Trash2 />{{ label('删除任务|Delete task') }}
+        </button>
+        <button type="button" class="text" v-if="options" @click="$emit('apply')">
+          {{ label('恢复默认|Restore defaults') }}
+        </button>
+        <div class="actions">
+          <button type="button" @click="$emit('close')">{{ label('取消|Cancel') }}</button>
+          <button type="submit" class="primary apply-task" :disabled="!valid">
+            {{ label('应用到画布|Apply to canvas') }}
+          </button>
+        </div>
+      </div>
+    </form>
+  </Modal>
+</template>
+<style scoped>
+.task-editor {
+  width: min(810px, 96vw);
+  max-height: 94dvh;
+  padding: clamp(14px, 3vw, 24px);
+}
+.task-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 0.92fr) minmax(0, 1.4fr);
+  gap: 22px;
+}
+.task-info {
+  background: var(--subtle);
+  padding: 16px;
+  border-radius: 10px;
+  align-self: start;
+}
+.type {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 650;
+  color: var(--link);
+}
+code {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 8px;
+}
+.task-info p {
+  font-size: 13px;
+  margin: 8px 0 20px;
+}
+.params-heading,
+.commands {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.params-heading {
+  justify-content: space-between;
+  margin: 16px 0 4px;
+  border-top: 1px solid var(--line);
+  padding-top: 12px;
+}
+.params-heading .text {
+  font-size: 13px;
+  padding: 4px;
+}
+small {
+  display: block;
+  margin-top: 5px;
+  line-height: 1.45;
+}
+.param {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  align-items: center;
+  gap: 6px;
+  margin-top: 10px;
+}
+.param small {
+  grid-column: 1/-1;
+}
+.param button {
+  padding: 6px;
+}
+input[aria-invalid='true'] {
+  border-color: #d34e65;
+}
+.commands {
+  margin-top: 18px;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.actions {
+  margin: 0 0 0 auto;
+  gap: 8px;
+}
+.commands button {
+  padding: 7px 9px;
+}
+@media (max-width: 695px) {
+  .task-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+  .task-info {
+    padding: 12px;
+  }
+  .task-info p {
+    margin-bottom: 10px;
+  }
+  .params-heading {
+    margin-top: 10px;
+  }
+  .commands {
+    font-size: 13px;
+    padding-top: 10px;
+  }
+}
+@media (max-width: 385px) {
+  .param {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .param input {
+    grid-column: 1;
+  }
+  .param button {
+    grid-area: 1/2;
+  }
+  .commands button {
+    padding: 6px 7px;
+  }
+}
+</style>

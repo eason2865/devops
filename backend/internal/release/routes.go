@@ -1,0 +1,259 @@
+// Package release records approvals for immutable build artifacts. Approval
+// never changes a deployment target or executes a shell command.
+package release
+
+import (
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"devops/internal/api"
+	"devops/internal/quality"
+	"devops/internal/release/delivery"
+	"github.com/jackc/pgx/v5"
+)
+
+func Register(m *http.ServeMux) {
+	api.Handle(m, "GET /api/projects/{id}/cd_pipelines", cdList)
+	api.Handle(m, "POST /api/projects/{id}/cd_pipelines", cdSave)
+	api.Handle(m, "PATCH /api/projects/{id}/cd_pipelines/{cd_id}", cdSave)
+	api.Handle(m, "GET /api/projects/{id}/releases/{release_id}/download", download)
+	api.Handle(m, "GET /api/projects/{id}/releases", list)
+	api.Handle(m, "POST /api/projects/{id}/releases", create)
+	api.Handle(m, "POST /api/projects/{id}/releases/{release_id}/review", review)
+}
+
+type plan struct {
+	quality.PipelineSnapshot
+	delivery.Snapshot
+	Ready    bool   `json:"cd_ready"`
+	ID       string `json:"id"`
+	Run      string `json:"run_id"`
+	Digest   string `json:"artifact_digest"`
+	Target   string `json:"target"`
+	Image    string `json:"image,omitempty"`
+	Reason   string `json:"reason"`
+	Creator  string `json:"created_by"`
+	Created  string `json:"created_at"`
+	Status   string `json:"status"`
+	Reviewer string `json:"reviewed_by"`
+	Reviewed string `json:"reviewed_at"`
+	Note     string `json:"review_note"`
+	Check    string `json:"check_status"`
+}
+
+const fields = `id::text,run_id::text,artifact_digest,target,coalesce(image,''),reason,created_by::text,
+ to_char(created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),status,
+ coalesce(reviewed_by::text,''),coalesce(to_char(reviewed_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),''),review_note,
+ coalesce((SELECT ` + quality.BuildStatusSQL + ` FROM build_run
+    WHERE build_run.project_id=release_plan.project_id AND build_run.id=release_plan.run_id
+      AND build_run.artifact_digest=release_plan.artifact_digest AND build_run.status='succeeded'), 'unavailable'),
+    (SELECT ` + quality.PipelineSQL + ` FROM build_run b WHERE b.project_id=release_plan.project_id AND b.id=release_plan.run_id),
+    ` + delivery.SnapshotSQL + `,(cd_id IS NULL OR EXISTS(` + delivery.CurrentSQL + `))`
+
+func scan(row pgx.Row) (plan, error) {
+	var p plan
+	err := row.Scan(&p.ID, &p.Run, &p.Digest, &p.Target, &p.Image, &p.Reason, &p.Creator, &p.Created, &p.Status, &p.Reviewer, &p.Reviewed, &p.Note, &p.Check, &p.PipelineSnapshot, &p.Snapshot, &p.Ready)
+	return p, err
+}
+
+func list(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
+	filter, role := "", "release.view"
+	view := r.URL.Query().Get("view")
+	switch view {
+	case "", "all":
+	case "mine":
+		filter = " AND created_by=$5"
+	case "inbox":
+		filter = " AND created_by<>$5 AND status='pending'"
+		role = "release.approve"
+	case "history":
+		filter = " AND status<>'pending'"
+	default:
+		return nil, api.Fail(400, "invalid_view", "发布视图无效")
+	}
+	if err := api.Require(r, tx, a, role); err != nil {
+		return nil, err
+	}
+	var cursor *int64
+	if s := r.URL.Query().Get("cursor"); s != "" {
+		n, err := strconv.ParseInt(s, 10, 64)
+		if err != nil || n < 1 || strconv.FormatInt(n, 10) != s {
+			return nil, api.Fail(400, "invalid_cursor", "分页游标无效")
+		}
+		cursor = &n
+	}
+	cd, err := quality.LineFilter(r, "cd_id")
+	if err != nil {
+		return nil, err
+	}
+	ci, err := quality.LineFilter(r, "pipeline_id")
+	if err != nil {
+		return nil, err
+	}
+	filter += ` AND ($3='' OR coalesce(cd_id::text,'default')=$3)
+        AND ($4='' OR EXISTS(SELECT 1 FROM build_run b WHERE b.project_id=release_plan.project_id AND b.id=release_plan.run_id AND coalesce(b.pipeline_id::text,'default')=$4))`
+	args := []any{r.PathValue("id"), cursor, cd, ci}
+	if view == "mine" || view == "inbox" {
+		args = append(args, a.ID)
+	}
+	rows, err := tx.Query(r.Context(), "SELECT "+fields+" FROM release_plan WHERE project_id=$1 AND ($2::bigint IS NULL OR id<$2)"+filter+" ORDER BY release_plan.id DESC LIMIT 21", args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := make([]plan, 0, 20)
+	next := ""
+	for rows.Next() {
+		if len(items) == 20 {
+			next = items[19].ID
+			break
+		}
+		p, e := scan(rows)
+		if e != nil {
+			return nil, e
+		}
+		items = append(items, p)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	return api.Page(items, next), nil
+}
+
+func valid(s string) bool {
+	return s != "" && utf8.RuneCountInString(s) <= 500 && !strings.ContainsRune(s, 0)
+}
+func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
+	if err := api.Require(r, tx, a, "release.create"); err != nil {
+		return nil, err
+	}
+	var in struct {
+		Run                string  `json:"run_id"`
+		CD                 string  `json:"cd_id"`
+		CDVersion          string  `json:"cd_version"`
+		EnvironmentVersion string  `json:"environment_version"`
+		Target             string  `json:"target"`
+		Image              *string `json:"image"`
+		Reason             string  `json:"reason"`
+	}
+	if err := api.Decode(r, &in); err != nil {
+		return nil, err
+	}
+	in.Reason = strings.TrimSpace(in.Reason)
+	id, err := strconv.ParseInt(in.Run, 10, 64)
+	if err != nil || id < 1 || strconv.FormatInt(id, 10) != in.Run || !valid(in.Reason) || (in.Target != "staging" && in.Target != "production") {
+		return nil, api.Fail(422, "invalid_release", "请检查构建、目标环境和发布理由")
+	}
+	digest, err := quality.RequirePassed(r.Context(), tx, r.PathValue("id"), id, "")
+	if err != nil {
+		return nil, err
+	}
+	destination, err := resolveCD(r, tx, in.Target, in.CD, in.CDVersion, in.EnvironmentVersion)
+	if err != nil {
+		return nil, err
+	}
+	if in.Target == "production" {
+		if in.Image == nil || len(*in.Image) > 512 || strings.ContainsRune(*in.Image, 0) {
+			return nil, api.Fail(422, "invalid_release", "请选择该构建已登记的生产镜像")
+		}
+		var registered bool
+		if err := tx.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM run_image
+			WHERE project_id=$1 AND run_id=$2 AND image=$3)`, r.PathValue("id"), id, *in.Image).Scan(&registered); err != nil {
+			return nil, err
+		}
+		if !registered {
+			return nil, api.Fail(422, "invalid_release", "生产镜像与本项目构建不匹配")
+		}
+	} else if in.Image != nil {
+		return nil, api.Fail(422, "invalid_release", "预发布只使用构建制品")
+	}
+	p, err := scan(tx.QueryRow(r.Context(), `INSERT INTO release_plan(project_id,run_id,artifact_digest,target,reason,created_by,image,
+ cd_id,cd_name,cd_version,environment_id,environment_name,environment_version)
+ VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'default')::bigint,$9,$10,NULLIF($11,'')::bigint,$12,$13) ON CONFLICT (project_id,run_id,target) WHERE status='pending' DO NOTHING RETURNING `+fields,
+		r.PathValue("id"), id, digest, in.Target, in.Reason, a.ID, in.Image, destination.CDID, destination.CDName, destination.CDVersion, destination.EnvironmentID, destination.EnvironmentName, destination.EnvironmentVersion))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, api.Fail(409, "duplicate_plan", "该构建在同一环境类型已有待审批计划")
+	}
+	return p, err
+}
+
+func review(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
+	if err := api.Require(r, tx, a, "release.approve"); err != nil {
+		return nil, err
+	}
+	var in struct {
+		Decision string `json:"decision"`
+		Note     string `json:"note"`
+	}
+	if err := api.Decode(r, &in); err != nil {
+		return nil, err
+	}
+	in.Note = strings.TrimSpace(in.Note)
+	if !valid(in.Note) || (in.Decision != "approved" && in.Decision != "rejected") {
+		return nil, api.Fail(422, "invalid_review", "请检查审批结论和审批意见")
+	}
+	project, id := r.PathValue("id"), r.PathValue("release_id")
+	// Lock the pending decision first so concurrent reviewers cannot overwrite each other.
+	var creator, run int64
+	var state, digest string
+	var unbound bool
+	err := tx.QueryRow(r.Context(), `SELECT created_by,status,run_id,artifact_digest,target='production' AND image IS NULL FROM release_plan
+		WHERE project_id=$1 AND id=$2 FOR UPDATE`, project, id).Scan(&creator, &state, &run, &digest, &unbound)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, api.Fail(404, "not_found", "发布计划不存在或不可见")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if creator == a.ID {
+		return nil, api.Fail(403, "self_review", "不能审批本人提交的计划")
+	}
+	if state != "pending" {
+		return nil, api.Fail(409, "already_reviewed", "计划已审批，请刷新")
+	}
+	if in.Decision == "approved" {
+		if err := delivery.RequireCurrent(r.Context(), tx, project, id); err != nil {
+			return nil, err
+		}
+		if unbound {
+			return nil, api.Fail(409, "invalid_release", "历史申请未绑定生产镜像，请驳回并重新申请")
+		}
+		if _, err := quality.RequirePassed(r.Context(), tx, project, run, digest); err != nil {
+			return nil, err
+		}
+	}
+	p, err := scan(tx.QueryRow(r.Context(), `UPDATE release_plan SET status=$3,reviewed_by=$4,reviewed_at=clock_timestamp(),review_note=$5
+ WHERE project_id=$1 AND id=$2 AND status='pending' RETURNING `+fields, project, id, in.Decision, a.ID, in.Note))
+	return p, err
+}
+
+// Production promotions use the reviewed OCI digest, never a downloaded ZIP.
+func download(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
+	if err := api.Require(r, tx, a, "release.download"); err != nil {
+		return nil, err
+	}
+	project := r.PathValue("id")
+	var run int64
+	var digest string
+	err := tx.QueryRow(r.Context(), `SELECT run_id,artifact_digest FROM release_plan
+		WHERE project_id=$1 AND id=$2 AND status='approved' AND target='staging'`,
+		project, r.PathValue("release_id")).Scan(&run, &digest)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, api.Fail(404, "not_found", "未找到已批准的预发布制品")
+	}
+	if err != nil {
+		return nil, err
+	}
+	if _, err := quality.RequirePassed(r.Context(), tx, project, run, digest); err != nil {
+		return nil, err
+	}
+	if err := delivery.RequireCurrent(r.Context(), tx, project, r.PathValue("release_id")); err != nil {
+		return nil, err
+	}
+	var data api.Zip
+	err = tx.QueryRow(r.Context(), "SELECT artifact FROM build_run WHERE project_id=$1 AND id=$2", project, run).Scan(&data)
+	return data, err
+}

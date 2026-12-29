@@ -1,0 +1,60 @@
+---
+- name: Promote or restore one approved site page
+  hosts: devops_site
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Inspect the operator-managed document root
+      ansible.builtin.stat:
+        path: "{{ site_root }}"
+        follow: false
+      register: root_info
+
+    - name: Inspect the current page without following symlinks
+      ansible.builtin.stat:
+        path: "{{ site_root }}/index.html"
+        follow: false
+        checksum_algorithm: sha256
+      register: current
+
+    - name: Refuse an uninitialized root, a symlink, or concurrent content changes
+      ansible.builtin.assert:
+        that:
+          - root_info.stat.isdir | default(false)
+          - current.stat.isreg | default(false)
+          - current.stat.size > 0 and current.stat.size <= 1048576
+          - snapshot or current.stat.checksum in [previous_digest, desired_digest]
+
+    - name: Install the reviewed page atomically
+      ansible.builtin.copy:
+        src: "{{ local_page }}"
+        dest: "{{ site_root }}/index.html"
+        follow: false
+        mode: "0644"
+        unsafe_writes: false
+      when: not snapshot and current.stat.checksum != desired_digest
+
+    - name: Verify the page actually served by the VM
+      ansible.builtin.uri:
+        url: "http://127.0.0.1:{{ probe_port }}/index.html"
+        use_proxy: false
+        use_netrc: false
+        follow_redirects: none
+        status_code: 200
+        return_content: true
+        timeout: 5
+      register: probe
+      no_log: true
+      until: >-
+        probe.status | default(0) == 200 and
+        (probe.content | default('') | hash('sha256')) ==
+        (current.stat.checksum if snapshot else desired_digest)
+      retries: 4
+      delay: 1
+
+    - name: Return the verified page to the operator
+      ansible.builtin.fetch:
+        src: "{{ site_root }}/index.html"
+        dest: "{{ verified_page }}"
+        flat: true
+        validate_checksum: true

@@ -1,0 +1,412 @@
+#!/usr/bin/env python3
+"""Two containers per build. Only the relay sees this attempt's callback credential."""
+import base64
+import hashlib
+import html
+from http.client import HTTPConnection, HTTPException
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import io
+import json
+import os
+from pathlib import Path
+import selectors
+import shutil
+import secrets
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import zipfile
+
+from pipeline import InvalidPipeline, load_plan, run_group, stop_process, validate_tasks
+
+MIB = 1 << 20
+PORT = 9091
+LIMITS = {'source': 0, 'progress': 1024, 'log': MIB, 'tail': 18*1024,
+          'bundle': 96*MIB, 'finish': 3*MIB}
+
+
+def relay():
+    job = json.loads(os.environ['ASSIGNMENT'])
+    path = '/jobs/{project_id}/{run_id}/{attempt}/'.format(**job)
+    auth = 'Bearer ' + os.environ.pop('CALLBACK_TOKEN')
+
+    class Relay(BaseHTTPRequestHandler):
+        def do_POST(self):
+            op = self.path.removeprefix('/')
+            try:
+                n = int(self.headers['Content-Length'])
+            except (ValueError, TypeError):
+                n = -1
+            if op not in LIMITS or not 0 <= n <= LIMITS[op]:
+                self.send_error(400)
+                return
+            # Propagate only a known verb, bounded body and this job's identity.
+            # The child cannot choose the upstream, task ID, headers or token.
+            conn = HTTPConnection('worker', 8081, timeout=30)
+            try:
+                conn.putrequest('POST', path + op)
+                conn.putheader('Authorization', auth)
+                conn.putheader('Content-Length', str(n))
+                conn.endheaders()
+                while n:
+                    block = self.rfile.read(min(n, 65536))
+                    if not block:
+                        return
+                    conn.send(block)
+                    n -= len(block)
+                with conn.getresponse() as res:
+                    self.send_response(res.status)
+                    self.end_headers()
+                    if res.status == 200:
+                        while block := res.read(65536):
+                            self.wfile.write(block)
+                        if op == 'finish':
+                            self.server.finished = True
+            finally:
+                conn.close()
+
+    with HTTPServer(('127.0.0.1', PORT), Relay) as server:
+        server.finished = False
+        while not server.finished:
+            server.handle_request()
+
+
+def callback(op, data=b''):
+    if isinstance(data, dict):
+        data = json.dumps(data).encode()
+    conn = HTTPConnection('127.0.0.1', PORT, timeout=40)
+    try:
+        for _ in range(100):
+            try:
+                conn.connect()
+                break
+            except ConnectionRefusedError:
+                time.sleep(.2)
+        conn.request('POST', '/' + op, data)
+        with conn.getresponse() as res:
+            if res.status != 200:
+                raise RuntimeError(f'{op} was not accepted ({res.status})')
+            return res.read()
+    finally:
+        conn.close()
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def unpack(data, dest):
+    with tarfile.open(fileobj=io.BytesIO(data), mode='r:') as source:
+        for item in source:
+            target = dest / item.name
+            if not target.resolve().is_relative_to(dest.resolve()):
+                raise ValueError('Source path outside workspace')
+            if item.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            elif item.isfile():
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open('xb') as f:
+                    f.write(source.extractfile(item).read())
+                target.chmod(0o755 if item.mode & 0o111 else 0o644)
+            else:
+                raise ValueError('Unexpected Git entry')
+
+
+def bundle(binary, dist):
+    # Only a Linux binary and static assets. Image assembly happens at promotion
+    # using operator-owned recipes, never a Dockerfile from the source archive.
+    files = [(binary, 'devops')]
+    for f in sorted(dist.rglob('*')):
+        if f.is_symlink():
+            raise ValueError('Invalid frontend entry')
+        if f.is_file():
+            files.append((f, 'dist/' + f.relative_to(dist).as_posix()))
+    if not (dist/'index.html').is_file() or not binary.is_file() or binary.is_symlink():
+        raise ValueError('Incomplete build outputs')
+    if len(files) > 4096 or sum(f.stat().st_size for f, _ in files) > 128*MIB:
+        raise ValueError('Oversized build outputs')
+    output = io.BytesIO()
+    with tarfile.open(fileobj=output, mode='w:gz', dereference=True) as archive:
+        for f, name in files:
+            archive.add(f, arcname=name, recursive=False)
+    data = output.getvalue()
+    if len(data) > LIMITS['bundle']:
+        raise ValueError('Oversized compressed bundle')
+    callback('bundle', data)
+    return 'sha256:' + sha(data)
+
+
+def package(page):
+    if not 0 < len(page) <= MIB:
+        raise ValueError('Page empty or oversized')
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, 'w') as z:
+        z.writestr(zipfile.ZipInfo('index.html'), page, compress_type=zipfile.ZIP_DEFLATED)
+    return buf.getvalue()
+
+
+class Stage:
+    """One bounded log and at most one active command per built-in stage."""
+    def __init__(self, name, commands, repo, options=None):
+        self.name = name
+        self.commands = iter(commands)
+        self.repo = repo
+        self.parameters = (options or {}).get('parameters', {})
+        self.timeout = (options or {}).get('timeout_seconds')
+        self.child = None
+        self.header = ('\n=== ' + name + ' ===\n').encode()
+        self.output = bytearray()
+        self.checks = bytearray()
+        self.changed = False
+        self.complete = False
+        self.start = time.monotonic()
+        self.refresh = self.start + 3
+
+    def upload(self, final=False):
+        if self.complete:
+            return
+        limit = (128 if final else 17) * 1024
+        data = self.header + self.output[len(self.checks)-limit:] + self.checks
+        if final:
+            callback('log', data)
+            self.complete = True
+        else:
+            try:
+                callback('tail', data)
+            except (OSError, HTTPException, RuntimeError):
+                # Only the final log upload is mandatory.
+                pass
+            self.refresh = time.monotonic() + 3
+            self.changed = False
+
+    def record(self, name, state):
+        # Never forward repository check stdout, stderr or environment.
+        self.checks.extend(f'\n[check] {name}: {state}'.encode())
+
+    def checks_before(self, groups, source, deadline):
+        for index, group in enumerate(groups):
+            self.record('group', 'starting ' + ', '.join(step.name for step in group))
+            if index == 0 or time.monotonic() >= self.refresh:
+                self.upload()
+            run_group(group, source, unpack, deadline, self.record)
+        if self.checks:
+            self.checks.extend(b'\n')
+            self.upload()
+
+    def launch(self, stream, env):
+        cmd = next(self.commands, None)
+        if cmd is None:
+            return False
+        self.child = subprocess.Popen(cmd, cwd=self.repo, env={**env, **self.parameters}, start_new_session=True,
+                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                      stderr=subprocess.STDOUT)
+        stream.register(self.child.stdout, selectors.EVENT_READ, self)
+        return True
+
+    def drain(self, stream):
+        block = os.read(self.child.stdout.fileno(), 65536)
+        if block:
+            self.output.extend(block)
+            del self.output[:-128*1024]
+            self.changed = True
+        else:
+            stream.unregister(self.child.stdout)
+            self.child.stdout.close()
+
+    def stop(self):
+        if self.child is not None:
+            stop_process(self.child)
+            self.child.stdout.close()
+            self.child = None
+
+
+def progress(stage, status):
+    callback('progress', {'stage': stage, 'status': status})
+
+
+def run_batch(batch, env, deadline, plan, source, elapsed):
+    # Repository checks use preexec_fn to enter Landlock. Keep the driver
+    # single-threaded and finish those checks before spawning sibling commands.
+    active = {}
+    with selectors.DefaultSelector() as stream:
+        try:
+            for stage in batch:
+                progress(stage.name, 'running')
+                active[stage.name] = stage
+                stage.start = time.monotonic()
+                stop = min(deadline, stage.start + stage.timeout) if stage.timeout else deadline
+                stage.checks_before(plan.get(stage.name, ()), source, stop)
+                stage.check_time = time.monotonic() - stage.start
+            # Start every independent command before waiting for any of them.
+            for stage in batch:
+                # A sibling's prerequisite checks do not consume this instance's timeout.
+                stage.deadline = deadline
+                if stage.timeout:
+                    stage.deadline = min(deadline, time.monotonic() + stage.timeout - stage.check_time)
+                if time.monotonic() >= stage.deadline:
+                    raise subprocess.TimeoutExpired(stage.name, stage.timeout or 1080)
+                stage.launch(stream, env)
+            while active:
+                now = time.monotonic()
+                stage = min(active.values(), key=lambda item: item.deadline)
+                if now >= stage.deadline:
+                    raise subprocess.TimeoutExpired(stage.name, stage.timeout or 1080)
+                for key, _ in stream.select(min(.1, stage.deadline - now)):
+                    stage = key.data
+                    stage.drain(stream)
+                for stage in list(active.values()):
+                    if time.monotonic() >= stage.deadline:
+                        raise subprocess.TimeoutExpired(stage.name, stage.timeout or 1080)
+                    if stage.changed and time.monotonic() >= stage.refresh:
+                        stage.upload()
+                    if not stage.child.stdout.closed or stage.child.poll() is None:
+                        continue
+                    code = stage.child.returncode
+                    if code:
+                        raise subprocess.CalledProcessError(code, stage.child.args)
+                    stage.stop()
+                    if stage.launch(stream, env):
+                        continue
+                    stage.upload(final=True)
+                    elapsed[stage.name] = round(time.monotonic() - stage.start, 3)
+                    progress(stage.name, 'succeeded')
+                    del active[stage.name]
+        except Exception as exc:
+            failed = stage.name
+            if isinstance(exc, subprocess.TimeoutExpired) and stage.timeout:
+                stage.output.extend(b'\nTask execution timed out.\n')
+            # Stop all process groups before doing any potentially slow I/O.
+            for item in active.values():
+                item.stop()
+            for item in sorted(active.values(), key=lambda x: x.name != failed):
+                status = 'failed' if item.name == failed else 'canceled'
+                item.output.extend(f'\n[{item.name}] {status}\n'.encode())
+                item.upload(final=True)
+                progress(item.name, status)
+            raise
+
+
+def prepare(job, work):
+    if job['kind'] == 'stack':
+        for name in ('go', 'pnpm', '.cache'):
+            shutil.copytree(Path('/opt/cache')/name, Path('/work')/name)
+    source = callback('source')
+    if sha(source) != job['sha']:
+        raise ValueError('Unexpected source digest')
+    repo = work / 'repo'
+    repo.mkdir()
+    unpack(source, repo)
+    return repo, source, load_plan(repo, job['stages'])
+
+
+def commands(kind, repo, binary):
+    return {
+        'verify': [['make', 'verify']],
+        'contract': [['make', 'contract']],
+        'guards': [['make', 'guards']],
+        'backend': [['go', '-C', 'backend', 'build', '-trimpath', '-buildvcs=false',
+                     '-o', str(binary), './cmd/devops']],
+        'frontend': [['pnpm', '--dir', 'frontend', 'install', '--frozen-lockfile'],
+                     ['pnpm', '--dir', 'frontend', 'build']],
+        'unit': [['node', '--test']],
+        'bundle': [['node', 'build.mjs']],
+        'browser': [['node', 'smoke.cjs', (repo / 'dist/index.html').as_uri()]],
+    }[kind]
+
+
+def site_page(repo):
+    page = repo / 'dist/index.html'
+    if (page.parent.is_symlink() or page.is_symlink() or not page.is_file()
+            or not 0 < page.stat().st_size <= MIB):
+        raise ValueError('Expected a single regular site page up to 1 MiB')
+    return page.read_bytes()
+
+
+def execute(job, work):
+    phases = 'groups' in job  # An older Worker only supports serial stage events.
+    deadline = time.monotonic() + 1080
+    if phases:
+        progress('prepare', 'running')
+    try:
+        groups, options = validate_tasks(job)
+        repo, source, plan = prepare(job, work)
+    except Exception as exc:
+        if phases:
+            detail = str(exc) if isinstance(exc, InvalidPipeline) else type(exc).__name__
+            callback('log', f'\n=== prepare ===\nPreparation failed: {detail}\n'.encode())
+        raise
+    if phases:
+        callback('log', b'\n=== prepare ===\nSource digest verified and pipeline loaded.\n')
+        progress('prepare', 'succeeded')
+    binary = work / 'devops'
+    web = repo / 'frontend'
+    env = {k: v for k, v in os.environ.items()
+           if k not in ('ASSIGNMENT', 'CALLBACK_TOKEN') and not k.startswith('CI_')}
+    env.update(CGO_ENABLED='0', CI='true')
+    elapsed = {}
+    for group in groups:
+        # Retain only the primary producer's output. Every other task gets a
+        # clean Git snapshot, reclaimed at the barrier to bound disk usage.
+        with tempfile.TemporaryDirectory(dir=work) as tmp:
+            batch = []
+            for task in group:
+                kind = task.partition('.')[0]
+                directory = repo
+                if task not in ('frontend', 'bundle'):
+                    directory = Path(tmp) / task
+                    directory.mkdir()
+                    unpack(source, directory)
+                if kind == 'browser':
+                    # Test an independent copy of exactly the page we archive.
+                    (directory / 'dist').mkdir(exist_ok=True)
+                    (directory / 'dist/index.html').write_bytes(site_page(repo))
+                output = binary if task == 'backend' else Path(tmp) / (task + '-devops')
+                batch.append(Stage(task, commands(kind, directory, output), directory, options.get(task)))
+            run_batch(batch, env, deadline, plan, source, elapsed)
+    if phases:
+        progress('archive', 'running')
+    try:
+        report, artifact = archive_outputs(job, elapsed, repo, binary, web)
+    except Exception as exc:
+        if phases:
+            callback('log', f'\n=== archive ===\nPackaging failed: {type(exc).__name__}\n'.encode())
+        raise
+    if phases:
+        callback('log', f"\n=== archive ===\nZIP: {report['artifact_digest']}\n".encode())
+    # Worker validates both the digest and the pipeline before closing archive.
+    callback('finish', {'artifact': base64.b64encode(artifact).decode(), 'report': report})
+
+
+def archive_outputs(job, elapsed, repo, binary, web):
+    report = {**job, 'seconds': elapsed}
+    if job['kind'] == 'site':
+        page = site_page(repo)
+    else:
+        report['tag'] = 'ci-' + job['commit'][:12] + '-' + job['run_id'] + '-' + secrets.token_hex(3)
+        report['bundle_digest'] = bundle(binary, web/'dist')
+        page = ('<!doctype html><html lang="en"><meta charset="utf-8">'
+                '<title>DevOps build manifest</title><h1>DevOps build manifest</h1>'
+                '<pre>' + html.escape(json.dumps(report, indent=2)) + '</pre></html>').encode()
+    artifact = package(page)
+    report['artifact_digest'] = 'sha256:' + sha(artifact)
+    return report, artifact
+
+
+def main():
+    if sys.argv[1:] == ['relay']:
+        relay()
+    elif sys.argv[1:] == ['build']:
+        try:
+            with tempfile.TemporaryDirectory(dir='/work') as tmp:
+                execute(json.loads(os.environ['ASSIGNMENT']), Path(tmp))
+        except Exception as exc:
+            callback('finish', {'reason': 'Kubernetes Job failed: ' + type(exc).__name__})
+            raise
+    else:
+        raise SystemExit('Expected relay or build')
+
+
+if __name__ == '__main__':
+    main()

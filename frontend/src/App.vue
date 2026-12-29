@@ -1,0 +1,445 @@
+<script setup lang="ts">
+import Notice from './Notice.vue'
+import AccountMenu from './AccountMenu.vue'
+
+import { t, translateError } from './i18n'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import Appearance from './Appearance.vue'
+import SingleSignOn from './SingleSignOn.vue'
+import TokenLogin from './TokenLogin.vue'
+import { useRoute, useRouter } from 'vue-router'
+import {
+  ChevronDown,
+  PanelLeft,
+  ArrowLeft,
+  ChevronRight,
+  Server,
+  FolderKanban,
+  Workflow,
+  Rocket,
+  ClipboardCheck,
+  Settings,
+  Menu,
+  X,
+  Boxes,
+} from '@lucide/vue'
+import {
+  ApiError,
+  explain,
+  page,
+  mutation,
+  request,
+  resetSession,
+  type User,
+  type Project,
+} from './api'
+
+import { menuFor, destination, label } from './navigation'
+
+const symbols: Record<string, typeof Workflow> = {
+  Server,
+  FolderKanban,
+  Workflow,
+  Rocket,
+  ClipboardCheck,
+  Settings,
+}
+const route = useRoute()
+const router = useRouter()
+const me = ref<User>()
+const projects = ref<Project[]>([])
+const current = ref<Project>()
+const error = ref('')
+const loading = ref(true)
+const menu = ref(false)
+const signOut = mutation()
+const compact = ref(false)
+try {
+  compact.value = localStorage.getItem('devops.compact') === '1'
+} catch {}
+function collapse() {
+  compact.value = !compact.value
+  try {
+    localStorage.setItem('devops.compact', compact.value ? '1' : '0')
+  } catch {}
+}
+const expanded = ref('')
+const tool = computed(() => String(route.meta.tool ?? route.params.tool ?? ''))
+const lastProject = ref('')
+const selected = computed(() =>
+  route.params.id
+    ? current.value
+    : (projects.value.find((p) => p.id === lastProject.value) ?? projects.value[0]),
+)
+function followLink(icon: string) {
+  menu.value = false
+  expanded.value = icon
+}
+function expand(icon: string) {
+  if (compact.value && window.matchMedia('(min-width: 881px)').matches) {
+    collapse()
+    expanded.value = icon
+  } else expanded.value = expanded.value === icon ? '' : icon
+}
+const sectionsForUser = computed(() => (me.value ? menuFor(me.value, selected.value) : []))
+const active = computed(() =>
+  sectionsForUser.value.find((g) => g.links.some((l) => l.id === tool.value)),
+)
+watch(
+  [() => active.value?.icon, () => route.path],
+  ([icon]) => {
+    expanded.value = icon || ''
+  },
+  { immediate: true },
+)
+function switchProject(event: Event) {
+  const id = (event.target as HTMLSelectElement).value
+  if (!id) {
+    void router.push('/projects')
+    return
+  }
+  const next = projects.value.find((p) => p.id === id)
+  if (!me.value || !next) return
+  const keep = menuFor(me.value, next).some((g) => g.links.some((l) => l.id === tool.value))
+  void router.push(destination(!keep || tool.value === 'projects' ? 'home' : tool.value, next))
+}
+
+watch(
+  () => current.value?.id,
+  (id) => {
+    if (id) lastProject.value = id
+  },
+)
+const trail = computed(
+  () =>
+    active.value?.links.find((l) => l.id === tool.value)?.text ??
+    (tool.value === 'messages'
+      ? '消息中心|Message center'
+      : tool.value === 'tokens'
+        ? '个人访问令牌|Personal access tokens'
+        : ''),
+)
+function back() {
+  const previous = window.history.state?.back
+  if (
+    typeof previous === 'string' &&
+    /^\/(projects|users|audit|roles|permissions|runtime|messages|system|me)(\/|[?#]|$)/.test(
+      previous,
+    )
+  )
+    router.back()
+  else
+    void router.push(
+      current.value && tool.value !== 'home' ? destination('home', current.value) : '/projects',
+    )
+}
+let activeRefresh: AbortController | undefined
+let channel: BroadcastChannel | undefined
+let timer: number
+
+function clearIdentity() {
+  resetSession()
+  lastProject.value = ''
+  expanded.value = ''
+  me.value = undefined
+  menu.value = false
+  projects.value = []
+  current.value = undefined
+  error.value = ''
+}
+
+async function refresh() {
+  activeRefresh?.abort()
+  const controller = new AbortController()
+  activeRefresh = controller
+  const { signal } = controller
+  try {
+    const user = await request<User>('/me', { signal })
+    if (signal.aborted) return
+    if (me.value && user.id !== me.value.id) clearIdentity()
+    // Keep selection, search and recent history independent of list pagination.
+    const all: Project[] = []
+    let cursor = ''
+    do {
+      const result = await page<Project>('/projects?limit=100', cursor, signal)
+      if (signal.aborted) return
+      all.push(...result.items)
+      cursor = result.next_cursor
+    } while (cursor)
+    projects.value = all
+    current.value = all.find((p) => p.id === route.params.id)
+    me.value = user
+    if (user.is_admin && !all.length && route.path === '/home') void router.replace('/projects')
+    error.value = ''
+  } catch (err) {
+    if (signal.aborted) return
+    if (err instanceof ApiError && err.status === 401) clearIdentity()
+    else error.value = explain(err)
+  } finally {
+    if (!signal.aborted) {
+      loading.value = false
+      activeRefresh = undefined
+    }
+  }
+}
+
+function reloadIdentity() {
+  clearIdentity()
+  loading.value = true
+  return refresh()
+}
+
+async function signedIn() {
+  channel?.postMessage('changed')
+  await reloadIdentity()
+}
+
+async function logout() {
+  activeRefresh?.abort()
+  clearIdentity()
+  loading.value = true
+  try {
+    await signOut('/auth/logout')
+    channel?.postMessage('changed')
+    await router.replace('/projects')
+    await refresh()
+  } catch (err) {
+    if (!explain(err)) return
+    loading.value = false
+    error.value = explain(err)
+  }
+}
+
+function accessChange(e: Event) {
+  if (!me.value) return
+  if ((e as CustomEvent).detail === 401) {
+    activeRefresh?.abort()
+    clearIdentity()
+    loading.value = false
+  } else void refresh()
+}
+
+function sync() {
+  if (!document.hidden && me.value && !activeRefresh) void refresh()
+}
+watch(
+  () => route.path,
+  () => {
+    menu.value = false
+    current.value = projects.value.find((p) => p.id === route.params.id)
+    if (me.value?.is_admin && !projects.value.length && route.path === '/home') {
+      void router.replace('/projects')
+    } else if (me.value) void refresh()
+  },
+)
+onMounted(async () => {
+  if (typeof BroadcastChannel !== 'undefined') {
+    channel = new BroadcastChannel('devops-session')
+    channel.onmessage = () => void reloadIdentity()
+  }
+  window.addEventListener('access-change', accessChange)
+  document.addEventListener('visibilitychange', sync)
+  timer = window.setInterval(sync, 15000)
+  await refresh()
+})
+onUnmounted(() => {
+  activeRefresh?.abort()
+  resetSession()
+  channel?.close()
+  clearInterval(timer)
+  window.removeEventListener('access-change', accessChange)
+  document.removeEventListener('visibilitychange', sync)
+})
+</script>
+
+<template>
+  <main v-if="!me" class="gate">
+    <div class="identity">
+      <div class="brand"><img src="/mark.svg" width="36" alt="" />DevOps</div>
+      <img src="/pipeline.svg" class="pipeline" alt="" />
+      <div class="signature">{{ t('shell.pipeline') }}</div>
+    </div>
+    <Appearance />
+    <section class="auth">
+      <h1>{{ t('shell.welcome') }}</h1>
+      <p v-if="loading" role="status">{{ t('shell.loading') }}</p>
+      <template v-else>
+        <p v-if="error" class="error" role="alert">{{ translateError(error) }}</p>
+        <TokenLogin @authenticated="signedIn" />
+        <SingleSignOn />
+      </template>
+    </section>
+  </main>
+  <div v-else class="shell" :class="{ compact }" @keydown.esc="menu = false">
+    <a class="skip" href="#content">{{ t('shell.skip') }}</a>
+    <header>
+      <button
+        class="mobile"
+        :aria-label="t('shell.nav')"
+        :aria-expanded="menu"
+        @click="menu = !menu"
+      >
+        <Menu />
+      </button>
+      <button
+        class="icon desktop"
+        :aria-expanded="!compact"
+        :title="label('折叠或展开侧栏|Toggle sidebar')"
+        @click="collapse"
+      >
+        <PanelLeft />
+      </button>
+      <label
+        v-if="!route.meta.personal && projects.length && active?.icon !== 'Settings'"
+        class="project-picker"
+        ><Boxes />
+        <select
+          v-searchable
+          :aria-label="label('切换项目|Switch project')"
+          :value="
+            route.params.id
+              ? (current?.id ?? '')
+              : route.meta.pick || tool === 'projects'
+                ? ''
+                : (selected?.id ?? '')
+          "
+          @change="switchProject"
+        >
+          <option value="">{{ t('shell.all') }}</option>
+          <option v-for="p in projects" :key="p.id" :value="p.id" :data-search="p.slug">
+            {{ p.name }}
+          </option>
+        </select></label
+      >
+      <span class="push"></span>
+      <Notice :me="me" :key="me.id" />
+      <Appearance />
+    </header>
+    <div v-if="menu" class="shade" @click="menu = false"></div>
+    <aside :class="{ open: menu }">
+      <div class="brand">
+        <img src="/mark.svg" width="32" alt="" /><span>DevOps</span
+        ><button :aria-label="t('shell.close')" class="mobile push" @click="menu = false">
+          <X />
+        </button>
+      </div>
+      <nav class="modules" :aria-label="t('shell.nav')">
+        <template v-for="g in sectionsForUser" :key="g.icon">
+          <div
+            class="module"
+            :class="{
+              chosen:
+                active?.icon === g.icon &&
+                (tool === 'projects' || expanded !== g.icon || g.links.length === 1),
+            }"
+          >
+            <RouterLink
+              v-if="g.links.length === 1 || g.icon === 'FolderKanban'"
+              :to="destination(g.links[0].id, selected)"
+              :aria-label="label(g.name)"
+              :title="label(g.name)"
+              @click="followLink(g.icon)"
+            >
+              <component :is="symbols[g.icon]" /><span>{{ label(g.name) }}</span>
+            </RouterLink>
+            <button
+              v-if="g.icon === 'FolderKanban' && g.links.length > 1"
+              class="branch-toggle"
+              :aria-expanded="expanded === g.icon"
+              :aria-label="label('项目菜单|Project menu')"
+              @click="expand(g.icon)"
+            >
+              <ChevronDown class="push" />
+            </button>
+            <button
+              v-else-if="g.links.length > 1"
+              :aria-label="label(g.name)"
+              :title="label(g.name)"
+              :aria-expanded="expanded === g.icon"
+              @click="expand(g.icon)"
+            >
+              <component :is="symbols[g.icon]" /><span>{{ label(g.name) }}</span
+              ><ChevronDown class="push" />
+            </button>
+          </div>
+          <div v-if="expanded === g.icon && g.links.length > 1" class="subnav">
+            <RouterLink
+              v-for="l in g.links.filter((l) => l.id !== 'projects')"
+              :key="l.id"
+              :to="destination(l.id, selected)"
+              :class="{ selected: tool === l.id }"
+              @click="followLink(g.icon)"
+            >
+              {{ label(l.text) }}
+            </RouterLink>
+          </div>
+        </template>
+      </nav>
+      <AccountMenu :me="me" :key="me.id" @logout="logout" @navigate="menu = false" />
+    </aside>
+    <main id="content" tabindex="-1">
+      <nav
+        class="breadcrumbs"
+        v-if="trail && tool !== 'projects'"
+        :aria-label="label('面包屑|Breadcrumb')"
+      >
+        <button class="icon" :title="label('返回|Back')" @click="back"><ArrowLeft /></button>
+        <RouterLink to="/projects">{{ label('项目管理|Projects') }}</RouterLink>
+        <template v-if="current && tool !== 'home'"
+          ><ChevronRight /><RouterLink :to="destination('home', current)" :title="current.name">{{
+            current.name
+          }}</RouterLink></template
+        >
+        <template
+          v-if="
+            active &&
+            active.icon !== 'FolderKanban' &&
+            active.links.length > 1 &&
+            active.links[0].id !== tool
+          "
+          ><ChevronRight /><RouterLink :to="destination(active.links[0].id, current)">{{
+            label(active.name)
+          }}</RouterLink></template
+        >
+        <ChevronRight /><span aria-current="page">{{ label(trail) }}</span>
+      </nav>
+      <p v-if="error" class="error" role="alert">
+        {{ translateError(error) }} <button @click="refresh">{{ t('shell.retry') }}</button>
+      </p>
+      <section v-if="route.params.id && !current" class="card empty">
+        <h2>{{ t('shell.unavailable') }}</h2>
+        <p>{{ t('shell.removed') }}</p>
+        <RouterLink to="/projects">{{ t('shell.back') }}</RouterLink>
+      </section>
+      <section v-else-if="!active && !route.meta.personal" class="card empty">
+        <h2>{{ label('页面不存在或无权访问|Page unavailable or access denied') }}</h2>
+        <RouterLink to="/home">{{ label('返回项目列表|Back to projects') }}</RouterLink>
+      </section>
+      <section v-else-if="route.meta.pick" class="card empty">
+        <Boxes />
+        <h2>{{ label('请先选择项目|Select a project first') }}</h2>
+        <p>{{ me.is_admin ? t('projects.adminHint') : t('projects.join') }}</p>
+        <RouterLink to="/projects">{{ t('shell.back') }}</RouterLink>
+      </section>
+      <RouterView v-else v-slot="{ Component }">
+        <component
+          :is="Component"
+          :key="
+            [
+              me.id,
+              me.is_admin,
+              route.path,
+              current?.roles.join(),
+              current?.permissions?.join(),
+            ].join(':')
+          "
+          :tool="tool"
+          :me="me"
+          :projects="projects"
+          :project="tool === 'home' ? selected : current"
+          @refresh="refresh"
+        />
+      </RouterView>
+    </main>
+  </div>
+</template>

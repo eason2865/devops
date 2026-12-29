@@ -1,0 +1,103 @@
+# Kubernetes 生产灰度与 VM 站点预发布
+
+[生产发布命令](../scripts/production.py)由有权限的操作员按需执行。每份计划只发布一个容器的一个 OCI 镜像，支持一次正式发布和一次回退。审批通过后仍需显式执行。原有 [预发布流程](operations.zh-CN.md) 继续使用 staging 制品下载和本机发布驱动。
+
+## 上线准备
+
+1. 先完成[数据库迁移](migrations.zh-CN.md)。在同一项目内选择已通过最新复检的成功构建，登记其完整镜像引用，如 `registry.example.org/shop/web@sha256:<64位十六进制摘要>`。登记是发布人对来源的声明。审批人应核对仓库、摘要与构建来源，按组织策略验证镜像签名。
+2. 发起生产申请，选择该构建已登记的镜像，交由另一人审核。镜像和 ZIP 摘要分别固定。旧生产申请没有镜像绑定，需重新申请。生产驱动不下载 ZIP，也不接受额外传入的镜像。
+3. 在目标命名空间预建一个 Service 和两个采用 RollingUpdate 的 Deployment，使用相同的应用端口、依赖和容器名称。稳定组至少一个副本，金丝雀组初始为零副本。两个 Deployment 的 `spec.selector.matchLabels.track` 和 Pod 标签分别为 `stable` 和 `canary`。Service 只匹配公共应用标签，仅选择这两组 Pod，禁止发布未就绪地址。两个组的目标容器都要有 HTTP readinessProbe，原镜像也必须使用同一仓库且固定摘要，保证旧版本仍可拉取。
+4. 部署凭据只需对这两个 Deployment 的 get 和 patch、目标 Service 的 get，以及命名空间内 Pod 和 EndpointSlice 的 list。用独立操作账号和受控 kubeconfig，不要把集群凭据交给构建任务。操作期间暂停其他同步和扩缩容工具。为同一目标保留一个写入方。
+5. 通过服务端口转发连接本机控制台。发布 PAT 要有 `release.view`、`deployments.view`、`deployments.report`，外部接口规则需允许本人、项目、计划和部署记录接口。命名 CD 流水线还需允许 `GET /openapi/projects/{id}/environments`。默认连接 `127.0.0.1:18180`，可用 `DEVOPS_PORT` 指定本机转发端口。
+
+## 绑定环境
+
+使用命名 CD 流水线时，请先登记 Kubernetes 集群并启用生产环境。集群地址填写操作机的 kubeconfig 上下文名称，命名空间填写实际工作负载所在的命名空间。CD 流水线只绑定目标环境。申请时可以选择本项目任意 CI 的合格制品。每张计划固定构建、制品摘要、生产镜像、CD 版本和环境版本。发布和部署记录保留构建发生时的 CI 名称和版本，支持同时按 `pipeline_id` 与 `cd_id` 筛选。同一构建在同一环境类型同时最多有一张待审批申请。
+
+操作机的生产配置文件必须指定与审批记录一致的 `environment_id`。驱动逐项核对环境 ID、名称、版本、启用状态、生产类型、Kubernetes 上下文与命名空间。工作负载和服务由操作机的受信配置指定，驱动核对对象名称、命名空间、工作负载身份及 Service 选择器。环境记录不能替换本地目标文件。此灰度驱动只支持 Kubernetes。
+
+所有 CI 均可使用内置默认发布。默认发布没有命名环境，配置文件须省略 `environment_id`，由操作员核实目标文件和部署权限。命名 CD 计划不能使用默认发布配置。
+
+## 执行
+
+在操作机创建私有文件 `.local/production/shop.json`。配置文件应由操作员维护，禁止从构建产物中载入。把示例的项目、环境 ID、集群上下文、命名空间、工作负载名称和允许的仓库替换为实际值。仓库必须精确匹配，禁止标签和通配符。
+
+```json
+{
+  "project": "12",
+  "environment_id": "7",
+  "context": "production-cluster",
+  "namespace": "shop",
+  "service": "web",
+  "stable": "web",
+  "canary": "web-canary",
+  "container": "web",
+  "repository": "registry.example.org/shop/web",
+  "observe_seconds": 60,
+  "timeout_seconds": 180
+}
+```
+
+以下示例发布项目 12 的生产计划 34。需要恢复原镜像时再执行第二条命令。PAT 仅从标准输入读取。
+
+```sh
+python3 scripts/production.py .local/production/shop.json 34 < "$PUBLISHER_TOKEN_FILE"
+python3 scripts/production.py .local/production/shop.json 34 --rollback < "$PUBLISHER_TOKEN_FILE"
+```
+
+命令先启用一份金丝雀副本，等待 Deployment 观测到当前版本、全部副本就绪可用，并核对 Service 实际就绪端点中的 Pod 镜像。持续观察通过后，重新确认审批和质量状态，切换稳定组，待就绪后缩回金丝雀并再次观察。每次等待上限由 `timeout_seconds` 指定，每次观察时长由 `observe_seconds` 指定。
+
+灰度比例由就绪副本数近似决定。例如 9 个稳定副本加 1 个金丝雀副本约占十分之一。长连接、会话亲和与负载策略会影响实际流量。HTTP 探针和真实端点判定不包含业务错误率或延迟指标。需要精确权重或 SLO 分析时，应另接流量治理和指标控制器。
+
+## 故障和重试
+
+- 稳定 Deployment 的 `delivery.devops.local/operation` 注解保存执行阶段、原镜像和操作标识。驱动对工作负载 UID、配置摘要及资源版本进行校验，发现第三方修改时停止覆盖。不要删除注解或在运行期间更换目标配置。
+- 健康检查超时、观察期失去就绪、质量门禁拒绝或发布目标变更时，驱动尝试恢复原镜像及金丝雀零副本配置。验证恢复后分别记录发布失败与回退成功。回退仍校验原环境 ID、上下文、命名空间和操作记录，允许原 CD 或环境已经停用。原镜像不可用、权限失效或集群故障可能阻止恢复。先恢复目标可用性与访问，再由原发布账号原样重试。命令在操作机运行，进程被终止后需要重新执行才能继续。
+- 上报时网络中断会保留当前阶段。使用相同账号、目标文件和计划号重试，服务端按持久化幂等键返回原记录。回退记录中的 image 指原批准镜像，恢复目标写入详情。已完成回退或自动恢复后，重新上线须使用新的审批计划。
+- 发布命令返回非零时先检查两个 Deployment、EndpointSlice 和发布记录。上报记录来自受信任的执行端，控制台不持有集群访问权限。此命令仅变更工作负载镜像、金丝雀副本数与执行注解，不回滚数据库或外部配置。
+
+## 预发布驱动的目标范围
+
+[本机预发布驱动](../scripts/deliver.py)只将 `stack` 构建部署到 Docker Desktop 的 `docker-desktop` 上下文和 `devops` 命名空间。命名 CD 指向其他集群、虚拟机或命名空间时，内置驱动拒绝执行。预发布部署成功上报收到明确的 `409 delivery_changed` 时，内置驱动按原记录核对现场并尝试恢复。
+
+对于 `site` 站点，VM 可使用下文的 Ansible 驱动。自行集成受信适配器时，请调用 `deliver.promote` 并同时传入 `site_handler` 和 `site_target`。目标字典从操作机配置读取，包含项目编号字符串 `project`、资源类型 `kind`（`kubernetes` 或 `vm`）、集群上下文或主机名 `address`、命名空间 `namespace`（VM 传空字符串）。命名 CD 还要求传入匹配的 `environment_id`。适配器必须使用相同的目标执行部署，自行验证就绪、处理部分成功和异常恢复。目标记录保存在操作机，回退要求原记录和目标一致。
+
+## VM 站点预发布与回退
+
+[Ansible 驱动](../scripts/ansible.py)从独立操作机执行[固定的 playbook](../deploy/ansible/site.yml)，每次只向一台 VM 发布一个 `site` 构建中的 `index.html`。仅支持命名 CD 的预发布环境。此方式不执行项目内的部署脚本，不支持多主机灰度、生产镜像或 `stack` 部署。
+
+1. 在项目中登记 VM 主机名或 IPv4 地址，创建并启用关联的预发布环境，然后将 CD 指向该环境。选择通过复检的站点制品，提交申请并由另一名有权限的用户批准。
+2. 操作机安装 `ansible-core` 并保证 `ansible-playbook` 在 PATH 内。配置 SSH 密钥或代理，预先核对并登记主机密钥。使用非 root 部署账号，不提权。目标机需有 Python 3、可写的站点目录和已上线的普通文件 `index.html`。原页面和新页面都应为不超过 1 MiB 的非空 UTF-8 HTML。站点必须通过本机回环地址上的 HTTP 端口直接提供 `/index.html`，不重定向、不改写内容。
+3. 启动到控制台的本机端口转发。操作员应有 `pipeline.view`、`release.view`、`release.download`、`deployments.view`、`deployments.report`。PAT 规则要允许读取当前账号、项目、环境、构建、发布申请、批准的制品和部署记录，并允许上报部署记录。
+4. 由操作员在控制台和源码仓库之外独立维护静态清单，例如将以下内容存入操作机受保护的 `.local/ansible/shop.json`。项目、环境和地址要与审批目标一致。仅支持单个 `devops_site` 条目和以下字段，不接受额外变量、插件或命令行主机参数。
+
+```json
+{
+  "all": {
+    "hosts": {
+      "devops_site": {
+        "project_id": "12",
+        "environment_id": "7",
+        "ansible_host": "shop-staging.example.org",
+        "ansible_user": "deploy",
+        "site_root": "/srv/shop",
+        "probe_port": 8080
+      }
+    }
+  }
+}
+```
+
+以下示例执行计划 34。最后一条命令仅在成功发布后需要回退时执行。
+
+```sh
+chmod 600 .local/ansible/shop.json
+python3 scripts/ansible.py .local/ansible/shop.json 34 < "$PUBLISHER_TOKEN_FILE"
+python3 scripts/ansible.py .local/ansible/shop.json 34 --rollback < "$PUBLISHER_TOKEN_FILE"
+```
+
+驱动核对审批、目标和 ZIP 摘要，先备份原页面，再原子替换目标文件并比对 HTTP 响应和远端文件的 SHA-256。操作期间只允许一个操作机写入该站点。妥善保管 `.local/ansible/<项目编号>-<发布计划编号>/` 中的状态和新旧页面。目录丢失后不能直接用该驱动回退。
+
+- 回执丢失或进程中断时，使用原操作账号、清单和命令重试。已验证的发布和回退沿用原幂等键补报，无需再次覆盖页面。
+- 发布过程中校验失败或上报时服务端明确拒绝质量或环境门禁，驱动尝试恢复原页面并再次验证，确认恢复后上报发布失败。目标内容被第三方改动或恢复验证失败时停止，先人工核对站点和操作记录。
+- 回退时仍需核对原项目、环境和主机。回退成功后要重新上线，需重新提交发布申请。

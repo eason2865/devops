@@ -1,36 +1,41 @@
 # DevOps
 
-[English](README.md) · [部署手册](docs/operations.zh-CN.md) · [贡献指南](CONTRIBUTING.md) · [安全反馈](SECURITY.md)
+[English](README.md) · [部署与运维](docs/operations.zh-CN.md) · [接口契约](backend/api/README.md)
 
-在本机运行一套小型 CI/CD 系统，验证项目授权、构建排队、制品校验、静态站点发布与回退。后端使用 Go 和 PostgreSQL，前端使用 Vue 和 TypeScript。
+DevOps 是面向本地 Kubernetes 的中英文 CI/CD 控制台。每个项目把 Git 提交、流水线版本、阶段执行、制品、质量报告、审批与部署记录串在一起。菜单和按钮随当前项目角色变化，服务端独立校验权限。
 
-![构建结果与制品下载](docs/build.png)
+## 运行
 
-## 首次运行
-
-准备 Docker、Go 1.27.2、Node.js 24、pnpm 11.25.0、Bash、curl 和 OpenSSL。建议使用 Linux 或 macOS。
+准备支持原生 sidecar 的单节点 Docker Desktop Kubernetes、默认存储类、Git、Bash、Make、Python 3.10 以上、[go.mod](backend/go.mod) 对应的 Go、Node.js 24、pnpm 11 和带 Kustomize 的 kubectl。脚本在 macOS 或 Linux 上执行，指定 `docker-desktop` 上下文和 `desktop-control-plane` 节点。
 
 ```sh
-git clone https://github.com/eason2865/devops.git
-cd devops
-./local.sh demo
+make verify contract guards manifests
+make up
+make status
+make forward
 ```
 
-打开[演示控制台](http://127.0.0.1:5173/)，确保端口 8080 也可用。演示使用临时数据库，按 Ctrl+C 后清理。
+打开[控制台](http://127.0.0.1:18180)，用 `.local/k8s/secrets/admin` 文件中的登录令牌进入。首次启动没有示例数据。内置平台管理员拥有所有项目的全部权限，创建项目时指定首位维护者。可以在「系统管理 → 用户」创建普通账号或重置其登录令牌。重置会撤销该用户的会话及个人访问令牌。普通账号需要加入项目才能访问交付数据。所有账号均禁止自审。建议将开发、发布权限分配给开发者，将质量检查、审批权限分配给另一位成员。
 
-1. 选择平台管理员，新建项目，指定林澈为首位维护者。管理员不会自动获得项目内容访问权。
-2. 在侧栏切换至林澈，打开项目成员，添加周宁并勾选开发者。
-3. 切换至周宁，在构建记录中运行样例。展开成功记录，下载 ZIP 并核对摘要。
-4. 切回林澈移除周宁，再以周宁身份访问原项目与下载地址，验证撤权生效。
+在另一个终端绑定当前仓库的 Git 提交。请将数字替换为实际项目编号。
 
-## 持久化部署
+```sh
+python3 scripts/runner.py bind 1 stack
+```
 
-另需 Docker Compose 和 Python 3.10 或更高版本。执行 `./scripts/stack.sh up`，打开[控制台](http://127.0.0.1:18180/)。登录使用项目目录下生成的个人令牌。数据库与站点使用独立命名卷，控制台和 Worker 分开运行。发布脚本校验 ZIP 摘要，在目标卷内原子替换页面，并保留上一版。具体命令见[部署手册](docs/operations.zh-CN.md)。
+维护者可以在「项目管理」列表点击「编辑」，修改项目名称、暂停或恢复新构建。暂停期间，已有任务继续执行。
 
-## 验证与限制
+在「流水线 → CI 流水线」创建或选择流水线，拖动阶段、添加并行任务，双击任务卡配置实例。保存后触发构建。在执行记录中查看分阶段日志，进入「流水线 → 质量报告」复检制品。申请、审批通过、下载预发布制品和上报新部署成功都要求最新一次复检通过。由另一位审批人审核，发布人按[运维手册](docs/operations.zh-CN.md)部署或回退。修改代码后须重新绑定已提交版本。
 
-安装 Chrome 后执行 `./local.sh verify`，覆盖数据库并发、重放、权限、前端构建和浏览器主流程。容器验收另见 [checks/staging.py](checks/staging.py)，会临时停用本组 Worker 并修改验证站点，仅在隔离环境运行。
+每个项目支持多条 CI 和独立的 CD 流水线。CI 可绑定一个主仓库和最多八个附加仓库。执行记录、构建制品、质量报告可按 CI 筛选。在「资源管理」登记 Kubernetes 集群或 VM，在「发布中心 → 环境配置」创建环境，CD 绑定环境，在申请发布时选择本项目复检通过的构建。
 
-当前仅支持内置静态站点样例，源码摘要是样例文件的 SHA-256。真实 Git、Jenkins、OIDC、生产审批和集群部署尚未接入。请仅在本机回环地址使用，不要上传真实密钥、业务数据或不可信制品。
+## 功能边界
 
-采用 [Apache-2.0](LICENSE) 许可证。
+- 前端网关、API、Worker、数据库和迁移任务运行在 Kubernetes。API 和 Worker 共用一个后端镜像，独立运行。Worker 从 PostgreSQL 领取任务，创建临时 [Kubernetes Job](docs/jobs.zh-CN.md)。源码绑定与发布命令由受信任的操作机执行。
+- 支持本机预发布与[生产灰度发布](docs/production.zh-CN.md)。生产审批绑定 OCI 镜像摘要，由操作员执行。
+- 可接入[统一登录与镜像仓库](docs/integrations.zh-CN.md)、[GitHub 推送](docs/git.zh-CN.md)和[自定义流水线步骤](docs/pipeline.zh-CN.md)。「项目管理 → 概览」展示 24 小时构建结果、耗时和当前队列，可选跳转 Grafana。
+- 点击铃铛进入消息列表，支持搜索、分类、已读管理和富文本公告预览。管理员可按操作者、请求、状态和时间筛选审计日志。点击侧栏底部的头像或用户名，可进入「个人访问令牌」管理多条令牌。外部集成通过 `/openapi/`，可导出 MCP 适配器所需的接口描述。
+- 「项目管理 → 服务状态」查看授权命名空间内的工作负载、节点、Pod 和告警事件。可选接入 [Jenkins、Redis、S3 和 BuildKit](docs/tools.zh-CN.md)。
+- 单节点配置适合本机使用。公网接入、企业身份认证、远程构建隔离和数据库高可用需要额外建设。
+
+[贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md) · [Apache License 2.0](LICENSE)

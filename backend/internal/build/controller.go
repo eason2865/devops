@@ -1,0 +1,444 @@
+package build
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Worker owns the PVC. Source and output paths are derived from validated IDs, not
+// from the repository. Build Pods receive only a single-attempt callback token.
+type controller struct {
+	db       *pgxpool.Pool
+	storage  string
+	policy   retention
+	secret   string
+	cluster  *jobClient
+	lastList atomic.Pointer[time.Time]
+}
+
+func (w *Worker) Register(mux *http.ServeMux) {
+	image := os.Getenv("DEVOPS_JOB_IMAGE")
+	if image == "" {
+		w.configErr = errors.New("missing Job toolchain image")
+		return
+	}
+	c := &controller{db: w.pool, storage: "/delivery"}
+	key, err := os.ReadFile("/run/runner/runner")
+	c.secret = strings.TrimSpace(string(key))
+	if err != nil || !sourceDigest.MatchString(c.secret) {
+		w.configErr = errors.New("missing runner credential")
+		return
+	}
+	if c.policy, err = bundlePolicy(); err != nil {
+		w.configErr = err
+		return
+	}
+	if c.cluster, err = inCluster(image); err != nil {
+		w.configErr = err
+		return
+	}
+	if err := os.MkdirAll(filepath.Join(c.storage, "sources"), 0700); err != nil {
+		w.configErr = err
+		return
+	}
+	w.controller = c
+	mux.HandleFunc("POST /operator/bind", c.bind)
+	mux.HandleFunc("GET /operator/runs/{project}/{run}/{file}", c.download)
+	mux.HandleFunc("POST /jobs/{project}/{run}/{attempt}/{op}", c.callback)
+}
+
+func authorized(r *http.Request, secret string) bool {
+	return secret != "" && hmac.Equal([]byte(r.Header.Get("Authorization")), []byte("Bearer "+secret))
+}
+
+func (c *controller) token(key jobKey, attempt int) string {
+	mac := hmac.New(sha256.New, []byte(c.secret))
+	fmt.Fprintf(mac, "devops-job/%d/%d/%d", key.Project, key.Run, attempt)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+func (c *controller) source(sha string) string {
+	return filepath.Join(c.storage, "sources", sha+".tar")
+}
+
+func (c *controller) output(key jobKey, file string) string {
+	return filepath.Join(c.storage, "runs", fmt.Sprintf("%d-%d", key.Project, key.Run), file)
+}
+
+func requestKey(r *http.Request) (jobKey, bool) {
+	project, e1 := strconv.ParseInt(r.PathValue("project"), 10, 64)
+	run, e2 := strconv.ParseInt(r.PathValue("run"), 10, 64)
+	return jobKey{Project: project, Run: run}, e1 == nil && e2 == nil && run > 0 && project > 0
+}
+
+func store(path string, data io.Reader, limit int64, expected string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".upload-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	hash := sha256.New()
+	n, err := io.Copy(io.MultiWriter(f, hash), io.LimitReader(data, limit+1))
+	closed := f.Close()
+	if err != nil || closed != nil || n == 0 || n > limit || (expected != "" && hex.EncodeToString(hash.Sum(nil)) != expected) {
+		return errors.New("upload length, digest or write error")
+	}
+	return os.Rename(f.Name(), path)
+}
+
+func (c *controller) bind(w http.ResponseWriter, r *http.Request) {
+	if !authorized(r, c.secret) {
+		http.Error(w, "operator credential required", 401)
+		return
+	}
+	q := r.URL.Query()
+	id, err := strconv.ParseInt(q.Get("project_id"), 10, 64)
+	source := sourceBinding{Project: id, Kind: q.Get("kind"), Commit: q.Get("commit"), SHA: q.Get("sha")}
+	if q.Has("extra_sources") {
+		if len(q["extra_sources"]) != 1 || len(q.Get("extra_sources")) > 1024 ||
+			readCommand(strings.NewReader(q.Get("extra_sources")), &source.Extras) != nil || len(source.Extras) == 0 || !validRevisions(source.Extras) {
+			http.Error(w, "invalid extra sources", 400)
+			return
+		}
+	}
+	if err != nil || id <= 0 || !sourceDigest.MatchString(source.SHA) || !gitCommit.MatchString(source.Commit) ||
+		(source.Kind != "site" && source.Kind != "stack") {
+		http.Error(w, "invalid binding", 400)
+		return
+	}
+	if err = store(c.source(source.SHA), r.Body, 32<<20, source.SHA); err != nil {
+		http.Error(w, "archive rejected; check size, digest and storage", 422)
+		return
+	}
+	if !source.matchesManifest(c.source(source.SHA)) {
+		http.Error(w, "source manifest mismatch", 422)
+		return
+	}
+	if err = source.bind(r.Context(), c.db); err != nil {
+		http.Error(w, "cannot bind project; check project ID and pending builds", 409)
+		return
+	}
+	w.WriteHeader(200)
+}
+
+func (c *controller) download(w http.ResponseWriter, r *http.Request) {
+	if !authorized(r, c.secret) {
+		http.Error(w, "operator credential required", 401)
+		return
+	}
+	key, ok := requestKey(r)
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	var state, bundle string
+	err := c.db.QueryRow(r.Context(), "SELECT status,bundle_status FROM build_run WHERE project_id=$1 AND id=$2", key.Project, key.Run).Scan(&state, &bundle)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	name := r.PathValue("file")
+	w.Header().Set("Cache-Control", "no-store")
+	switch name {
+	case "state":
+		_, _ = io.WriteString(w, state)
+		return
+	case "build.log":
+	case "build.json", "artifact.zip", "bundle.tar.gz":
+		if name == "bundle.tar.gz" && bundle != "retained" {
+			http.Error(w, "bundle expired", http.StatusGone)
+			return
+		}
+		if state != "succeeded" {
+			http.Error(w, "build not successful", 409)
+			return
+		}
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	http.ServeFile(w, r, c.output(key, name))
+}
+
+func (c *controller) callback(w http.ResponseWriter, r *http.Request) {
+	key, ok := requestKey(r)
+	attempt, err := strconv.Atoi(r.PathValue("attempt"))
+	if !ok || err != nil || attempt < 1 || !authorized(r, c.token(key, attempt)) {
+		http.Error(w, "unknown attempt", 401)
+		return
+	}
+	var sha string
+	err = c.db.QueryRow(r.Context(), `SELECT sha FROM build_run WHERE project_id=$1 AND id=$2
+		AND status='running' AND attempt=$3 AND lease_until>clock_timestamp()`, key.Project, key.Run, attempt).Scan(&sha)
+	if err != nil || !sourceDigest.MatchString(sha) {
+		http.Error(w, "inactive build", 409)
+		return
+	}
+	switch r.PathValue("op") {
+	case "source":
+		w.Header().Set("Content-Type", "application/octet-stream")
+		http.ServeFile(w, r, c.source(sha))
+		return
+	case "progress":
+		var change struct {
+			Stage  string `json:"stage"`
+			Status string `json:"status"`
+		}
+		if err = readCommand(http.MaxBytesReader(w, r.Body, 1024), &change); err == nil {
+			err = (progress{key, attempt, change.Stage, change.Status}).report(r.Context(), c.db)
+		}
+	case "bundle":
+		err = store(c.output(key, "bundle.tar.gz"), r.Body, 96<<20, "")
+	case "log", "tail":
+		err = c.receiveLog(r.Context(), key, attempt, r.Body, r.PathValue("op") == "log")
+	case "finish":
+		err = c.finish(r.Context(), key, attempt, r.Body)
+	default:
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		slog.Warn("build callback failed", "run", key.Run, "operation", r.PathValue("op"), "error", err)
+		http.Error(w, "update rejected", 409)
+		return
+	}
+	w.WriteHeader(200)
+}
+
+func appendLog(path string, data io.Reader) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	stat, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if stat.Size() >= 1<<20 {
+		return nil
+	}
+	_, err = io.Copy(f, io.LimitReader(data, (1<<20)-stat.Size()))
+	return err
+}
+
+func (c *controller) finish(ctx context.Context, key jobKey, attempt int, body io.Reader) error {
+	var in struct {
+		Artifact []byte          `json:"artifact"`
+		Report   json.RawMessage `json:"report"`
+		Reason   string          `json:"reason"`
+	}
+	if err := readCommand(body, &in); err != nil {
+		return err
+	}
+	if in.Reason != "" {
+		if len(in.Reason) > 500 || strings.ContainsRune(in.Reason, 0) || in.Artifact != nil {
+			return errors.New("invalid failure report")
+		}
+	} else {
+		if err := verify(in.Artifact); err != nil {
+			return err
+		}
+		var report struct {
+			assignment
+			ArtifactDigest string `json:"artifact_digest"`
+			BundleDigest   string `json:"bundle_digest"`
+		}
+		if json.Unmarshal(in.Report, &report) != nil || report.jobKey != key || report.Attempt != attempt ||
+			report.ArtifactDigest != "sha256:"+digest(in.Artifact) {
+			return errors.New("invalid build report")
+		}
+		// Reports for serial builds already dispatched by an older Worker
+		// have neither an explicit grouping nor a pipeline identifier.
+		if report.PipelineID == "" {
+			report.PipelineID, report.PipelineName = "default", "Default"
+		}
+		if len(report.Groups) == 0 {
+			report.Groups = serial(report.Stages)
+		}
+		if report.TaskOptions == nil {
+			report.TaskOptions = taskOptions{}
+		}
+		var matches bool
+		err := c.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM build_run WHERE project_id=$1 AND id=$2 AND attempt=$3
+            AND template_ref=$4 AND source_ref=$5 AND sha=$6 AND stages=$7 AND pipeline_version=$8
+            AND coalesce(pipeline_id::text,'default')=$9 AND pipeline_name=$10
+            AND task_options=$13 AND (stage_groups=$11 OR (stage_groups='[]' AND $12)))`,
+			key.Project, key.Run, attempt, "local-"+report.Kind+"@1", "git@"+report.Commit, report.SHA, report.Stages, report.PipelineVersion, report.PipelineID, report.PipelineName, report.Groups, len(report.Groups) == len(report.Stages), report.TaskOptions).Scan(&matches)
+		if err != nil {
+			return err
+		}
+		if !matches {
+			return errors.New("report does not match assigned snapshot")
+		}
+		if report.Kind == "stack" {
+			f, err := os.Open(c.output(key, "bundle.tar.gz"))
+			if err != nil {
+				return err
+			}
+			hash := sha256.New()
+			_, err = io.Copy(hash, f)
+			f.Close()
+			if err != nil || "sha256:"+hex.EncodeToString(hash.Sum(nil)) != report.BundleDigest {
+				return errors.New("invalid output bundle digest")
+			}
+		}
+		if err := os.WriteFile(c.output(key, "artifact.zip"), in.Artifact, 0600); err != nil {
+			return err
+		}
+		if err := os.WriteFile(c.output(key, "build.json"), in.Report, 0600); err != nil {
+			return err
+		}
+	}
+	_, err := key.transition(ctx, c.db, &result{jobKey: key, Attempt: attempt, Artifact: in.Artifact, Reason: in.Reason})
+	return err
+}
+
+// Reconcile the PostgreSQL lease with the Kubernetes Job. A canceled run must
+// terminate the running Pod, including any command that is still in progress.
+func (c *controller) reconcile(ctx context.Context) error {
+	jobs, err := c.cluster.list(ctx)
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	c.lastList.Store(&now)
+	// Query running leases once. A terminal Job may remain visible for a few
+	// minutes while the TTL controller collects it.
+	type lease struct {
+		Project, Run      int64
+		Attempt           int
+		PastDispatchGrace bool
+		Allowed           bool
+	}
+	rows, err := c.db.Query(ctx, `SELECT b.project_id,b.id,b.attempt,
+        b.lease_until < now()+interval '19 minutes',
+        coalesce(p.active AND (p.is_admin OR grants_for(m.roles) @>
+            CASE WHEN b.rerun_of IS NULL THEN ARRAY['pipeline.view','pipeline.run']
+            ELSE ARRAY['pipeline.view','pipeline.run','pipeline.rerun'] END),false)
+        FROM build_run b LEFT JOIN member m ON m.project_id=b.project_id AND m.principal_id=b.created_by
+        LEFT JOIN principal p ON p.id=b.created_by WHERE b.status='running'`)
+	if err != nil {
+		return err
+	}
+	leases, err := pgx.CollectRows(rows, pgx.RowToStructByPos[lease])
+	if err != nil {
+		return err
+	}
+	running := make(map[string]lease, len(leases))
+	for _, l := range leases {
+		running[jobName(jobKey{l.Project, l.Run}, l.Attempt)] = l
+	}
+	active := len(running)
+	for _, job := range jobs {
+		key, attempt, valid := job.identity()
+		if !valid {
+			continue
+		}
+		l, ok := running[job.Metadata.Name]
+		delete(running, job.Metadata.Name)
+		if !ok || !l.Allowed {
+			if !ok && !job.terminal() {
+				// The receipt can commit just before the build container exits.
+				// Let successful Jobs complete normally and retain them for TTL cleanup.
+				var succeeded bool
+				err = c.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM build_run WHERE
+                    project_id=$1 AND id=$2 AND attempt=$3 AND status='succeeded')`,
+					key.Project, key.Run, attempt).Scan(&succeeded)
+				if err != nil {
+					return err
+				}
+				if succeeded {
+					continue
+				}
+			}
+			if !job.terminal() {
+				if err := c.cluster.remove(ctx, job.Metadata.Name); err != nil {
+					return err
+				}
+			}
+			if ok {
+				_, _ = key.transition(ctx, c.db, &result{jobKey: key, Attempt: attempt, Reason: "Build permission changed"})
+			}
+			continue
+		}
+		if job.terminal() {
+			_, _ = key.transition(ctx, c.db, &result{jobKey: key, Attempt: attempt, Reason: "Kubernetes Job ended without a completion report"})
+		}
+	}
+	// If the Worker disappeared after claiming but before Job creation, allow
+	// one minute for reconciliation, then retire the lease without replaying it.
+	for _, l := range running {
+		if l.PastDispatchGrace {
+			key := jobKey{l.Project, l.Run}
+			_, _ = key.transition(ctx, c.db, &result{jobKey: key, Attempt: l.Attempt, Reason: "Kubernetes Job no longer exists"})
+		}
+	}
+	if active >= 2 {
+		return nil
+	}
+	var key jobKey
+	err = c.db.QueryRow(ctx, `SELECT project_id,id FROM build_run WHERE status='pending'
+		AND template_ref IN ('local-stack@1','local-site@1') AND created_at>now()-interval '20 minutes'
+		ORDER BY id LIMIT 1`).Scan(&key.Project, &key.Run)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	job, err := key.transition(ctx, c.db, nil)
+	if err != nil {
+		return err
+	}
+	if _, err = os.Stat(c.source(job.SHA)); err != nil {
+		err = errors.New("source snapshot missing; rebind this project")
+	} else if err = appendLog(c.output(key, "build.log"), strings.NewReader("Dispatching "+jobName(key, job.Attempt)+"\n")); err == nil {
+		err = c.cluster.create(ctx, job, c.token(key, job.Attempt))
+	}
+	if err != nil {
+		_, _ = key.transition(ctx, c.db, &result{jobKey: key, Attempt: job.Attempt, Reason: "Dispatch failed: " + err.Error()})
+	}
+	return err
+}
+
+func (c *controller) run(ctx context.Context) {
+	for ctx.Err() == nil {
+		step, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err := c.reconcile(step)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			slog.Warn("Kubernetes reconciliation failed", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(2 * time.Second):
+		}
+	}
+}

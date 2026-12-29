@@ -1,8 +1,17 @@
-.git
-.local
-.env*
-**/node_modules
-**/.env*
-*.key
-*.pem
-ai_readme
+# The repository-root context is only used by the Kubernetes build toolchain.
+**
+!backend/
+backend/**
+!backend/go.mod
+!backend/go.sum
+!frontend/
+frontend/**
+!frontend/package.json
+!frontend/pnpm-lock.yaml
+!deploy/
+deploy/**
+!deploy/job/
+deploy/job/**
+!deploy/job/Dockerfile
+!deploy/job/task.py
+!deploy/job/pipeline.py

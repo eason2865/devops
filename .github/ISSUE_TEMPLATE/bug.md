@@ -6,7 +6,7 @@ title: "[Bug] "
 
 ### Version and environment / 版本与环境
 
-Include the commit, OS, CPU architecture, Docker version and demo or Compose mode.
+Include the commit, OS, CPU architecture, Docker and Kubernetes versions, and the affected workload.
 
 ### Steps / 复现步骤
 

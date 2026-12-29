@@ -1,6 +1,6 @@
 /devops
 /.env*
-/checks/node_modules/
+/backend/devops
 *.test
 .local/
 .DS_Store
@@ -18,3 +18,25 @@ dist/
 .idea/
 .vscode/
 ai_readme/
+
+# Private workspaces and verification inputs
+/tests/
+/frontend/tests/
+*_test.go
+test_*.py
+/backend/internal/testdb/
+/backend/migrations/migrations.go
+/examples/
+/demo/
+/demos/
+/frontend-preview/
+/deploy/compose/
+/playwright-report/
+/test-results/
+*.dump
+*.har
+*.tar
+*.tgz
+/compose.yaml
+/compose.yml
+/docker-compose*.y*ml

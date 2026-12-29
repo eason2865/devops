@@ -1,10 +1,11 @@
 # Security
 
-This project is under active development. Security fixes target the main branch. Both demo and Compose modes are intended for an isolated local machine with synthetic data.
+Fixes target the main branch. The bundled installer is for an isolated, trusted local Kubernetes cluster. Keep the gateway on loopback. The manifests assume a trusted cluster network and use no external TLS or identity service.
 
-- Keep the console, target and API on loopback. Demo accounts are selectable without authentication.
-- Protect the entire .local directory. Do not upload access tokens, cookies, database dumps, artifacts or raw request logs.
-- Use only the built-in trusted sample. A matching file digest alone does not establish the identity of a publisher.
+- Protect the entire `.local` directory, Kubernetes Secrets, cluster credentials, tokens, cookies, artifacts, logs and database backups.
+- Bind only reviewed Git commits. Build commands run in Kubernetes Jobs. The operator workstation assembles images from approved build outputs and applies deployments. Keep the Worker credential separate from user credentials and keep Docker access off build Pods. Keep untrusted repositories off this machine.
+- Separate build, review and publishing privileges. Use short-lived personal tokens and revoke obsolete tokens. The approving user must differ from the applicant.
+- Restrict access to Kubernetes exec, Secret reads and workload changes. These operator privileges sit outside application RBAC.
 
 ## Reporting a vulnerability
 

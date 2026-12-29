@@ -1,0 +1,578 @@
+<script setup lang="ts">
+import CellText from './CellText.vue'
+import { permits, type BuildOptions } from './api'
+import { t, locale, translateError } from './i18n'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import {
+  Ban,
+  CircleCheck,
+  CircleX,
+  Clock,
+  Download,
+  GitBranch,
+  Hammer,
+  Loader,
+  Logs,
+  Play,
+  RefreshCw,
+  RotateCcw,
+} from '@lucide/vue'
+import { ApiError, explain, mutation, page, request, type Project, type Run } from './api'
+import Modal from './Modal.vue'
+import StageStatus from './StageStatus.vue'
+import RunLog from './RunLog.vue'
+import { label } from './navigation'
+import { pipelineName, type Pipeline } from './stages'
+import { usePipelineFilter } from './usePipelineFilter'
+import PipelineFilter from './PipelineFilter.vue'
+
+defineOptions({ inheritAttrs: false })
+const props = defineProps<{ project: Project }>()
+const canStart = computed(
+  () => !props.project.builds_paused && permits(props.project, 'pipeline.run'),
+)
+const canRerun = computed(() => canStart.value && permits(props.project, 'pipeline.rerun'))
+const canCancel = computed(() => permits(props.project, 'pipeline.cancel'))
+const canDownload = computed(() => permits(props.project, 'artifact.download'))
+const path = '/projects/' + props.project.id
+const rows = ref<Run[]>([])
+const { pipelineId, scoped, consumeStart } = usePipelineFilter()
+const logRun = ref<string>()
+const logStage = ref('')
+function showLog(id: string, stage = '') {
+  logStage.value = stage
+  logRun.value = id
+}
+const pipelines = ref<Pipeline[]>([])
+const selectedPipeline = ref('')
+const available = computed(() => pipelines.value.some((item) => item.id === selectedPipeline.value))
+const cursors = ref([''])
+const next = ref('')
+const error = ref('')
+const receipt = ref<{ id: string; canceled: boolean }>()
+const loading = ref(false)
+const busy = ref(false)
+const open = ref(false)
+const options = ref<BuildOptions>()
+const template = ref('')
+const source = ref('')
+const selectedSource = computed(() => options.value?.sources.find((s) => s.ref === source.value))
+const formError = ref('')
+const validOptions = computed(
+  () =>
+    available.value &&
+    !!template.value &&
+    !!source.value &&
+    options.value?.templates.some((o) => o.ref === template.value) &&
+    options.value?.sources.some((o) => o.ref === source.value),
+)
+const submit = mutation()
+const submitAction = mutation()
+type Action = 'cancel' | 'rerun'
+const action = ref<{ id: string; kind: Action }>()
+const reason = ref('')
+const reasonLength = computed(() => [...reason.value.trim()].length)
+const validReason = computed(() => reasonLength.value > 0 && reasonLength.value <= 500)
+const actionError = ref('')
+const allowed = computed(() => {
+  const target = action.value
+  if (!target || error.value) return false
+  const run = rows.value.find((row) => row.id === target.id)
+  return target.kind === 'cancel'
+    ? canCancel.value && run?.can_cancel
+    : canRerun.value && run?.can_rerun
+})
+const status = {
+  pending: ['runs.pending', Clock],
+  running: ['runs.running', Loader],
+  succeeded: ['runs.succeeded', CircleCheck],
+  failed: ['runs.failed', CircleX],
+  canceled: ['runs.canceled', Ban],
+} as const
+const controller = new AbortController()
+let timer: number
+let loadVersion = 0
+async function load(silent = false) {
+  if (controller.signal.aborted) return
+  const version = ++loadVersion
+  clearTimeout(timer)
+  loading.value = true
+  if (!silent && !rows.value.length) error.value = ''
+  try {
+    const result = await page<Run>(scoped(path + '/runs'), cursors.value.at(-1), controller.signal)
+    if (version !== loadVersion) return
+    rows.value = result.items
+    next.value = result.next_cursor
+    error.value = ''
+  } catch (err) {
+    if (version !== loadVersion || controller.signal.aborted) return
+    error.value = explain(err)
+    if (err instanceof ApiError && [401, 403, 404].includes(err.status)) {
+      rows.value = []
+      next.value = ''
+      receipt.value = undefined
+      action.value = undefined
+      logRun.value = undefined
+      open.value = false
+    }
+  } finally {
+    if (version === loadVersion) loading.value = false
+    const active = rows.value.some((r) => ['pending', 'running'].includes(r.status))
+    // Also discover work started by another user or token while the first page is idle.
+    if (
+      version === loadVersion &&
+      !controller.signal.aborted &&
+      (active || cursors.value.length === 1)
+    ) {
+      timer = window.setTimeout(
+        () => {
+          if (!document.hidden) void load(true)
+        },
+        active ? 3000 : 30000,
+      )
+    }
+  }
+}
+function navigate(forward: boolean) {
+  receipt.value = undefined
+  if (forward) cursors.value.push(next.value)
+  else cursors.value.pop()
+  next.value = ''
+  rows.value = []
+  void load()
+}
+function resume() {
+  if (!document.hidden && !loading.value) void load(true)
+}
+function confirmAction(id: string, kind: Action) {
+  receipt.value = undefined
+  reason.value = ''
+  actionError.value = ''
+  action.value = { id, kind }
+}
+async function applyAction() {
+  const target = action.value
+  if (busy.value || !target || !allowed.value || !validReason.value) return
+  busy.value = true
+  actionError.value = ''
+  try {
+    const result = await submitAction<Run>(path + '/runs/' + target.id + '/' + target.kind, {
+      reason: reason.value.trim(),
+    })
+    receipt.value = { id: result.id, canceled: target.kind === 'cancel' }
+    if (target.kind === 'rerun') cursors.value = ['']
+    action.value = undefined
+    await load()
+  } catch (err) {
+    actionError.value = explain(err)
+    if (err instanceof ApiError && [403, 404, 409].includes(err.status)) await load()
+  } finally {
+    busy.value = false
+  }
+}
+async function choose() {
+  if (!canStart.value || busy.value) return
+  receipt.value = undefined
+  open.value = true
+  busy.value = true
+  formError.value = ''
+  options.value = undefined
+  try {
+    const [result, list] = await Promise.all([
+      request<BuildOptions>(path + '/build_options', { signal: controller.signal }),
+      page<Pipeline>(path + '/pipelines', '', controller.signal),
+    ])
+    pipelines.value = list.items.filter((item) => !item.archived && item.kind !== 'unbound')
+    selectedPipeline.value = pipelineId.value || 'default'
+    options.value = result
+    template.value = result.templates[0]?.ref ?? ''
+    source.value = result.sources[0]?.ref ?? ''
+  } catch (err) {
+    formError.value = explain(err)
+  } finally {
+    busy.value = false
+  }
+}
+async function run() {
+  if (!canStart.value || busy.value || !validOptions.value) return
+  busy.value = true
+  try {
+    const result = await submit<Run>(path + '/runs', {
+      pipeline_id: selectedPipeline.value,
+      template_ref: template.value,
+      source_ref: source.value,
+      ...(selectedSource.value?.extra_sources?.length
+        ? { archive_sha: selectedSource.value.sha }
+        : {}),
+    })
+    receipt.value = { id: result.id, canceled: false }
+    cursors.value = ['']
+    open.value = false
+    if (pipelineId.value && pipelineId.value !== selectedPipeline.value)
+      pipelineId.value = selectedPipeline.value
+    else await load()
+  } catch (err) {
+    if (err instanceof ApiError && err.code === 'source_changed') {
+      options.value = undefined
+      formError.value = label(
+        '源码版本已变更，请刷新后重新选择。|The source changed. Refresh and choose again.',
+      )
+    } else formError.value = explain(err)
+  } finally {
+    busy.value = false
+  }
+}
+watch(pipelineId, () => {
+  rows.value = []
+  cursors.value = ['']
+  next.value = ''
+  action.value = undefined
+  logRun.value = undefined
+  open.value = false
+  void load()
+})
+onMounted(() => {
+  void load()
+  if (consumeStart()) void choose()
+  document.addEventListener('visibilitychange', resume)
+})
+onBeforeUnmount(() => {
+  controller.abort()
+  clearTimeout(timer)
+  document.removeEventListener('visibilitychange', resume)
+})
+</script>
+<template>
+  <div class="bar">
+    <div>
+      <h2>{{ t('runs.title') }}</h2>
+      <p>{{ t('runs.hint') }}</p>
+    </div>
+    <div class="actions">
+      <button :disabled="loading" :aria-label="t('runs.refresh')" @click="load()">
+        <RefreshCw />
+      </button>
+      <button class="primary" v-if="canStart" :disabled="loading || busy" @click="choose">
+        <Play />{{ t('runs.start') }}
+      </button>
+    </div>
+  </div>
+  <PipelineFilter
+    :project
+    :snapshots="rows"
+    v-model="pipelineId"
+    :disabled="busy"
+    @update:model-value="receipt = undefined"
+  />
+  <p v-if="project.builds_paused" role="status">
+    {{
+      label(
+        '已暂停新构建和重跑。排队中和运行中的构建不受影响。|New builds and reruns are paused. Queued and running builds are unaffected.',
+      )
+    }}
+  </p>
+  <p v-if="receipt?.id" class="success" role="status">
+    {{ t(receipt.canceled ? 'runs.cancelledNotice' : 'runs.accepted', { id: receipt.id }) }}
+  </p>
+  <p v-if="error" class="error" role="alert">
+    {{ translateError(error) }} <span v-if="rows.length">{{ t('runs.stale') }}</span>
+    <button :disabled="loading" @click="load()">{{ t('shell.retry') }}</button>
+  </p>
+  <section class="card" v-if="rows.length">
+    <article v-for="r in rows" :key="r.id" class="run-row">
+      <details>
+        <summary>
+          <span class="badge" :class="r.status"
+            ><component :is="status[r.status][1]" />{{ t(status[r.status][0]) }}</span
+          >
+          <strong><CellText :text="'#' + r.id" /></strong>
+          <span class="build-source">
+            <span class="pipeline-origin"
+              ><CellText :text="pipelineName(r.pipeline_id, r.pipeline_name)"
+            /></span>
+            <GitBranch class="branch" /><CellText :text="r.source_ref" />
+            <small v-if="r.rerun_of"
+              ><CellText :text="t('runs.parent', { id: r.rerun_of })"
+            /></small>
+            <time :datetime="r.created_at">{{
+              new Date(r.created_at).toLocaleString(locale, { hourCycle: 'h23' })
+            }}</time>
+          </span>
+        </summary>
+        <StageStatus
+          v-if="r.stages?.length"
+          :run="r"
+          :show-logs="permits(project, 'pipeline.view')"
+          @logs="showLog(r.id, $event)"
+        />
+        <dl>
+          <dt>{{ t('runs.template') }}</dt>
+          <dd>{{ r.template_ref }}</dd>
+          <template v-for="extra in r.extra_sources" :key="extra.alias">
+            <dt>{{ label('附加仓库|Extra repository') }}</dt>
+            <dd>
+              <code>.sources/{{ extra.alias }}/ · {{ extra.commit }}</code>
+            </dd>
+          </template>
+          <dt>{{ t('runs.sourceDigest') }}</dt>
+          <dd>
+            <code>{{ r.sha || t('runs.notReady') }}</code>
+          </dd>
+          <dt>{{ t('runs.artifactDigest') }}</dt>
+          <dd>
+            <code>{{ r.artifact_digest || t('runs.notReady') }}</code>
+          </dd>
+          <template v-if="r.reason"
+            ><dt>{{ t('runs.reason') }}</dt>
+            <dd>{{ r.status === 'failed' ? translateError(r.reason) : r.reason }}</dd></template
+          >
+          <template v-if="!error && r.status === 'succeeded' && r.artifact_digest && canDownload">
+            <dt>{{ t('runs.artifact') }}</dt>
+            <dd>
+              <a :href="'/api' + path + '/artifacts/' + r.id + '/download'" download
+                ><Download />{{ t('runs.download') }}</a
+              >
+            </dd>
+          </template>
+          <template v-if="!error && ((canRerun && r.can_rerun) || (canCancel && r.can_cancel))">
+            <dt>{{ t('workspace.actions') }}</dt>
+            <dd>
+              <button
+                v-if="canRerun && r.can_rerun"
+                :disabled="busy"
+                @click="confirmAction(r.id, 'rerun')"
+              >
+                <RotateCcw />{{ t('runs.rerun') }}
+              </button>
+              <button
+                v-if="canCancel && r.can_cancel"
+                class="danger"
+                :disabled="busy"
+                @click="confirmAction(r.id, 'cancel')"
+              >
+                <Ban />{{ t('runs.cancel') }}
+              </button>
+            </dd>
+          </template>
+        </dl>
+      </details>
+      <button
+        v-if="permits(project, 'pipeline.view')"
+        class="text log-button"
+        :aria-label="label('查看运行日志|View run logs') + ' #' + r.id"
+        aria-haspopup="dialog"
+        @click="showLog(r.id)"
+      >
+        <Logs />{{ label('日志|Logs') }}
+      </button>
+    </article>
+  </section>
+  <section v-else-if="!error" class="card empty" role="status">
+    <Hammer />
+    <h2>{{ loading ? t('runs.loading') : t('runs.empty') }}</h2>
+    <p v-if="!loading && !project.builds_paused">
+      {{ canStart ? t('runs.choose') : t('runs.ask') }}
+    </p>
+  </section>
+  <div class="actions" v-if="next || cursors.length > 1">
+    <button :disabled="loading || cursors.length === 1" @click="navigate(false)">
+      {{ t('workspace.previous') }}
+    </button>
+    <span class="page-index" aria-current="page">{{
+      t('workspace.page', { n: cursors.length })
+    }}</span>
+    <button :disabled="loading || !next" @click="navigate(true)">{{ t('workspace.next') }}</button>
+  </div>
+  <RunLog
+    v-if="logRun && permits(project, 'pipeline.view')"
+    :key="logRun"
+    :path="path"
+    :run-id="logRun"
+    :initial-stage="logStage"
+    :task-options="rows.find((row) => row.id === logRun)?.task_options"
+    @close="logRun = undefined"
+  />
+  <Modal
+    v-if="action"
+    :title="t(action.kind === 'cancel' ? 'runs.cancelTitle' : 'runs.rerunTitle', { id: action.id })"
+    :busy
+    :error="actionError"
+    @close="action = undefined"
+  >
+    <form @submit.prevent="applyAction">
+      <fieldset :disabled="busy || !allowed">
+        <p v-if="!allowed" role="status">
+          {{ t('runs.unavailable') }}
+        </p>
+        <p v-else-if="action.kind === 'cancel'">{{ t('runs.cancelHint') }}</p>
+        <p v-else>{{ t('runs.rerunHint') }}</p>
+        <label
+          >{{ t('runs.actionReason')
+          }}<input
+            type="text"
+            name="reason"
+            v-model="reason"
+            required
+            autofocus
+            aria-describedby="reason-limit"
+            :aria-invalid="reasonLength > 500"
+        /></label>
+        <small id="reason-limit" :class="{ danger: reasonLength > 500 }">{{
+          t('runs.reasonLimit', { count: reasonLength })
+        }}</small>
+      </fieldset>
+      <div class="actions">
+        <button type="button" :disabled="busy" @click="action = undefined">
+          {{ t('workspace.back') }}
+        </button>
+        <button
+          :class="action.kind === 'cancel' ? 'destructive' : 'primary'"
+          :disabled="busy || !allowed || !validReason"
+        >
+          {{ action.kind === 'cancel' ? t('runs.confirmCancel') : t('runs.confirmRerun') }}
+        </button>
+      </div>
+    </form>
+  </Modal>
+  <Modal
+    v-if="open && canStart"
+    :title="t('runs.buildTitle')"
+    :busy
+    :error="formError"
+    @close="open = false"
+  >
+    <form @submit.prevent="run">
+      <p v-if="options && (!template || !source)" class="error" role="alert">
+        {{ t('runs.noOptions') }}
+      </p>
+      <fieldset v-if="options && template && source" :disabled="busy">
+        <label
+          >{{ label('CI 流水线|CI pipeline')
+          }}<select v-searchable name="pipeline_id" v-model="selectedPipeline" required>
+            <option v-if="!available" :value="selectedPipeline" disabled>
+              {{ label('当前流水线不可用，请重新选择|Unavailable. Select a pipeline') }}
+            </option>
+            <option v-for="p in pipelines" :key="p.id" :value="p.id">
+              {{ pipelineName(p.id, p.name) }} · v{{ p.version }}
+            </option>
+          </select></label
+        >
+        <label
+          >{{ t('runs.template')
+          }}<select v-searchable required v-model="template">
+            <option v-for="option in options.templates" :key="option.ref" :value="option.ref">
+              {{ option.name }}
+            </option>
+          </select></label
+        >
+        <label
+          >{{ t('runs.source')
+          }}<select v-searchable required v-model="source">
+            <option v-for="s in options.sources" :key="s.ref" :value="s.ref">
+              {{ s.name }}
+            </option>
+          </select></label
+        >
+        <small>{{ t('runs.sourceDigest') }} {{ selectedSource?.sha }}</small>
+        <small v-for="extra in selectedSource?.extra_sources" :key="extra.alias">
+          .sources/{{ extra.alias }}/ · {{ extra.commit }}
+        </small>
+      </fieldset>
+      <p v-else-if="busy" role="status">{{ t('runs.loadingOptions') }}</p>
+      <div class="actions">
+        <button type="button" :disabled="busy" @click="open = false">
+          {{ t('workspace.cancel') }}
+        </button>
+        <button type="button" v-if="!busy && !validOptions" class="primary" @click="choose">
+          {{ t('shell.retry') }}
+        </button>
+        <button v-else class="primary" :disabled="busy || !validOptions">
+          {{ t('runs.confirmStart') }}
+        </button>
+      </div>
+    </form>
+  </Modal>
+</template>
+
+<style scoped>
+.bar > .actions {
+  margin-left: auto;
+}
+.run-row {
+  position: relative;
+  container: run-row / inline-size;
+}
+.run-row + .run-row {
+  border-top: 1px solid var(--line);
+}
+.log-button {
+  position: absolute;
+  top: 6px;
+  right: 10px;
+  font-size: 13px;
+  gap: 5px;
+}
+summary {
+  padding-right: 96px;
+  grid-template-columns: 108px 50px minmax(0, 1fr) auto;
+}
+summary strong {
+  min-width: 0;
+}
+.build-source {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+}
+.pipeline-origin {
+  min-width: 0;
+  flex: 0 0 27%;
+  margin-right: 8px;
+  color: var(--muted);
+}
+.build-source small {
+  flex: 0 0 auto;
+  max-width: 40%;
+  margin-left: 6px;
+}
+.build-source time {
+  margin-left: auto;
+  padding-left: 10px;
+  white-space: nowrap;
+}
+@container run-row (max-width: 640px) {
+  summary {
+    padding-right: 16px;
+    grid-template-columns: auto minmax(0, 1fr) 80px;
+    row-gap: 6px;
+  }
+  summary::after {
+    grid-area: 1/3;
+    justify-self: start;
+  }
+  .log-button {
+    top: 5px;
+  }
+  .build-source {
+    grid-column: 1/-1;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    row-gap: 4px;
+  }
+  .pipeline-origin {
+    grid-column: 1/-1;
+    margin-right: 0;
+  }
+  .build-source time,
+  .build-source small {
+    font-size: 11px;
+  }
+  .build-source small {
+    max-width: 90px;
+  }
+  .build-source time {
+    grid-column: 1/-1;
+    padding: 0;
+  }
+}
+</style>

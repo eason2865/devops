@@ -1,0 +1,184 @@
+package projects
+
+import (
+	"errors"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"devops/internal/api"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+func registerInventory(m *http.ServeMux) {
+	api.Handle(m, "GET /api/projects/{id}/resources", resources)
+	api.Handle(m, "POST /api/projects/{id}/resources", resources)
+	api.Handle(m, "PATCH /api/projects/{id}/resources/{resource_id}", resources)
+	api.Handle(m, "GET /api/projects/{id}/environments", environments)
+	api.Handle(m, "POST /api/projects/{id}/environments", environments)
+	api.Handle(m, "PATCH /api/projects/{id}/environments/{environment_id}", environments)
+}
+
+type inventoryRow struct {
+	ID           string `json:"id"`
+	Name         string `json:"name"`
+	Kind         string `json:"kind"`
+	Address      string `json:"address"`
+	Version      string `json:"version"`
+	Enabled      bool   `json:"enabled"`
+	ResourceID   string `json:"resource_id,omitempty"`
+	ResourceName string `json:"resource_name,omitempty"`
+	Target       string `json:"target,omitempty"`
+	Namespace    string `json:"namespace"`
+}
+type edit struct {
+	Name    string `json:"name"`
+	Enabled *bool  `json:"enabled"`
+	Version string `json:"version"`
+}
+
+var addressPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,252}$`)
+var contextPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:@/-]{0,252}$`)
+var namespacePattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+func (v edit) valid(id string) bool {
+	return v.Enabled != nil && v.Name != "" && utf8.RuneCountInString(v.Name) <= 64 && strings.IndexFunc(v.Name, unicode.IsControl) < 0 &&
+		((id == "" && v.Version == "") || (id != "" && positive(v.Version) > 0))
+}
+
+func inventoryAccess(r *http.Request, tx pgx.Tx, a api.Actor) error {
+	if r.Method != "GET" {
+		return api.Require(r, tx, a, "project.manage")
+	}
+	grants, err := api.ProjectGrants(r.Context(), tx, positive(r.PathValue("id")), a.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return api.Fail(404, "not_found", "项目不存在或不可见")
+	}
+	if err != nil {
+		return err
+	}
+	for _, g := range []string{"project.manage", "release.view", "deployments.view"} {
+		if slices.Contains(grants, g) {
+			return nil
+		}
+	}
+	return api.Fail(403, "forbidden", "当前账号没有操作权限。")
+}
+func inventoryResult(id string, err error) (any, error) {
+	var pg *pgconn.PgError
+	if errors.Is(err, pgx.ErrNoRows) || errors.As(err, &pg) && pg.Code == "23505" {
+		return nil, api.Fail(409, "resource_conflict", "名称或地址重复、版本已变更或已达上限")
+	}
+	return map[string]string{"id": id}, err
+}
+func resources(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
+	if err := inventoryAccess(r, tx, a); err != nil {
+		return nil, err
+	}
+	ctx, project, id := r.Context(), r.PathValue("id"), r.PathValue("resource_id")
+	if r.Method == "GET" {
+		rows, err := tx.Query(ctx, "SELECT id::text,name,kind,address,version::text,enabled FROM project_resource WHERE project_id=$1 ORDER BY id DESC", project)
+		if err != nil {
+			return nil, err
+		}
+		list, err := pgx.CollectRows(rows, pgx.RowToStructByNameLax[inventoryRow])
+		return api.Page(list, ""), err
+	}
+	var in struct {
+		edit
+		Kind    string `json:"kind"`
+		Address string `json:"address"`
+	}
+	if err := api.Decode(r, &in); err != nil {
+		return nil, err
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	if !in.valid(id) || !(in.Kind == "kubernetes" && contextPattern.MatchString(in.Address) || in.Kind == "vm" && addressPattern.MatchString(in.Address)) {
+		return nil, api.Fail(422, "invalid_resource", "请检查资源名称、集群上下文或主机地址")
+	}
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", positive(project)); err != nil {
+		return nil, err
+	}
+	var out string
+	if id == "" {
+		err := tx.QueryRow(ctx, `INSERT INTO project_resource(project_id,name,kind,address,enabled) SELECT $1,$2,$3,$4,$5
+ WHERE (SELECT count(*) FROM project_resource WHERE project_id=$1)<100 RETURNING id::text`, project, in.Name, in.Kind, in.Address, *in.Enabled).Scan(&out)
+		return inventoryResult(out, err)
+	}
+	var used bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM project_environment WHERE project_id=$1 AND resource_id=$2 AND enabled)", project, id).Scan(&used); err != nil {
+		return nil, err
+	}
+	if used && !*in.Enabled {
+		return nil, api.Fail(409, "resource_used", "请先停用引用此资源的环境")
+	}
+	err := tx.QueryRow(ctx, `UPDATE project_resource SET name=$3,enabled=$4,version=version+1
+ WHERE project_id=$1 AND id=$2 AND version=$5 AND kind=$6 AND address=$7 RETURNING id::text`, project, id, in.Name, *in.Enabled, in.Version, in.Kind, in.Address).Scan(&out)
+	return inventoryResult(out, err)
+}
+func environments(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
+	if err := inventoryAccess(r, tx, a); err != nil {
+		return nil, err
+	}
+	ctx, project, id := r.Context(), r.PathValue("id"), r.PathValue("environment_id")
+	if r.Method == "GET" {
+		rows, err := tx.Query(ctx, `SELECT e.id::text,e.name,r.kind,r.address,e.version::text,e.enabled,e.resource_id::text AS resourceid,
+ r.name AS resourcename,e.target,e.namespace FROM project_environment e JOIN project_resource r ON r.id=e.resource_id AND r.project_id=e.project_id WHERE e.project_id=$1 ORDER BY e.id DESC`, project)
+		if err != nil {
+			return nil, err
+		}
+		list, err := pgx.CollectRows(rows, pgx.RowToStructByName[inventoryRow])
+		return api.Page(list, ""), err
+	}
+	var in struct {
+		edit
+		Resource  string `json:"resource_id"`
+		Target    string `json:"target"`
+		Namespace string `json:"namespace"`
+	}
+	if err := api.Decode(r, &in); err != nil {
+		return nil, err
+	}
+	in.Name = strings.TrimSpace(in.Name)
+	invalid := api.Fail(422, "invalid_environment", "请检查环境名称、类型、资源或命名空间")
+	if !in.valid(id) || positive(in.Resource) == 0 || (in.Target != "staging" && in.Target != "production") {
+		return nil, invalid
+	}
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", positive(project)); err != nil {
+		return nil, err
+	}
+	var kind string
+	err := tx.QueryRow(ctx, "SELECT kind FROM project_resource WHERE project_id=$1 AND id=$2 AND (enabled OR NOT $3) FOR SHARE", project, in.Resource, *in.Enabled).Scan(&kind)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, invalid
+	}
+	if err != nil {
+		return nil, err
+	}
+	if (kind == "kubernetes" && !namespacePattern.MatchString(in.Namespace)) || (kind == "vm" && in.Namespace != "") {
+		return nil, invalid
+	}
+	var out string
+	if id == "" {
+		err := tx.QueryRow(ctx, `INSERT INTO project_environment(project_id,name,resource_id,target,namespace,enabled) SELECT $1,$2,$3,$4,$5,$6
+ WHERE (SELECT count(*) FROM project_environment WHERE project_id=$1)<100 RETURNING id::text`, project, in.Name, in.Resource, in.Target, in.Namespace, *in.Enabled).Scan(&out)
+		return inventoryResult(out, err)
+	}
+	var active bool
+	if err := tx.QueryRow(ctx, "SELECT enabled FROM project_environment WHERE project_id=$1 AND id=$2 FOR UPDATE", project, id).Scan(&active); err != nil {
+		return inventoryResult("", err)
+	}
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM cd_pipeline WHERE project_id=$1 AND environment_id=$2 AND enabled)", project, id).Scan(&active); err != nil {
+		return nil, err
+	}
+	if active {
+		return nil, api.Fail(409, "environment_used", "请先停用引用此环境的 CD 流水线")
+	}
+	err = tx.QueryRow(ctx, `UPDATE project_environment SET name=$3,enabled=$4,version=version+1
+ WHERE project_id=$1 AND id=$2 AND version=$5 AND resource_id=$6 AND target=$7 AND namespace=$8 RETURNING id::text`, project, id, in.Name, *in.Enabled, in.Version, in.Resource, in.Target, in.Namespace).Scan(&out)
+	return inventoryResult(out, err)
+}

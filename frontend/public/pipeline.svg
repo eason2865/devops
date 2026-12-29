@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 680" fill="none">
+  <defs>
+    <pattern id="mesh" width="54" height="30" patternUnits="userSpaceOnUse">
+      <path d="M0 0 54 30M54 0 0 30" stroke="#79b5dd" stroke-opacity=".12" stroke-width=".85"/>
+      <circle cx="27" cy="15" r="1.25" fill="#84c7e9" opacity=".48"/>
+    </pattern>
+    <radialGradient id="fade"><stop offset=".42" stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient>
+    <mask id="edges"><ellipse cx="390" cy="345" rx="418" ry="340" fill="url(#fade)"/></mask>
+    <linearGradient id="edge">
+      <stop stop-color="#b2ebfc"/><stop offset=".05" stop-color="#f1fcff"/><stop offset=".41" stop-color="#e1f3ff"/>
+      <stop offset=".495" stop-color="#ffffff"/><stop offset=".515" stop-color="#c5eff8"/><stop offset=".93" stop-color="#b3d9ed"/><stop offset="1" stop-color="#e4fbff"/>
+    </linearGradient>
+    <linearGradient id="top" x1="0" y1="0" x2=".88" y2="1"><stop stop-color="#ffffff"/><stop offset=".55" stop-color="#f4fcff"/><stop offset="1" stop-color="#e0f3ff"/></linearGradient>
+    <linearGradient id="light" x2=".8" y2="1"><stop stop-color="#c5faff"/><stop offset=".55" stop-color="#57d7ee"/><stop offset="1" stop-color="#26b8dc"/></linearGradient>
+    <linearGradient id="rim"><stop stop-color="#affaff"/><stop offset=".5" stop-color="#5ddced"/><stop offset=".51" stop-color="#25b2d4"/><stop offset="1" stop-color="#169bc6"/></linearGradient>
+    <filter id="glow" x="-80%" y="-80%" width="260%" height="260%"><feGaussianBlur stdDeviation="16"/></filter>
+    <path id="face" d="M-153 -10 -20 -84Q0 -95 20 -84L153 -10Q171 0 153 10L20 84Q0 95 -20 84L-153 10Q-171 0 -153 -10Z"/>
+    <path id="wall" d="M-162 0V28Q-162 33 -153 38L-20 112Q0 123 20 112L153 38Q162 33 162 28V0Z"/>
+    <g id="module">
+      <use href="#wall" fill="url(#edge)" stroke="#8cdcec"/>
+      <use href="#face" fill="url(#top)" stroke="#ffffff" stroke-width="1.4"/>
+      <use href="#face" transform="scale(.88)" stroke="#82d4eb" opacity=".5"/>
+      <path d="m-135 32 9 5m6 3 9 5" stroke="#1cb1df" stroke-width="4" stroke-linecap="round"/>
+      <path d="m54 78 74-41" stroke="#8db8d5" stroke-width="5" stroke-linecap="round"/>
+      <path d="m54 78 46-25.5" stroke="#02b1d4" stroke-width="2.5" stroke-linecap="round"/>
+    </g>
+    <g id="node">
+      <circle r="9" fill="#40caff" filter="url(#glow)"/>
+      <circle r="6.5" fill="#ffffff" stroke="#43d9f2"/><circle r="3" fill="#00bbdc"/>
+    </g>
+    <g id="panel">
+      <rect x="-42" y="-90" width="84" height="80" rx="12" fill="#9ceaff" stroke="#26ccea" opacity=".36"/>
+      <rect x="-54" y="-82" width="84" height="80" rx="12" fill="url(#light)" fill-opacity=".86" stroke="white" stroke-width="1.8"/>
+    </g>
+    <g id="sat">
+      <use href="#wall" fill="url(#edge)" stroke="#82cfe4" stroke-width="3"/>
+      <use href="#face" fill="url(#top)" stroke="#ffffff" stroke-width="3"/>
+    </g>
+  </defs>
+  <g mask="url(#edges)">
+    <path fill="url(#mesh)" d="M0 0h780v680H0z"/>
+    <g stroke="#2bcbea" stroke-width="2.8">
+      <path d="M-41 277 147 382 390 247 633 382 834 270M117 608 633 322 390 187 147 322 663 608" opacity=".35" stroke-dasharray="5 6"/>
+      <path d="m-42 203 189 105 81-45 162 90 162-90 81 45 189-105M-42 473l189-105 243 135 243-135 189 105"/>
+      <path d="M66 593 228 503 66 413M714 593 552 503 714 413" opacity=".6"/>
+    </g>
+    <use href="#node" x="228" y="263"/><use href="#node" x="552" y="263"/>
+    <use href="#node" x="228" y="503"/><use href="#node" x="552" y="503"/>
+    <use href="#node" x="309" y="458"/><use href="#node" x="471" y="458"/>
+    <use href="#node" x="66" y="413"/><use href="#node" x="714" y="413"/>
+  </g>
+  <g transform="translate(228 510)">
+    <use href="#sat" transform="scale(.43 .45)"/>
+    <g transform="skewY(20)"><use href="#panel"/>
+      <path d="M-30 -54h36v22h-36zM-23 -54v-6a11 11 0 0 1 22 0v6" transform="translate(0 6)" stroke="white" stroke-width="4" stroke-linejoin="round"/>
+    </g>
+  </g>
+  <g transform="translate(552 510)">
+    <use href="#sat" transform="scale(.43 .45)"/>
+    <g transform="skewY(-20)"><use href="#panel"/>
+      <path d="M-30 -53l18-10 18 10v22l-18 10-18-10zM-30 -53l18 10 18-10m-18 10v22" stroke="white" stroke-width="4" stroke-linejoin="round"/>
+    </g>
+  </g>
+  <g transform="translate(390 390) scale(1.08)">
+    <use href="#face" y="51" transform="scale(1.14)" stroke="#40caff" stroke-opacity=".48" stroke-dasharray="4 5"/>
+    <use href="#module"/>
+    <use href="#face" y="-20" fill="#26c9ed" opacity=".45" filter="url(#glow)"/>
+    <use href="#module" y="-65"/>
+    <use href="#face" y="-95" fill="#37d9fa" opacity=".8" filter="url(#glow)"/>
+    <g transform="translate(0 -147)">
+      <use href="#wall" fill="url(#rim)" stroke="#c2fbff"/>
+      <use href="#face" fill="url(#light)" fill-opacity=".88" stroke="#ffffff" stroke-width="2"/>
+      <use href="#face" transform="scale(.91)" stroke="#ffffff" stroke-opacity=".65"/>
+      <path d="m-61 -20 45 24-45 25m64-1h57" stroke="#ffffff" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+    </g>
+  </g>
+  <g transform="translate(147 332)">
+    <use href="#sat" transform="scale(.32 .44)"/>
+    <path d="m-9 -10 -13 9 13 9m18-18 13 9-13 9M4 -13-4 11" stroke="#137dad" stroke-width="3" stroke-linejoin="round"/>
+  </g>
+  <g transform="translate(633 332)">
+    <use href="#sat" transform="scale(.32 .44)"/>
+    <path d="m-17 0 12 8 23-18" stroke="#137dad" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

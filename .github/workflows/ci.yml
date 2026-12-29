@@ -19,18 +19,15 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version-file: backend/go.mod
+          cache-dependency-path: backend/go.sum
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
       - run: npm install -g pnpm@11.25.0
-      - run: go mod verify
-      - run: ./local.sh verify
-      - name: Exercise Compose deployment and rollback
+      - run: make verify contract guards manifests
+      - run: pnpm --dir frontend build
+      - name: Validate the shared backend entrypoint
         run: |
-          ./scripts/stack.sh up
-          node checks/console.cjs
-          python3 checks/staging.py
-      - name: Stop isolated services
-        if: always()
-        run: ./scripts/stack.sh down
+          make backend-image TAG=ci-${{ github.sha }}
+          docker run --rm devops-backend:ci-${{ github.sha }} --help

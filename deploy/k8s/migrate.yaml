@@ -1,0 +1,43 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: devops-migrate-
+spec:
+  ttlSecondsAfterFinished: 3600
+  activeDeadlineSeconds: 120
+  backoffLimit: 1
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: init
+          image: postgres@sha256:cf78e76683b9ca8c5733cbbdce6c9262b45b6767934dd0a95e671f9a0fc20685
+          imagePullPolicy: IfNotPresent
+          command: [sh, /setup/init.sh]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 25m, memory: 32Mi}
+            limits: {memory: 128Mi}
+          volumeMounts:
+            - {name: work, mountPath: /work}
+            - {name: setup, mountPath: /setup, readOnly: true}
+            - {name: credentials, mountPath: /run/secrets, readOnly: true}
+      volumes:
+        - name: work
+          emptyDir: {medium: Memory, sizeLimit: 4Mi}
+        - name: setup
+          configMap: {name: devops-schema}
+        - name: credentials
+          secret:
+            secretName: devops-credentials
+            items: [{key: db, path: db}, {key: api, path: api}, {key: worker, path: worker}]

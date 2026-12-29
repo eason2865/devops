@@ -1,0 +1,249 @@
+package build
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// Trusted runners use the worker CLI. The HTTP API accepts no runner commands,
+// host paths or scripts.
+type sourceBinding struct {
+	Project int64            `json:"project_id,string"`
+	Kind    string           `json:"kind"`
+	Commit  string           `json:"commit"`
+	SHA     string           `json:"sha"`
+	Extras  []sourceRevision `json:"extra_sources,omitempty"`
+}
+
+type jobKey struct {
+	Project int64 `json:"project_id,string"`
+	Run     int64 `json:"run_id,string"`
+}
+
+type assignment struct {
+	jobKey
+	Kind            string      `json:"kind"`
+	Commit          string      `json:"commit"`
+	SHA             string      `json:"sha"`
+	Attempt         int         `json:"attempt"`
+	Stages          []string    `json:"stages"`
+	PipelineVersion int64       `json:"pipeline_version,string"`
+	PipelineID      string      `json:"pipeline_id,omitempty"`
+	PipelineName    string      `json:"pipeline_name,omitempty"`
+	Groups          [][]string  `json:"groups,omitempty"`
+	TaskOptions     taskOptions `json:"task_options,omitempty"`
+}
+
+type result struct {
+	jobKey
+	Attempt  int    `json:"attempt"`
+	Artifact []byte `json:"artifact"`
+	Reason   string `json:"reason"`
+}
+
+func readCommand(in io.Reader, dest any) error {
+	// Enough for a 2 MiB base64 artifact and small metadata. Never log payloads.
+	const limit = 3 << 20
+	raw, err := io.ReadAll(io.LimitReader(in, limit+1))
+	if err != nil || len(raw) > limit {
+		return errors.New("cannot read runner input or input too large")
+	}
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.DisallowUnknownFields()
+	if d.Decode(dest) != nil || d.Decode(new(any)) != io.EOF {
+		return errors.New("invalid runner input")
+	}
+	return nil
+}
+
+func Command(ctx context.Context, db *pgxpool.Pool, cmd string, in io.Reader, out io.Writer) error {
+	var response any = struct{}{}
+	switch cmd {
+	case "bind":
+		var source sourceBinding
+		if err := readCommand(in, &source); err != nil {
+			return err
+		}
+		if err := source.bind(ctx, db); err != nil {
+			return err
+		}
+	case "pending":
+		var empty struct{}
+		if err := readCommand(in, &empty); err != nil {
+			return err
+		}
+		list, err := pending(ctx, db)
+		if err != nil {
+			return err
+		}
+		response = list
+	case "progress":
+		var change progress
+		if err := readCommand(in, &change); err != nil {
+			return err
+		}
+		if err := change.report(ctx, db); err != nil {
+			return err
+		}
+	case "claim":
+		var key jobKey
+		if err := readCommand(in, &key); err != nil {
+			return err
+		}
+		job, err := key.transition(ctx, db, nil)
+		if err != nil {
+			return err
+		}
+		response = job
+	case "finish":
+		var r result
+		if err := readCommand(in, &r); err != nil {
+			return err
+		}
+		r.Reason = strings.TrimSpace(r.Reason)
+		if r.Attempt <= 0 || (r.Reason == "" && verify(r.Artifact) != nil) ||
+			(r.Reason != "" && (r.Artifact != nil || utf8.RuneCountInString(r.Reason) > 500 || strings.ContainsRune(r.Reason, 0))) {
+			return errors.New("expected an attempt and exactly one validated ZIP or failure reason")
+		}
+		if _, err := r.transition(ctx, db, &r); err != nil {
+			return err
+		}
+	default:
+		return errors.New("expected bind, pending, claim, progress or finish")
+	}
+	return json.NewEncoder(out).Encode(response)
+}
+
+var gitCommit = regexp.MustCompile("^[0-9a-f]{40}$")
+var sourceDigest = regexp.MustCompile("^[0-9a-f]{64}$")
+
+func (s sourceBinding) bind(ctx context.Context, db *pgxpool.Pool) error {
+	if s.Project <= 0 || (s.Kind != "stack" && s.Kind != "site") || !gitCommit.MatchString(s.Commit) || !sourceDigest.MatchString(s.SHA) || !validRevisions(s.Extras) {
+		return errors.New("invalid project or Git snapshot")
+	}
+	if s.Extras == nil {
+		s.Extras = []sourceRevision{}
+	}
+	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", -s.Project); err != nil {
+			return err
+		}
+		old, err := current(ctx, tx, s.Project)
+		if err != nil {
+			return err
+		}
+		if old.Template == "local-"+s.Kind+"@1" && old.Source == "git@"+s.Commit && old.sha == s.SHA && slices.Equal(old.extras, s.Extras) {
+			return nil
+		}
+		var busy bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM build_run WHERE project_id=$1 AND status IN ('pending','running'))`, s.Project).Scan(&busy); err != nil {
+			return err
+		}
+		if busy {
+			return errors.New("cannot change binding with unfinished builds")
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO local_source(project_id,kind,git_commit,archive_sha,extra_sources)
+            VALUES ($1,$2,$3,$4,$5) ON CONFLICT(project_id) DO UPDATE
+            SET kind=EXCLUDED.kind,git_commit=EXCLUDED.git_commit,archive_sha=EXCLUDED.archive_sha,extra_sources=EXCLUDED.extra_sources`, s.Project, s.Kind, s.Commit, s.SHA, s.Extras)
+		return err
+	})
+}
+
+func (key jobKey) transition(ctx context.Context, db *pgxpool.Pool, r *result) (assignment, error) {
+	var a assignment
+	var rejected error
+	err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+		src, err := current(ctx, tx, key.Project)
+		if err != nil {
+			return err
+		}
+		if !src.bound() {
+			return errors.New("project has no local binding")
+		}
+		var actual binding
+		var author int64
+		var state string
+		var attempt int
+		var rerun bool
+		var stages []string
+		var opts taskOptions
+		var states map[string]string
+		var version int64
+		var groups [][]string
+		var pid, name string
+		err = tx.QueryRow(ctx, `SELECT created_by,status,attempt,template_ref,source_ref,sha,extra_sources,rerun_of IS NOT NULL,stages,pipeline_version,stage_status,stage_groups,task_options,coalesce(pipeline_id::text,'default'),pipeline_name
+            FROM build_run WHERE project_id=$1 AND id=$2 FOR UPDATE`, key.Project, key.Run).
+			Scan(&author, &state, &attempt, &actual.Template, &actual.Source, &actual.sha, &actual.extras, &rerun, &stages, &version, &states, &groups, &opts, &pid, &name)
+		if err != nil {
+			return err
+		}
+		if (r == nil && state != "pending") || (r != nil && (state != "running" || attempt != r.Attempt)) ||
+			(actual.Template != "local-stack@1" && actual.Template != "local-site@1") {
+			return errors.New("job is unavailable or attempt changed")
+		}
+		access, err := membership(ctx, tx, key.Project, author)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if !access.canDispatch(rerun) || actual.input != src.input || actual.sha != src.sha || !slices.Equal(actual.extras, src.extras) {
+			rejected = errors.New("developer access revoked or snapshot changed")
+			_, err = tx.Exec(ctx, `UPDATE build_run SET status='failed',reason='当前开发者权限或项目绑定已失效',lease_until=NULL,
+                stage_status=coalesce((SELECT jsonb_object_agg(key,CASE WHEN value='running' THEN 'canceled' ELSE value END)
+                    FROM jsonb_each_text(stage_status)),'{}'::jsonb) WHERE id=$1`, key.Run)
+			return err
+		}
+		if r == nil {
+			if len(groups) == 0 {
+				groups = serial(stages)
+			}
+			if !opts.valid(stages) || !defaultPipeline(src.Template).validPlan(stages, groups) {
+				return errors.New("invalid pipeline snapshot")
+			}
+			a = assignment{jobKey: key, Stages: stages, PipelineVersion: version, PipelineID: pid, PipelineName: name, Groups: groups, TaskOptions: opts, Kind: strings.TrimSuffix(strings.TrimPrefix(src.Template, "local-"), "@1"), Commit: strings.TrimPrefix(src.Source, "git@"), SHA: src.sha}
+			return tx.QueryRow(ctx, `UPDATE build_run SET status='running',attempt=attempt+1,lease_until=clock_timestamp()+interval '20 minutes'
+                WHERE id=$1 AND created_at>clock_timestamp()-interval '20 minutes' RETURNING attempt`, key.Run).Scan(&a.Attempt)
+		}
+		status, sha := "failed", ""
+		for _, stage := range stages {
+			if r.Reason == "" && states[stage] != "succeeded" {
+				return errors.New("pipeline incomplete")
+			}
+		}
+		// Legacy Jobs omit both fixed phases. New Jobs enter archive before
+		// uploading, and succeed there only once the Worker validates the output.
+		if r.Reason == "" && states["prepare"] != "" {
+			if states["prepare"] != "succeeded" || states["archive"] != "running" {
+				return errors.New("incomplete packaging")
+			}
+			states["archive"] = "succeeded"
+		}
+		for key, stageState := range states {
+			if stageState == "running" {
+				states[key] = "failed"
+			}
+		}
+		if r.Reason == "" {
+			status, sha = "succeeded", "sha256:"+digest(r.Artifact)
+		}
+		tag, err := tx.Exec(ctx, `UPDATE build_run SET status=$2,artifact=$3,artifact_digest=$4,reason=$5,lease_until=NULL,stage_status=$6
+             WHERE id=$1 AND lease_until>clock_timestamp()`, key.Run, status, r.Artifact, sha, r.Reason, states)
+		if err == nil && tag.RowsAffected() != 1 {
+			return errors.New("runner lease expired")
+		}
+		return err
+	})
+	if err != nil {
+		return assignment{}, err
+	}
+	return a, rejected
+}

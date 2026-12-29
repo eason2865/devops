@@ -1,0 +1,351 @@
+package build
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+
+	"devops/internal/api"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+type pipeline struct {
+	ID          string      `json:"id"`
+	Name        string      `json:"name"`
+	Kind        string      `json:"kind"`
+	Version     int64       `json:"version,string"`
+	Stages      []string    `json:"stages"`
+	Groups      [][]string  `json:"groups"`
+	GroupNames  []string    `json:"group_names"`
+	TaskOptions taskOptions `json:"task_options"`
+	Archived    bool        `json:"archived"`
+}
+
+func serial(stages []string) [][]string {
+	out := make([][]string, len(stages))
+	for i, s := range stages {
+		out[i] = []string{s}
+	}
+	return out
+}
+
+func defaultPipeline(template string) pipeline {
+	p := pipeline{ID: "default", Name: "Default", Kind: "unbound", TaskOptions: taskOptions{}, Stages: []string{}}
+	switch template {
+	case "local-stack@1":
+		p.Kind, p.Stages = "stack", []string{"verify", "contract", "guards", "backend", "frontend"}
+	case "local-site@1":
+		p.Kind, p.Stages = "site", []string{"unit", "bundle", "browser"}
+	}
+	p.Groups = serial(p.Stages)
+	p.GroupNames = make([]string, len(p.Groups))
+	return p
+}
+
+type taskOption struct {
+	Name       string            `json:"name"`
+	Timeout    int               `json:"timeout_seconds"`
+	Parameters map[string]string `json:"parameters"`
+}
+type taskOptions map[string]taskOption
+
+var parameterName = regexp.MustCompile(`^CI_[A-Z][A-Z0-9_]{0,31}$`)
+var sensitiveName = regexp.MustCompile(`PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|PRIVATE_KEY|API_KEY`)
+
+func (opts taskOptions) valid(stages []string) bool {
+	for id, opt := range opts {
+		if !slices.Contains(stages, id) || strings.TrimSpace(opt.Name) == "" || utf8.RuneCountInString(opt.Name) > 64 || strings.IndexFunc(opt.Name, unicode.IsControl) >= 0 || strings.ContainsAny(opt.Name, "\u2028\u2029") || opt.Timeout < 1 || opt.Timeout > 900 || opt.Parameters == nil || len(opt.Parameters) > 16 {
+			return false
+		}
+		for key, value := range opt.Parameters {
+			if !parameterName.MatchString(key) || sensitiveName.MatchString(key) || utf8.RuneCountInString(value) > 256 || strings.IndexFunc(value, unicode.IsControl) >= 0 || strings.ContainsAny(value, "\u2028\u2029") {
+				return false
+			}
+		}
+	}
+	// The complete assignment must fit in one Kubernetes environment variable.
+	data, err := json.Marshal(opts)
+	return err == nil && len(data) <= 64<<10
+}
+
+func (p pipeline) accepts(stages []string) bool {
+	required := defaultPipeline("local-" + p.Kind + "@1").Stages
+	if len(required) == 0 || len(stages) > 24 {
+		return false
+	}
+	seen := map[string]bool{}
+	browser := false
+	for _, id := range stages {
+		base, n, copy := strings.Cut(id, ".")
+		if seen[id] || !slices.Contains(required, base) || copy && (len(n) > 2 || !validNumber(n, 2)) || browser && base == "bundle" {
+			return false
+		}
+		seen[id] = true
+		browser = browser || base == "browser"
+	}
+	for _, id := range required {
+		if !seen[id] {
+			return false
+		}
+	}
+	return true
+}
+
+func (p pipeline) validPlan(stages []string, groups [][]string) bool {
+	if !p.accepts(stages) {
+		return false
+	}
+	i := 0
+	for _, group := range groups {
+		if len(group) < 1 || len(group) > 3 || i+len(group) > len(stages) || !slices.Equal(group, stages[i:i+len(group)]) {
+			return false
+		}
+		// Every browser check consumes the primary bundle from a completed group.
+		bundle, browser := false, false
+		for _, id := range group {
+			base, _, _ := strings.Cut(id, ".")
+			bundle = bundle || base == "bundle"
+			browser = browser || base == "browser"
+		}
+		if bundle && browser {
+			return false
+		}
+		i += len(group)
+	}
+	return i == len(stages)
+}
+
+func validNumber(s string, min int64) bool {
+	n, e := strconv.ParseInt(s, 10, 64)
+	return e == nil && n >= min && strconv.FormatInt(n, 10) == s
+}
+
+func loadPipeline(r *http.Request, tx pgx.Tx, id int64, template string) (pipeline, error) {
+	p := defaultPipeline(template)
+	if p.Kind == "unbound" {
+		return p, nil
+	}
+	err := tx.QueryRow(r.Context(), `SELECT version,stages,stage_groups,group_names,task_options FROM project_pipeline
+        WHERE project_id=$1 AND kind=$2`, id, p.Kind).Scan(&p.Version, &p.Stages, &p.Groups, &p.GroupNames, &p.TaskOptions)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return p, nil
+	}
+	if len(p.Groups) == 0 {
+		p.Groups = serial(p.Stages)
+		p.GroupNames = make([]string, len(p.Groups))
+	}
+	return p, err
+}
+
+func selectPipeline(r *http.Request, tx pgx.Tx, id int64, template, selected string) (pipeline, error) {
+	if selected == "" || selected == "default" {
+		return loadPipeline(r, tx, id, template)
+	}
+	if !validNumber(selected, 1) {
+		return pipeline{}, invalidPipeline()
+	}
+	p := defaultPipeline(template)
+	p.ID = selected
+	err := tx.QueryRow(r.Context(), `SELECT name,version,stages,stage_groups,group_names,task_options FROM named_pipeline
+        WHERE project_id=$1 AND kind=$2 AND id=$3 AND NOT archived FOR SHARE`, id, p.Kind, selected).
+		Scan(&p.Name, &p.Version, &p.Stages, &p.Groups, &p.GroupNames, &p.TaskOptions)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return pipeline{}, api.Fail(404, "pipeline_unavailable", "流水线不存在或已归档")
+	}
+	return p, err
+}
+
+func invalidPipeline() error {
+	return api.Fail(422, "invalid_pipeline", "请检查请求字段与格式")
+}
+func pipelineConflict(err error) error {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) && pg.Code == "23505" && pg.ConstraintName == "pipeline_active_name" {
+		return api.Fail(409, "pipeline_name_taken", "流水线名称已存在")
+	}
+	if errors.Is(err, pgx.ErrNoRows) {
+		return api.Fail(409, "pipeline_changed", "数据已变化，请刷新后重新确认。")
+	}
+	return err
+}
+
+type order struct {
+	Stages      []string    `json:"stages"`
+	Groups      [][]string  `json:"groups"`
+	GroupNames  []string    `json:"group_names"`
+	TaskOptions taskOptions `json:"task_options"`
+}
+
+func (o *order) valid(p pipeline) bool {
+	if o.TaskOptions == nil {
+		o.TaskOptions = taskOptions{}
+	}
+	if !o.TaskOptions.valid(o.Stages) {
+		return false
+	}
+	if o.Groups == nil {
+		o.Groups = serial(o.Stages)
+	}
+	if o.GroupNames == nil {
+		o.GroupNames = make([]string, len(o.Groups))
+	}
+	if len(o.GroupNames) != len(o.Groups) {
+		return false
+	}
+	for i, name := range o.GroupNames {
+		if utf8.RuneCountInString(name) > 64 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+			return false
+		}
+		o.GroupNames[i] = strings.TrimSpace(name)
+	}
+	return p.validPlan(o.Stages, o.Groups)
+}
+
+func configuration(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
+	id, access, source, err := authorize(r, tx, actor)
+	if err != nil {
+		return nil, err
+	}
+	if r.Method != http.MethodPatch {
+		return loadPipeline(r, tx, id, source.Template)
+	}
+	if !slices.Contains(access, "pipeline.edit") {
+		return nil, api.Fail(403, "forbidden", "当前账号没有操作权限。")
+	}
+	var in struct {
+		Version string `json:"version"`
+		order
+	}
+	if err = api.Decode(r, &in); err != nil {
+		return nil, err
+	}
+	p := defaultPipeline(source.Template)
+	if !validNumber(in.Version, 0) || !in.valid(p) {
+		return nil, invalidPipeline()
+	}
+	var row pgx.Row
+	if in.Version == "0" {
+		row = tx.QueryRow(r.Context(), `INSERT INTO project_pipeline(project_id,kind,stages,version,stage_groups,group_names,task_options)
+            VALUES($1,$2,$3,1,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING version`, id, p.Kind, in.Stages, in.Groups, in.GroupNames, in.TaskOptions)
+	} else {
+		row = tx.QueryRow(r.Context(), `UPDATE project_pipeline SET stages=$3,version=version+1,stage_groups=$5,group_names=$6,task_options=$7
+            WHERE project_id=$1 AND kind=$2 AND version=$4 RETURNING version`, id, p.Kind, in.Stages, in.Version, in.Groups, in.GroupNames, in.TaskOptions)
+	}
+	if err = row.Scan(&p.Version); err != nil {
+		return nil, pipelineConflict(err)
+	}
+	p.Stages, p.Groups, p.GroupNames, p.TaskOptions = in.Stages, in.Groups, in.GroupNames, in.TaskOptions
+	return p, nil
+}
+
+const directoryColumns = "id::text,name,kind,version,stages,stage_groups,group_names,task_options,archived"
+
+func directory(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
+	id, _, source, err := authorize(r, tx, actor)
+	if err != nil {
+		return nil, err
+	}
+	q := r.URL.Query()
+	archived := q.Get("archived") == "true"
+	cursor := q.Get("cursor")
+	if len(q["archived"]) > 1 || len(q["cursor"]) > 1 || q.Has("archived") && !archived && q.Get("archived") != "false" ||
+		q.Has("cursor") && (!archived || !validNumber(cursor, 1)) {
+		return nil, api.Fail(400, "invalid_cursor", "分页游标无效")
+	}
+	if cursor == "" {
+		cursor = "0"
+	}
+	p, err := loadPipeline(r, tx, id, source.Template)
+	if err != nil {
+		return nil, err
+	}
+	items := []pipeline{}
+	if !archived {
+		items = append(items, p)
+	}
+	rows, err := tx.Query(r.Context(), "SELECT "+directoryColumns+` FROM named_pipeline WHERE project_id=$1 AND kind=$2
+        AND archived=$3 AND id>$4 ORDER BY id LIMIT 33`, id, p.Kind, archived, cursor)
+	if err != nil {
+		return nil, err
+	}
+	names, err := pgx.CollectRows(rows, pgx.RowToStructByPos[pipeline])
+	if err != nil {
+		return nil, err
+	}
+	next := ""
+	if len(names) > 32 {
+		next = names[31].ID
+		names = names[:32]
+	}
+	return api.Page(append(items, names...), next), nil
+}
+
+func saveNamed(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
+	id, access, source, err := authorize(r, tx, actor)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(access, "pipeline.edit") {
+		return nil, api.Fail(403, "forbidden", "当前账号没有操作权限。")
+	}
+	p := defaultPipeline(source.Template)
+	var in struct {
+		Version  string `json:"version"`
+		Name     string `json:"name"`
+		Archived bool   `json:"archived"`
+		order
+	}
+	if err = api.Decode(r, &in); err != nil {
+		return nil, err
+	}
+	ctx := r.Context()
+	pid := r.PathValue("pipeline_id")
+	create := r.Method == http.MethodPost
+	if p.Kind == "unbound" || create && (in.Version != "" || in.Archived) ||
+		!create && (!validNumber(pid, 1) || !validNumber(in.Version, 1)) {
+		return nil, invalidPipeline()
+	}
+	var row pgx.Row
+	if in.Archived {
+		if in.Name != "" || in.Stages != nil || in.Groups != nil || in.GroupNames != nil || in.TaskOptions != nil {
+			return nil, invalidPipeline()
+		}
+		row = tx.QueryRow(ctx, `UPDATE named_pipeline SET archived=true,version=version+1
+            WHERE project_id=$1 AND kind=$2 AND id=$3 AND version=$4 AND NOT archived
+            RETURNING `+directoryColumns, id, p.Kind, pid, in.Version)
+	} else {
+		name := strings.TrimSpace(in.Name)
+		if name == "" || strings.EqualFold(name, "Default") || name == "默认流水线" || utf8.RuneCountInString(name) > 64 ||
+			strings.IndexFunc(name, unicode.IsControl) >= 0 || !in.valid(p) {
+			return nil, invalidPipeline()
+		}
+		if create {
+			// Serialize only creation for this project so the cap holds across replicas.
+			if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", id); err != nil {
+				return nil, err
+			}
+			var count int
+			if err = tx.QueryRow(ctx, `SELECT count(*) FROM named_pipeline WHERE project_id=$1 AND kind=$2 AND NOT archived`, id, p.Kind).Scan(&count); err != nil {
+				return nil, err
+			}
+			if count >= 32 {
+				return nil, api.Fail(409, "pipeline_limit", "每种模板最多 32 条命名流水线")
+			}
+			row = tx.QueryRow(ctx, `INSERT INTO named_pipeline(project_id,kind,name,stages,stage_groups,group_names,task_options)
+                VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING `+directoryColumns, id, p.Kind, name, in.Stages, in.Groups, in.GroupNames, in.TaskOptions)
+		} else {
+			row = tx.QueryRow(ctx, `UPDATE named_pipeline SET name=$5,stages=$6,stage_groups=$7,group_names=$8,task_options=$9,version=version+1
+                WHERE project_id=$1 AND kind=$2 AND id=$3 AND version=$4 AND NOT archived
+                RETURNING `+directoryColumns, id, p.Kind, pid, in.Version, name, in.Stages, in.Groups, in.GroupNames, in.TaskOptions)
+		}
+	}
+	err = row.Scan(&p.ID, &p.Name, &p.Kind, &p.Version, &p.Stages, &p.Groups, &p.GroupNames, &p.TaskOptions, &p.Archived)
+	return p, pipelineConflict(err)
+}
