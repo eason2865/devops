@@ -113,7 +113,7 @@ class Target:
             self.validate(self.container(obj)[1]['image'])
         require(stable['spec']['replicas'] > 0 and canary['spec']['replicas'] == 0,
                 'Expected a live stable Deployment and an idle canary')
-        return fingerprint([svc['metadata']['uid'], selector])
+        return fingerprint([svc['metadata']['uid'], svc['spec']])
 
     @staticmethod
     def operation(stable):
@@ -175,10 +175,15 @@ class Target:
     def healthy(self, state, active, previous=None):
         svc = self.service()
         labels = svc['spec']['selector']
-        require(fingerprint([svc['metadata']['uid'], labels]) == state['service'], 'Service changed')
+        # Earlier operation journals pinned only the selector. Preserve
+        # rollback for them, and bind new releases to the complete Service spec.
+        uid = svc['metadata']['uid']
+        require(state['service'] in (fingerprint([uid, svc['spec']]), fingerprint([uid, labels])),
+                'Service changed')
         ready = self.call('get', 'endpointslices', '-l', 'kubernetes.io/service-name=' + self.config['service'])
         endpoints = {ep.get('targetRef', {}).get('uid') for item in ready['items']
                      for ep in item.get('endpoints', []) if ep.get('conditions', {}).get('ready')}
+        verified = set()
         selector = ','.join(k + '=' + v for k, v in labels.items())
         pods = self.call('get', 'pods', '-l', selector)['items']
         for role in ('stable', 'canary'):
@@ -195,7 +200,12 @@ class Target:
                     any(status.get(k, 0) != desired for k in
                         ('replicas', 'updatedReplicas', 'readyReplicas', 'availableReplicas'))):
                 return False
-            expected = state['image'] if role == 'canary' or state['phase'] in ('promoting','report','done') else state['before']
+            if role == 'canary':
+                expected = state['image'] if active else state['idle']
+            else:
+                promoted = state['phase'] in ('promoting', 'report', 'done')
+                expected = state['image'] if promoted else state['before']
+            require(self.container(obj)[1]['image'] == expected, role + ' image drifted')
             serving = [p for p in pods if p['metadata']['labels'].get('track') == role
                        and p['metadata']['uid'] in endpoints and not p['metadata'].get('deletionTimestamp')]
             if len(serving) != desired:
@@ -204,7 +214,10 @@ class Target:
                 if not any(c['name'] == self.config['container'] and c['image'] == expected
                            for c in pod['spec']['containers']):
                     return False
-        return True
+                verified.add(pod['metadata']['uid'])
+        # Unknown tracks, endpoints without Pod targets or stale routes must
+        # drain before we can count this as a healthy production Service.
+        return verified == endpoints
 
     def wait(self, state, active, observe=False):
         deadline = time.monotonic() + self.timeout
@@ -275,9 +288,16 @@ def execute(client, target, release, rollback, actor, plan):
     require(state['scope'] == scope and state['image'] == plan['image'] and state['actor'] == actor,
             'Use the original publisher and target configuration')
     if rollback:
-        require(state['phase'] in ('done','restoring','rolled_back'), 'No successful rollout to restore')
-        if state['phase'] == 'done':
-            state = target.advance(state, dict(state, phase='restoring', automatic=False))
+        require(state['phase'] in ('report', 'done', 'restoring', 'rolled_back'), 'No rollout to restore')
+        if state['phase'] in ('report', 'done'):
+            # An uncertain HTTP outcome must not strand a failing release.
+            # Report only the explicit rollback, never infer the lost result.
+            state = target.advance(state, dict(state, phase='restoring', automatic=False,
+                                              unconfirmed=state['phase'] == 'report'))
+    if state['phase'] == 'report':
+        # The previous process may have stopped before sending the request.
+        # Never create a fresh success record from stale observation data.
+        target.wait(state, False)
     if state['phase'] in ('canary', 'promoting'):
         try:
             require(approved(client, target, release)['check_status'] == 'passed', 'Promotion gate revoked')
@@ -308,7 +328,10 @@ def execute(client, target, release, rollback, actor, plan):
         target.wait(state, False)
         if state['automatic']:
             report(client, target, state, 'deploy', False, 'Production gate or rollout failed. Previous version restored.')
-        report(client, target, state, 'rollback', True, 'Restored ' + state['before'])
+        detail = 'Restored ' + state['before']
+        if state.get('unconfirmed'):
+            detail += '. Previous deployment report unconfirmed.'
+        report(client, target, state, 'rollback', True, detail)
         state = target.advance(state, dict(state, phase='failed' if state['automatic'] else 'rolled_back'))
     require(state['phase'] == ('rolled_back' if rollback else 'done'), 'Previous release restored. Submit a new plan.')
     target.wait(state, False)

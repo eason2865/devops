@@ -160,10 +160,40 @@ func (s sourceBinding) bind(ctx context.Context, db *pgxpool.Pool) error {
 	})
 }
 
+const maxRunning = 2
+
+var errNoCapacity = errors.New("build capacity in use")
+
+// Multiple Workers can observe the same spare slot during a rolling update.
+// Serialize only claims, not Kubernetes calls or uploads. Under READ COMMITTED,
+// counting after acquiring the lock sees the previous claimant's commit.
+func reserveCapacity(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(869208, 1)"); err != nil {
+		return err
+	}
+	var busy bool
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM build_run WHERE status='running' OFFSET $1)", maxRunning-1).Scan(&busy); err != nil {
+		return err
+	}
+	if busy {
+		return errNoCapacity
+	}
+	return nil
+}
+
 func (key jobKey) transition(ctx context.Context, db *pgxpool.Pool, r *result) (assignment, error) {
+	return key.transitionWithOutput(ctx, db, r, nil)
+}
+
+func (key jobKey) transitionWithOutput(ctx context.Context, db *pgxpool.Pool, r *result, publish func() error) (assignment, error) {
 	var a assignment
 	var rejected error
-	err := pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
+	err := pgx.BeginTxFunc(ctx, db, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
+		if r == nil {
+			if err := reserveCapacity(ctx, tx); err != nil {
+				return err
+			}
+		}
 		src, err := current(ctx, tx, key.Project)
 		if err != nil {
 			return err
@@ -208,7 +238,11 @@ func (key jobKey) transition(ctx context.Context, db *pgxpool.Pool, r *result) (
 				groups = serial(stages)
 			}
 			if !opts.valid(stages) || !defaultPipeline(src.Template).validPlan(stages, groups) {
-				return errors.New("invalid pipeline snapshot")
+				// A stored plan may no longer be valid after an upgrade. Leaving
+				// it pending would block every subsequent claim until queue expiry.
+				rejected = errors.New("invalid pipeline snapshot")
+				_, err = tx.Exec(ctx, `UPDATE build_run SET status='failed',reason='流水线快照已失效，请检查配置后重新构建' WHERE id=$1`, key.Run)
+				return err
 			}
 			a = assignment{
 				jobKey: key, Stages: stages, Groups: groups, TaskOptions: opts,
@@ -239,6 +273,13 @@ func (key jobKey) transition(ctx context.Context, db *pgxpool.Pool, r *result) (
 			}
 		}
 		if r.Reason == "" {
+			// The same run lock gates delayed uploads and concurrent finish requests.
+			// Publish before committing success so incomplete output is never served.
+			if publish != nil {
+				if err := publish(); err != nil {
+					return err
+				}
+			}
 			status, sha = "succeeded", "sha256:"+digest(r.Artifact)
 		}
 		tag, err := tx.Exec(ctx, `UPDATE build_run SET status=$2,artifact=$3,artifact_digest=$4,reason=$5,lease_until=NULL,stage_status=$6

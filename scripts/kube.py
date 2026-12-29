@@ -242,16 +242,19 @@ def desired_templates(refs, snapshot):
     return target
 
 
-def rollout(refs, ids, snapshot):
+def rollout(refs, ids, snapshot, *, expected):
     # Only change Pod templates on routine promotion. Bootstrap also provisions
     # infrastructure, which is never implicitly applied by a release or rollback.
     refs = workload_values(refs)
     target = desired_templates(refs, snapshot)
     import_images(list(dict.fromkeys(refs.values())))
     for key, app in WORKLOADS.items():
-        template = target[key]
-        change = [{'op': 'replace', 'path': '/spec/template', 'value': template}]
-        print(kubectl('patch', 'deployment/' + app, '--type=json', '-p', json.dumps(change)), flush=True)
+        # Compare and replace in one API request. Status-only writes may
+        # change resourceVersion, but must not cancel an otherwise safe patch.
+        change = [{'op': 'test', 'path': '/spec/template', 'value': expected[key]},
+                  {'op': 'replace', 'path': '/spec/template', 'value': target[key]}]
+        print(kubectl('patch', 'deployment/' + app, '--type=json',
+                      '--patch-file=/dev/stdin', data=json.dumps(change)), flush=True)
     for app in WORKLOADS.values():
         wait('deployment/' + app)
     verify(refs, ids)

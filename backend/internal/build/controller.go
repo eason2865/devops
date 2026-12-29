@@ -1,6 +1,7 @@
 package build
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -89,6 +90,11 @@ func requestKey(r *http.Request) (jobKey, bool) {
 }
 
 func store(path string, data io.Reader, limit int64, expected string) error {
+	return stageFile(path, data, limit, expected, func(tmp string) error { return os.Rename(tmp, path) })
+}
+
+// Read and validate the upload before reserving a database connection.
+func stageFile(path string, data io.Reader, limit int64, expected string, publish func(string) error) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
@@ -104,7 +110,32 @@ func store(path string, data io.Reader, limit int64, expected string) error {
 	if err != nil || closed != nil || n == 0 || n > limit || (expected != "" && hex.EncodeToString(hash.Sum(nil)) != expected) {
 		return errors.New("upload length, digest or write error")
 	}
-	return os.Rename(f.Name(), path)
+	return publish(f.Name())
+}
+
+func (c *controller) receiveBundle(ctx context.Context, key jobKey, attempt int, body io.Reader) error {
+	path := c.output(key, "bundle.tar.gz")
+	return stageFile(path, body, 96<<20, "", func(tmp string) error {
+		return pgx.BeginFunc(ctx, c.db, func(tx pgx.Tx) error {
+			var author int64
+			var rerun bool
+			err := tx.QueryRow(ctx, `SELECT created_by,rerun_of IS NOT NULL FROM build_run
+                WHERE project_id=$1 AND id=$2 AND attempt=$3 AND status='running'
+                AND template_ref='local-stack@1' AND lease_until>clock_timestamp() FOR UPDATE`,
+				key.Project, key.Run, attempt).Scan(&author, &rerun)
+			if err != nil {
+				return err
+			}
+			access, err := membership(ctx, tx, key.Project, author)
+			if err != nil {
+				return err
+			}
+			if !access.canDispatch(rerun) {
+				return errors.New("build permission no longer available")
+			}
+			return os.Rename(tmp, path)
+		})
+	})
 }
 
 func (c *controller) bind(w http.ResponseWriter, r *http.Request) {
@@ -210,7 +241,7 @@ func (c *controller) callback(w http.ResponseWriter, r *http.Request) {
 			err = (progress{key, attempt, change.Stage, change.Status}).report(r.Context(), c.db)
 		}
 	case "bundle":
-		err = store(c.output(key, "bundle.tar.gz"), r.Body, 96<<20, "")
+		err = c.receiveBundle(r.Context(), key, attempt, r.Body)
 	case "log", "tail":
 		err = c.receiveLog(r.Context(), key, attempt, r.Body, r.PathValue("op") == "log")
 	case "finish":
@@ -256,6 +287,7 @@ func (c *controller) finish(ctx context.Context, key jobKey, attempt int, body i
 	if err := readCommand(body, &in); err != nil {
 		return err
 	}
+	var publish func() error
 	if in.Reason != "" {
 		if len(in.Reason) > 500 || strings.ContainsRune(in.Reason, 0) || in.Artifact != nil {
 			return errors.New("invalid failure report")
@@ -299,26 +331,26 @@ func (c *controller) finish(ctx context.Context, key jobKey, attempt int, body i
 		if !matches {
 			return errors.New("report does not match assigned snapshot")
 		}
-		if report.Kind == "stack" {
-			f, err := os.Open(c.output(key, "bundle.tar.gz"))
-			if err != nil {
+		publish = func() error {
+			if report.Kind == "stack" {
+				f, err := os.Open(c.output(key, "bundle.tar.gz"))
+				if err != nil {
+					return err
+				}
+				hash := sha256.New()
+				_, err = io.Copy(hash, f)
+				f.Close()
+				if err != nil || "sha256:"+hex.EncodeToString(hash.Sum(nil)) != report.BundleDigest {
+					return errors.New("invalid output bundle digest")
+				}
+			}
+			if err := store(c.output(key, "artifact.zip"), bytes.NewReader(in.Artifact), 2<<20, ""); err != nil {
 				return err
 			}
-			hash := sha256.New()
-			_, err = io.Copy(hash, f)
-			f.Close()
-			if err != nil || "sha256:"+hex.EncodeToString(hash.Sum(nil)) != report.BundleDigest {
-				return errors.New("invalid output bundle digest")
-			}
-		}
-		if err := os.WriteFile(c.output(key, "artifact.zip"), in.Artifact, 0600); err != nil {
-			return err
-		}
-		if err := os.WriteFile(c.output(key, "build.json"), in.Report, 0600); err != nil {
-			return err
+			return store(c.output(key, "build.json"), bytes.NewReader(in.Report), 3<<20, "")
 		}
 	}
-	_, err := key.transition(ctx, c.db, &result{jobKey: key, Attempt: attempt, Artifact: in.Artifact, Reason: in.Reason})
+	_, err := key.transitionWithOutput(ctx, c.db, &result{jobKey: key, Attempt: attempt, Artifact: in.Artifact, Reason: in.Reason}, publish)
 	return err
 }
 
@@ -402,7 +434,7 @@ func (c *controller) reconcile(ctx context.Context) error {
 			_, _ = key.transition(ctx, c.db, &result{jobKey: key, Attempt: l.Attempt, Reason: "Kubernetes Job no longer exists"})
 		}
 	}
-	if active >= 2 {
+	if active >= maxRunning {
 		return nil
 	}
 	var key jobKey
@@ -416,6 +448,9 @@ func (c *controller) reconcile(ctx context.Context) error {
 		return err
 	}
 	job, err := key.transition(ctx, c.db, nil)
+	if errors.Is(err, errNoCapacity) {
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -423,6 +458,12 @@ func (c *controller) reconcile(ctx context.Context) error {
 		err = errors.New("source snapshot missing; rebind this project")
 	} else if err = appendLog(c.output(key, "build.log"), strings.NewReader("Dispatching "+jobName(key, job.Attempt)+"\n")); err == nil {
 		err = c.cluster.create(ctx, job, c.token(key, job.Attempt))
+		if errors.Is(err, errCreateUncertain) {
+			// The next listing reconciles this attempt. Never replay a POST
+			// or fail a running Job just because its acknowledgement was lost.
+			slog.Warn("awaiting Job confirmation", "run", key.Run, "error", err)
+			return nil
+		}
 	}
 	if err != nil {
 		_, _ = key.transition(ctx, c.db, &result{jobKey: key, Attempt: job.Attempt, Reason: "Dispatch failed: " + err.Error()})

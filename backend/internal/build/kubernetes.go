@@ -19,6 +19,8 @@ import (
 const serviceAccount = "/var/run/secrets/kubernetes.io/serviceaccount/"
 const jobLabel = "devops-build"
 
+var errCreateUncertain = errors.New("Kubernetes Job creation unconfirmed")
+
 type jobClient struct {
 	client                     *http.Client
 	endpoint, image, tokenFile string
@@ -69,9 +71,17 @@ func (c *jobClient) request(ctx context.Context, method, path string, data any, 
 	req.Header.Set("Content-Type", "application/json")
 	res, err := c.client.Do(req)
 	if err != nil {
+		if method == http.MethodPost {
+			return fmt.Errorf("%w: %w", errCreateUncertain, err)
+		}
 		return err
 	}
 	defer res.Body.Close()
+	// A transport timeout or a proxy error may follow a committed create.
+	// A name conflict can also mean this exact attempt already exists.
+	if method == http.MethodPost && (res.StatusCode >= 500 || res.StatusCode == http.StatusRequestTimeout || res.StatusCode == http.StatusConflict) {
+		return fmt.Errorf("%w: HTTP %d", errCreateUncertain, res.StatusCode)
+	}
 	if method == "DELETE" && res.StatusCode == http.StatusNotFound {
 		return nil
 	}

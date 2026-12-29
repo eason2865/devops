@@ -149,6 +149,25 @@ def staging_target(project, kind, plan, site_target):
     return site_target
 
 
+def restore_previous(client, base, state):
+    """Called under deploy.lock. Resume only changes owned by this rollout."""
+    before, ids = state['before'], state['previous_ids']
+    refs = stack.current(before)
+    live = stack.templates()
+    if any(template not in (before[key], state['after'][key]) for key, template in live.items()):
+        raise Refused('Workloads have drifted. Reconcile the saved templates before retrying.')
+    if live != before:
+        if any(runner.image_id(ref) != ids[key] for key, ref in refs.items()):
+            raise Refused('Previous images have changed')
+        stack.rollout(refs, ids, before, expected=live)
+    else:
+        for app in stack.WORKLOADS.values():
+            stack.wait('deployment/' + app)
+        stack.verify(refs, ids)
+    stack.wait_web()
+    client.call(base)
+
+
 def recover(client, base, journal, pending):
     # A process may die between cluster verification and writing the final receipt.
     with (stack.STATE/'deploy.lock').open('a') as lock:
@@ -156,6 +175,13 @@ def recover(client, base, journal, pending):
         stack.check_local()
         intent = json.loads(journal.read_text())
         require_original_actor(client, intent['receipt'])
+        if 'restore_error' in intent:
+            restore_previous(client, base, intent)
+            receipt = intent['receipt']
+            receipt['event'].update(status='failed', detail=intent['restore_error'] + '. Previous workloads restored.')
+            runner.save(pending, receipt)
+            journal.unlink()
+            return True
         live = stack.templates()
         if live == intent['before']:
             journal.unlink()
@@ -196,15 +222,18 @@ def rollout(client, base, refs, state_path, rollback, journal, receipt):
             ids = {k: runner.image_id(v) for k,v in refs.items()}
         info = 'Kubernetes · ' + ', '.join(f'{k}={v}' for k,v in refs.items())
         receipt['event'].update(status='succeeded', detail=info)
-        runner.save(journal, dict(before=snapshot, previous_ids=old_ids, after=stack.desired_templates(refs, template),
-                                  refs=refs, ids=ids, receipt=receipt))
+        intent = dict(before=snapshot, previous_ids=old_ids, after=stack.desired_templates(refs, template),
+                      refs=refs, ids=ids, receipt=receipt)
+        runner.save(journal, intent)
         try:
-            stack.rollout(refs, ids, template)
+            stack.rollout(refs, ids, template, expected=snapshot)
             stack.wait_web()
             client.call(base)
-        except Exception:
-            stack.rollout(old, old_ids, snapshot)
-            stack.wait_web()
+        except Exception as err:
+            # Persist the direction before attempting compensation. A second
+            # failure must never turn a retry into another forward rollout.
+            intent['restore_error'] = type(err).__name__
+            runner.save(journal, intent)
             raise
 
 
@@ -223,22 +252,10 @@ def save_verified(path, intent):
 def restore_rejected(client, base, path, pending):
     # Reconcile a definitive refusal even if we crashed while restoring. Never
     # overwrite a later rollout or an operator edit that no longer matches.
-    state = pending['restore']
-    before, ids = state['before'], state['previous_ids']
-    refs = stack.current(before)
     with (stack.STATE/'deploy.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         stack.check_local()
-        live = stack.templates()
-        if live == state['after']:
-            if any(runner.image_id(ref) != ids[key] for key,ref in refs.items()):
-                raise Refused('Previous images have changed')
-            stack.rollout(refs, ids, before)
-        elif live != before:
-            raise Refused('Release rejected but workloads have drifted. Reconcile the saved templates manually.')
-        stack.verify(refs, ids)
-        stack.wait_web()
-        client.call(base)
+        restore_previous(client, base, pending['restore'])
     pending['event'].update(status='failed', detail='Deployment gate rejected promotion. Previous workloads restored.')
     pending['key'] = str(uuid.uuid4())
     del pending['restore'], pending['rejected']
@@ -343,9 +360,13 @@ def promote_locked(client, project, release, rollback, site_handler, site_target
     except Refused:
         raise
     except Exception as err:
-        event.update(status='failed', detail=type(err).__name__)
-        runner.save(pending, receipt)
-        journal.unlink(missing_ok=True)
+        if journal.exists():
+            if 'restore_error' not in json.loads(journal.read_text()):
+                raise Refused('Interrupted deployment. Inspect the saved operation before retrying.') from err
+            recover(client, base, journal, pending)
+        else:
+            event.update(status='failed', detail=type(err).__name__)
+            runner.save(pending, receipt)
         submit_receipt(client, base, pending)
         raise
     if target == 'devops':
