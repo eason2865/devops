@@ -205,7 +205,7 @@ def check_delivery(root, sql):
     # A failed deployment does not replace the last working version. Older
     # unscoped records predate environment bindings and may have been superseded.
     staging = rows("""WITH history AS (
-            SELECT d.*, r.environment_id,
+            SELECT d.project_id,d.run_id,d.target,d.release_id,d.id,d.action,r.environment_id,
                 max(d.id) OVER (PARTITION BY d.project_id,d.target) AS latest,
                 row_number() OVER (PARTITION BY d.project_id,d.target,r.environment_id
                                    ORDER BY d.id DESC) AS position
@@ -298,6 +298,7 @@ def restore_database(directory, delivery):
             SET LOCAL ROLE devops_api;
             SELECT 'projects', count(*) FROM project;
             SELECT 'releases', count(*) FROM release_plan;
+            SELECT 'release_plans', count(*) FROM release_batch;
             SELECT 'deployments', count(*) FROM deployment_record;
             SELECT 'production_claims', count(*) FROM production_claim;
             SELECT 'staging_admissions', count(*) FROM staging_admission;

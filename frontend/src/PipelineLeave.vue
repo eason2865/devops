@@ -6,6 +6,7 @@ import { label } from './navigation'
 import { protectPipeline } from './pipelineDrafts'
 
 const props = defineProps<{
+  title?: string
   dirty: boolean
   busy: boolean
   configOpen: boolean
@@ -69,7 +70,7 @@ defineExpose({ ask })
 <template>
   <Modal
     v-if="prompt"
-    :title="label('编排尚未保存|Unsaved pipeline changes')"
+    :title="title || label('编排尚未保存|Unsaved pipeline changes')"
     :busy="false"
     error=""
     @close="decide('stay')"

@@ -56,6 +56,10 @@ class Client:
                             code = json.loads(res.read(8192))['error']['code']
                         except (ValueError, KeyError, TypeError):
                             code = None
+                        if code == 'batch_stale':
+                            raise Refused('An earlier wave was redeployed. Request a new release before starting another deployment.')
+                        if code == 'batch_blocked':
+                            raise Refused('Finish all release plan approvals and verify successful deployments in every preceding wave.')
                         if code == 'not_publisher':
                             raise Refused('Check the approved publisher list, current deployment permissions and original operator account.')
                         if code == 'deployment_window_not_open':

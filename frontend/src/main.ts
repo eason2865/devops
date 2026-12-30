@@ -74,6 +74,11 @@ const router = createRouter({
     { path: '/workspace/templates', redirect: '/workspace/pipelines' },
     { path: '/workspace/monitor', redirect: '/home' },
     { path: `/projects/:id/:tool(${releaseTools.join('|')})`, component: Releases },
+    {
+      path: '/projects/:id/release_plans',
+      component: () => import('./ReleasePlans.vue'),
+      meta: { tool: 'release_plans' },
+    },
     { path: '/recent', redirect: '/projects' },
     { path: '/projects/:id/settings', redirect: '/projects' },
     {

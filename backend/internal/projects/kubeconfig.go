@@ -126,6 +126,9 @@ func releaseConfig(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 		if err := delivery.RequireCurrent(ctx, tx, project, release); err != nil {
 			return nil, err
 		}
+		if err := delivery.RequireBatch(ctx, tx, project, release, a.ID); err != nil {
+			return nil, err
+		}
 	} else if *owner != a.ID {
 		return nil, api.Fail(403, "not_publisher", "请使用原生产部署账号")
 	}

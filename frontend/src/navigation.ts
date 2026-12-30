@@ -11,6 +11,7 @@ export function label(pair: string) {
 export const releaseTools = ['releases', 'requests', 'inbox', 'history']
 export const liveTools = [
   ...releaseTools,
+  'release_plans',
   'deployments',
   'reports',
   'services',
@@ -35,6 +36,7 @@ const required: Record<string, string> = {
   artifacts: 'pipeline.view',
   reports: 'checks.view',
   releases: 'release.view',
+  release_plans: 'release.view',
   history: 'release.view',
   requests: 'release.view',
   deployments: 'deployments.view',

@@ -25,7 +25,7 @@ python3 -m venv .local/tools/env
 
 ## 用一条命令处理已审批的预发布
 
-[组合命令](../scripts/toolchain.py)接收项目号和预发布计划号。独立执行上面的 Jenkins、S3 或 BuildKit 脚本时，第二个参数才是构建号。组合命令还需要 `release.view`、`release.download` 和对应的 OpenAPI 访问规则。先准备上面的 Python 环境及凭据，stack 项目还需按下节准备独立的本机 BuildKit、离线 Nginx 基础镜像和私有 Harbor。
+[组合命令](../scripts/toolchain.py)接收项目号和预发布申请号。独立执行上面的 Jenkins、S3 或 BuildKit 脚本时，第二个参数才是构建号。组合命令还需要 `release.view`、`release.download` 和对应的 OpenAPI 访问规则。先准备上面的 Python 环境及凭据，stack 项目还需按下节准备独立的本机 BuildKit、离线 Nginx 基础镜像和私有 Harbor。
 
 ```sh
 .local/tools/env/bin/python3 scripts/toolchain.py "$PROJECT_ID" "$RELEASE_ID" < "$PUBLISHER_TOKEN_FILE"

@@ -37,7 +37,7 @@ func external(r *http.Request, m *http.ServeMux) *http.Request {
 				valid = read || r.Method == "POST" || r.Method == "PATCH"
 			case "pipeline":
 				valid = read || r.Method == "PATCH"
-			case "runs", "build_options", "artifacts", "releases", "checks", "deployments", "monitor":
+			case "runs", "build_options", "artifacts", "release_plans", "releases", "checks", "deployments", "monitor":
 				valid = read || r.Method == "POST"
 			}
 		}
@@ -100,32 +100,61 @@ func matches(pattern, path string) bool {
 }
 
 func checkRules(r *http.Request, tx pgx.Tx) error {
+	// A multi-service operation must not circumvent a rule on the
+	// corresponding individual release endpoints, even on a receipt replay.
+	paths := []string{r.Context().Value(externalKey{}).(string)}
+	missingPlan := false
+	base := "/openapi/projects/" + r.PathValue("id") + "/releases"
+	switch r.Pattern {
+	case "GET /api/projects/{id}/release_plans", "GET /api/projects/{id}/release_plans/{plan_id}", "POST /api/projects/{id}/release_plans":
+		paths = append(paths, base)
+	case "POST /api/projects/{id}/release_plans/{plan_id}/withdraw":
+		rows, err := tx.Query(r.Context(), "SELECT id::text FROM release_plan WHERE project_id=$1 AND batch_id=$2", r.PathValue("id"), r.PathValue("plan_id"))
+		if err != nil {
+			return err
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			return err
+		}
+		// Do not proceed to a later READ COMMITTED snapshot if a
+		// concurrent submission has not yet published its member IDs.
+		missingPlan = len(ids) == 0
+		for _, id := range ids {
+			paths = append(paths, base+"/"+id+"/withdraw")
+		}
+	}
 	rows, err := tx.Query(r.Context(), "SELECT pattern,effect FROM access_rule WHERE method='*' OR method=$1", r.Method)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
-	allowed := false
+	allowed := make([]bool, len(paths))
 	deny := Fail(403, "external_denied", "该接口不允许令牌访问")
-	path := r.Context().Value(externalKey{}).(string)
+
 	for rows.Next() {
 		var pattern, effect string
 		if err = rows.Scan(&pattern, &effect); err != nil {
 			return err
 		}
-		if !matches(pattern, path) {
-			continue
+		for i, path := range paths {
+			if !matches(pattern, path) {
+				continue
+			}
+			if effect == "deny" {
+				return deny
+			}
+			allowed[i] = true
 		}
-		if effect == "deny" {
-			return deny
-		}
-		allowed = true
 	}
 	if err = rows.Err(); err != nil {
 		return err
 	}
-	if !allowed {
+	if slices.Contains(allowed, false) {
 		return deny
+	}
+	if missingPlan {
+		return Fail(404, "not_found", "发布计划不存在或不可见")
 	}
 	return nil
 }

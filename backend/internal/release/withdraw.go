@@ -15,13 +15,17 @@ func alreadyClosed() error {
 }
 
 // Both review and withdrawal can cross the deadline while waiting for locks.
-func decisionResult(row pgx.Row) (any, error) {
+func decisionResult(row pgx.Row) (plan, error) {
 	p, err := scan(row)
+	return p, decisionError(err)
+}
+
+func decisionError(err error) error {
 	var dbErr *pgconn.PgError
 	if errors.Is(err, pgx.ErrNoRows) || (errors.As(err, &dbErr) && dbErr.ConstraintName == "release_closed") {
-		return nil, alreadyClosed()
+		return alreadyClosed()
 	}
-	return p, reviewError(err)
+	return reviewError(err)
 }
 
 func withdraw(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {

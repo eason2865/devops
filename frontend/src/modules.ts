@@ -27,7 +27,8 @@ export const groups: [string, string, Record<string, string>][] = [
     {
       cd_pipelines: 'CD 流水线|CD pipelines',
       environments: '环境配置|Environments',
-      releases: '发布计划|Release plans',
+      releases: '发布申请|Release requests',
+      release_plans: '发布计划|Release plans',
       deployments: '部署记录|Deployments',
     },
   ],

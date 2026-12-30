@@ -47,7 +47,9 @@ export function useChoicePages<T extends { id?: string }>(
     hidden.value && pinned.value ? [pinned.value, ...results.value] : results.value,
   )
 
+  let revision = 0
   function clear() {
+    revision++
     window.clearTimeout(timer)
     controller?.abort()
     visited.clear()
@@ -111,6 +113,25 @@ export function useChoicePages<T extends { id?: string }>(
       }, 220)
     },
   })
+  // Reopen a draft only with a choice that is still eligible, even if it
+  // originally came from a search beyond the initial page.
+  async function restore(value: string, search: string) {
+    reset()
+    let active = revision
+    await load()
+    const found = () => results.value.some((row) => key(row) === value)
+    if (active === revision && search && !found() && cursor.value && !error.value) {
+      clear()
+      active = revision
+      remote.active = true
+      query.value = search
+      // Permit searches are fuzzy. #51 can match #510 before reaching #51.
+      do {
+        await load()
+      } while (active === revision && !found() && cursor.value && !error.value)
+    }
+    if (active === revision && found()) selection.value = value
+  }
   onBeforeUnmount(reset)
-  return { items, loading, error, load, remote, selection, reset }
+  return { items, loading, error, load, restore, remote, selection, reset }
 }

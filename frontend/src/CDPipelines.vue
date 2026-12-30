@@ -435,7 +435,7 @@ onBeforeUnmount(reset)
           :to="{ path: path + '/releases', query: { cd_id: item.id } }"
           :aria-label="label('发布申请|Release requests') + ' ' + item.name"
           :title="label('发布申请|Release requests')"
-          ><ClipboardList />{{ label('发布计划|Plans') }}</RouterLink
+          ><ClipboardList />{{ label('发布申请|Requests') }}</RouterLink
         >
         <RouterLink
           v-if="permits(project, 'deployments.view')"

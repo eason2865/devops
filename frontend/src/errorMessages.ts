@@ -1,6 +1,7 @@
 export const variablesConflict =
   '项目变量与任务参数合并后超出限额。每个任务最多 16 个参数，整条流水线的任务配置最多 64 KiB。请减少参数或缩短变量值后重试。'
 
+export const staleBatch = '前序批次已重新部署，请重新申请发布'
 export const protectedTarget = '此发布通道已有受限环境，请选择命名的 CD 流水线'
 
 export const errorMessages: Record<string, string> = {
@@ -49,6 +50,13 @@ export const errorMessages: Record<string, string> = {
   '当前审批级别不由你审核，请刷新后查看进度':
     'You are not assigned to the current approval level. Refresh to see progress.',
   '你已审核此申请，请刷新': 'You have already reviewed this request. Refresh to see its status.',
+  请先完成发布计划审批和前序批次部署:
+    'Complete all approvals and deploy earlier waves before starting this wave.',
+  '请检查计划名称、批次和服务，每条 CD 和每个环境只能选择一次':
+    'Check the name, waves and services. Each CD pipeline and destination can be selected only once.',
+  '后续批次的部署窗口早于前序批次，请调整时间':
+    'A deployment window closes before an earlier wave opens. Adjust the window times.',
+  [staleBatch]: 'An earlier wave was redeployed. Submit a new release request.',
   [protectedTarget]:
     'This channel has a restricted environment. Choose a CD pipeline bound to the environment.',
   '同一部署目标已有启用的环境，请先停用重复环境再设置发布或审批限制':
@@ -70,7 +78,8 @@ export const errorMessages: Record<string, string> = {
   '请检查部署窗口的起止时间、时区和有效范围':
     'Check the deployment window start, end, time zone and allowed range.',
   部署窗口尚未开启: 'The deployment window has not opened yet.',
-  '部署窗口已结束，请重新申请发布': 'The deployment window has closed. Submit a new release request.',
+  '部署窗口已结束，请重新申请发布':
+    'The deployment window has closed. Submit a new release request.',
   请使用已领取本次预发布制品的账号上报:
     'Report using the account that fetched this staging artifact.',
   '请检查构建、目标环境和发布理由': 'Check the build, target and reason.',

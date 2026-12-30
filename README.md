@@ -42,7 +42,7 @@ flowchart TB
 
 - **API and worker** run the same Go image with separate `server` and `worker` commands and database credentials. The API checks permissions and records requests. The worker claims builds from PostgreSQL. An optional Git connector fetches source from authorized remote repositories.
 - **Build Jobs** run once per attempt. A sidecar fetches source from the worker and sends back progress, logs and results. PostgreSQL stores run records, log tails and downloadable ZIPs. The worker's persistent volume holds source archives, build bundles and log files.
-- **Release operators** run a driver that reads an approved plan, updates the target and reports the outcome to the API. Approval alone never starts a deployment. Build Jobs do not need deployment credentials.
+- **Release operators** run a driver that reads an approved request, updates the target and reports the outcome to the API. Approval alone never starts a deployment. Build Jobs do not need deployment credentials.
 
 ## CI workflow
 
@@ -110,7 +110,7 @@ sequenceDiagram
         R->>A: Confirm the strategy and approve
         A-->>R: Return pending or approved
     end
-    D->>A: Validate target and claim approved plan
+    D->>A: Validate target and claim approved request
     alt Rolling update
         D->>K: Update the image on one Deployment
     else Helm upgrade
@@ -131,6 +131,20 @@ sequenceDiagram
 Match the [operator configuration](backend/api/README.md#production-rollout-strategy) to the approved strategy. The driver checks Pod readiness and service endpoints and attempts to restore the previous version if verification fails. After an interruption, retry the same command as the original publisher to reconcile live state and saved receipts. See [production rollouts and rollback](docs/production.zh-CN.md).
 
 For staging, the `stack` driver updates DevOps on the local Docker Desktop cluster. The `site` driver can publish to a single VM through Ansible. Other site targets require a trusted adapter.
+
+### Coordinate multiple services
+
+In **Releases → Release plans**, submit [one plan](backend/api/README.md#multi-service-release-plans) for 2–20 services in a project. Use a different CD pipeline and environment for each. Each service requires its own approval. Operators start deployments manually and report the outcome of each service. For example, a portal rollout can wait for both API and worker deployments.
+
+```mermaid
+flowchart LR
+    A[Approve every request] --> B[Deploy API]
+    A --> C[Deploy worker]
+    B --> D{Both deployments still successful?}
+    C --> D
+    D -->|Yes| E[Deploy portal]
+    D -->|No| F[Stop and inspect receipts]
+```
 
 ## Quick start
 
@@ -176,7 +190,7 @@ python3 scripts/runner.py bind 1 stack
 
 ### Deploy this repository locally
 
-Keep the port forward running. Open the account menu at the bottom of the sidebar and choose **Personal access tokens**. Create a publisher's PAT, store it in a private file and set `PUBLISHER_TOKEN_FILE` to its path. Replace the two numbers with your project and approved release IDs.
+Keep the port forward running. Open the account menu at the bottom of the sidebar and choose **Personal access tokens**. Create a publisher's PAT, store it in a private file and set `PUBLISHER_TOKEN_FILE` to its path. Replace the two numbers with your project ID and the approved request’s `release_id`. Each service has its own ID, even in a multi-service plan.
 
 ```sh
 python3 scripts/deliver.py 1 1 < "$PUBLISHER_TOKEN_FILE"
@@ -204,7 +218,7 @@ Administrators can create users and rotate sign-in credentials. Resetting a cred
 
 ## Release and upgrades
 
-Use an annotated tag for a reproducible source version. Release 1.16.0 requires migrations 001–053. Drain builds and apply the migrations and grants before upgrading the Worker and Job image. Production targets require Kubernetes. Reconfigure incompatible CD pipelines before resuming releases. Drain all older API replicas before enabling publisher restrictions or deployment windows. Keep the API, console and operator scripts compatible with migration 053. Older APIs can serve restricted downloads.
+Use an annotated tag for a reproducible source version. Release 1.17.0 requires migrations 001–054. Drain builds and apply the migrations and grants before upgrading the Worker and Job image. Production targets require Kubernetes. Reconfigure incompatible CD pipelines before resuming releases. Drain all older API replicas before enabling multi-service plans, publisher restrictions or deployment windows. Keep the API, console and operator scripts compatible with migration 054. Older APIs can serve restricted downloads.
 
 Pause repository syncs and production releases during the upgrade. Update the console, all API replicas, worker, build Job toolchain, optional Git connector and production drivers together. Back up each operator’s production claim journal. Before upgrading, [rehearse a database restore](docs/operations.zh-CN.md#验证备份) and review the [migration notes](docs/migrations.zh-CN.md). On Docker Desktop, [back up delivery data](docs/operations.zh-CN.md#同时备份交付文件) with `python3 scripts/backup.py --include-delivery`. Back up secrets, images and external storage separately.
 

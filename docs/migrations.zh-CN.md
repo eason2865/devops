@@ -39,21 +39,24 @@ kubectl --context docker-desktop -n devops exec db-0 -- psql -X -U postgres -d d
 - 使用能在事务中执行的普通 SQL，禁止自行提交事务、执行 psql 元命令或使用 `CREATE INDEX CONCURRENTLY`。索引构建可能阻塞写入，先在相近规模的备份副本演练并确认时限与维护窗口。
 - 优先添加可选列、表或索引。在安装脚本的授权段列出角色所需的最小权限。若新程序依赖新增结构，同步更新安装脚本和[后端启动检查](../backend/internal/service/database.go)中的最低版本。先验证新旧镜像均可读写，再切换应用。
 
-## 升级到 053
+## 升级到 054
 
-当前 API 和 Worker 要求至少 053。升级前暂停新构建、仓库同步和发布，等待队列排空，使用原版本备份并验证数据库与交付文件。停用旧版写入入口，按本机或[外部集群](cluster.zh-CN.md)流程完成迁移。先准备新版 Job 工具链镜像，再更新 Worker、Git 连接器、全部 API 副本、前端和操作机。确认 Worker 引用新镜像后再恢复触发器和发布。
+当前 API 和 Worker 要求至少 054。升级前暂停新构建、仓库同步和发布，等待队列排空，使用原版本备份并验证数据库与交付文件。停用旧版 API 及存量连接，按本机或[外部集群](cluster.zh-CN.md)流程完成迁移。先准备新版 Job 工具链镜像，再更新 Worker、Git 连接器、全部 API 副本、前端和操作机。确认 Worker 引用新镜像后再恢复触发器和发布。
+
+- [054](../backend/migrations/054_release_batches.sql) 新增[多服务发布计划](operations.zh-CN.md#多服务发布计划)及分批放行条件。`release_batch` 保存计划，`release_plan` 继续保存每个服务的申请。历史申请的批次字段为空，原有审批和准入继续有效。需要重跑授权脚本，为 API 增加计划表查询、插入和序列使用权限。旧 API 可能放行尚未轮到的制品或集群密文。启用前确保所有请求都已切到新版。
+  - 回退前暂停申请与部署，执行 `SELECT count(*) FROM release_batch`。有记录时保留 054 及兼容应用，优先向前修复。确需回到旧版时，核对升级后的部署和未完成操作，从演练过的升级前备份整套恢复。不要删除计划或单独清空准入记录。
 
 - [053](../backend/migrations/053_environment_publishers.sql) 给环境和申请增加[发布人名单](operations.zh-CN.md#环境发布人)。原有名单为空，原申请、审批票和已记录的准入继续有效。新策略只约束新申请。改动环境版本后，旧批准不能授权新的部署。先切走所有旧 API 实例及存量连接，确认线上所有副本都使用新版并刷新页面，再配置名单。旧 API 可能放行受限 ZIP 或生产配置密文。
   - 回退前分别执行 `SELECT count(*) FROM project_environment WHERE cardinality(publisher_ids)>0` 和 `SELECT count(*) FROM release_plan WHERE publishers<>'[]'`。任一结果非零就保留 053 及兼容的应用和操作机，优先向前修复。清空环境名单无法清除历史申请的限制。确需回到旧版时，先停写，核对占用、部署、回执和新写入，再从已验证的升级前备份恢复。
 
 - [039](../backend/migrations/039_pipeline_branches.sql) 为默认 CI、命名 CI 和运行快照增加 `stage_branches`。原有记录仍按阶段内每个任务独占一条分支执行。旧 Job 工具链无法执行含串联任务的分支。升级时不要让旧 Worker 领取新编排的任务。
-- [040](../backend/migrations/040_delivery_stages.sql) 为环境增加 `category`，已有环境以原部署通道为初始类型。命名 CD 新增有序的 `prerequisite_ids`，原环境保留为最终目标。已有 CD 默认没有前序环境。发布计划通过 `cd_path` 保存当次路径，旧计划保留原有单目标行为。数据库函数 `cd_can_promote` 逐级核对前序环境最近的成功操作。
+- [040](../backend/migrations/040_delivery_stages.sql) 为环境增加 `category`，已有环境以原部署通道为初始类型。命名 CD 新增有序的 `prerequisite_ids`，原环境保留为最终目标。已有 CD 默认没有前序环境。发布申请通过 `cd_path` 保存当次路径，旧申请保留原有单目标行为。数据库函数 `cd_can_promote` 逐级核对前序环境最近的成功操作。
 - [041](../backend/migrations/041_pipeline_source_request.sql) 在命名 CI 中保留首次独立同步的仓库选择。已有流水线的来源保持不变。迁移后执行配套授权，Worker 发布快照时由触发器清空请求。首次绑定未成功时，数据库拒绝向该 CI 插入构建。回退应用前先完成待绑定的同步或归档对应 CI，再停用新建时选源入口，旧版看不到待重试配置。
 - [042](../backend/migrations/042_retained_logs.sql) 为已完成日志回传的任务保留最多 128 KiB 的可读输出。历史尾部片段保持不变。日志与构建记录一起存储和删除，升级前请评估数据库和备份容量。
 - [043](../backend/migrations/043_runtime_sources.sql) 增加本次临时构建的仓库引用、原绑定摘要和源码准备租约。现有记录保持原语义。请同步执行新版授权，以便 API 在取消时清理租约。数据库触发器禁止临时构建进入镜像登记、发布申请或重跑。旧 Worker 无法等待源码准备完成，启用前须确认所有旧副本均已退出。回退旧程序前停止临时构建并排空任务。
 - [044](../backend/migrations/044_test_reports.sql) 按项目、构建、尝试和任务实例保存测试用例与统计。API 只读，Worker 只追加。旧任务不补录结果。升级后用一条 Node.js 或 Go 测试确认能看到用例，再恢复触发器。回退应用前排空构建，保留数据表。旧版 Worker 或旧版 Job 均不采集用例，依赖脚本报告判定时请让测试命令本身在失败时返回非零。
 
-- [047](../backend/migrations/047_helm.sql) 新增命名生产 CD 的 Helm 配置与申请快照，沿用现有角色授权。升级前暂停申请、审批和操作机发布，迁移后更新全部 API、Worker、控制台与操作机工具，刷新已打开的页面。历史滚动升级和金丝雀记录保留原策略。存在 Helm 计划时须保留新版驱动、数据库、[本机操作日志与 Helm 历史](production.zh-CN.md#helm-升级)，降级前先恢复配套备份。
+- [047](../backend/migrations/047_helm.sql) 新增命名生产 CD 的 Helm 配置与申请快照，沿用现有角色授权。升级前暂停申请、审批和操作机发布，迁移后更新全部 API、Worker、控制台与操作机工具，刷新已打开的页面。历史滚动升级和金丝雀记录保留原策略。存在 Helm 申请时须保留新版驱动、数据库、[本机操作日志与 Helm 历史](production.zh-CN.md#helm-升级)，降级前先恢复配套备份。
 - [048](../backend/migrations/048_resource_probes.sql) 增加 `resource_probe` 表，按项目和资源保留最近一次上报，授予 `devops_api` 查询、插入和更新权限。资源版本变化时旧结果不可见。已有资源初始无上报，原有发布权限和白名单不变。更新所有 API 副本及控制台后再[接入操作机探测](operations.zh-CN.md#集群与虚拟机探测)。回退应用前停用探测调度，保留表和迁移历史。
 - [049](../backend/migrations/049_approval_lifecycle.sql) 增加审批截止时间、关闭时间与撤回理由，历史申请沿用原状态且不限时。同步授予 `devops_api` 更新 `closed_at`、`withdraw_reason` 的权限。所有 API 和控制台更新后再启用时限与撤回。数据库按语句开始时间计算状态，提交决定时再次检查实际时间。待审批统计使用 `release_status(status, approval_deadline)='pending'`。在重新占用同一目标前，过期行的存储状态可以仍为 `pending`。
   - 回退前检查 `SELECT count(*) FROM release_plan WHERE approval_deadline IS NOT NULL OR status IN ('withdrawn','expired');`。有记录时应保留兼容 049 的 API 和前端，旧版可能显示错误待办或无法读取申请人消息。必须恢复旧应用时，先停止写入，核对备份后的审批与部署变化，再按下方流程从一致备份恢复。
@@ -63,7 +66,7 @@ kubectl --context docker-desktop -n devops exec db-0 -- psql -X -U postgres -d d
   - 回退前运行 `SELECT count(*) FROM release_plan WHERE deploy_from IS NOT NULL`。结果非零时，保留支持 052 的 API、控制台及操作机。恢复备份时核对 `staging_admissions`、生产占用和部署记录，保留操作机原始回执。
 - [051](../backend/migrations/051_approval_levels.sql) 在环境和申请快照中加入有序的审批级别。旧策略的级别列表为空，已有的单级会签和投票继续有效。先升级所有 API 副本、Worker、前端及操作机脚本，让用户刷新已打开的控制台页面，最后再启用[多级审批](operations.zh-CN.md#多级审批)。旧页面不能识别新策略，旧版操作机无法验证分级结果。
   - 回退前分别执行 `SELECT count(*) FROM project_environment WHERE approval_mode='sequential'` 和 `SELECT count(*) FROM release_plan WHERE approval_mode='sequential'`。任一结果非零时，请保留兼容 051 的组件。不要将多级配置改写为单级来恢复旧版。必须回到旧版本时，先暂停写入，核对升级后的审批、部署与回执，再从升级前已校验的一致备份恢复。
-- [046](../backend/migrations/046_rollout_strategy.sql) 在 CD、发布计划和生产占用记录保存发布策略。历史生产记录填入 `canary`。升级时暂停生产申请和操作，先备份数据库及操作机占用文件。迁移后更新全部 API、Worker、控制台和生产驱动，再启用[滚动升级](production.zh-CN.md#上线准备)。旧驱动无法领取滚动计划。已存在滚动计划时请保留新版驱动和原配置用于恢复，禁止直接降级组件或把记录改为金丝雀。
+- [046](../backend/migrations/046_rollout_strategy.sql) 在 CD、发布申请和生产占用记录保存发布策略。历史生产记录填入 `canary`。升级时暂停生产申请和操作，先备份数据库及操作机占用文件。迁移后更新全部 API、Worker、控制台和生产驱动，再启用[滚动升级](production.zh-CN.md#上线准备)。旧驱动无法领取滚动申请。已存在滚动申请时请保留新版驱动和原配置用于恢复，禁止直接降级组件或把记录改为金丝雀。
 - [045](../backend/migrations/045_coverage.sql) 新增任务覆盖率表和构建快照、成功状态检查。API 只读报告，Worker 追加并校验报告。迁移不修改历史任务，不添加个人令牌白名单。更新后分别用未启用门禁的旧 CI 和启用门禁的新 CI 验证。回退前先用新版本移除在用流水线中的覆盖率门禁，再排空构建。旧版无法执行包含门禁的历史配置，降级期间不要重跑这些记录。
 
 旧程序无法保留串行分支和前序环境约束。启用这些功能后，直接切回旧 Worker 或 API 可能改变任务顺序或绕过晋级校验。需降级时先停写、排空任务并核对现场部署，评估升级后的新增数据，再使用匹配的升级前恢复点和应用版本。
@@ -72,11 +75,11 @@ kubectl --context docker-desktop -n devops exec db-0 -- psql -X -U postgres -d d
 
 038 为命名 CI 增加独立源码快照，保存主仓库、附仓别名及固定版本。已有流水线继续继承项目源码。切回旧应用前应停止使用独立绑定、自由任务和多仓同步，旧版无法识别这些配置。
 
-037 增加生产计划占用表，并标识升级前已批准的生产计划。先暂停生产发布，保存数据库、工作负载注解和操作机的 `.local/production/`。完成迁移后同步更新所有 API 副本和[生产发布驱动](production.zh-CN.md)，检查发布账号对 `POST /openapi/projects/*/releases/*/claim` 的访问权限，再恢复发布。旧版驱动无法上报新格式的生产回执，切勿混用。降级前须先处理未完成的占用、核对实际部署与回执，旧版 API 无法强制执行占用约束。
+037 增加生产申请占用表，并标识升级前已批准的生产申请。先暂停生产发布，保存数据库、工作负载注解和操作机的 `.local/production/`。完成迁移后同步更新所有 API 副本和[生产发布驱动](production.zh-CN.md)，检查发布账号对 `POST /openapi/projects/*/releases/*/claim` 的访问权限，再恢复发布。旧版驱动无法上报新格式的生产回执，切勿混用。降级前须先处理未完成的占用、核对实际部署与回执，旧版 API 无法强制执行占用约束。
 
 036 增加通用归档构建，请先更新任务镜像与 Worker，再启用新模板。回退前须排空此类任务并停用对应入口。033 增加远程仓库及同步任务，034 增加项目变量和构建快照版本，035 支持没有内部构建编号的外部镜像发布。升级时先暂停发布并升级全部 API 和交付驱动，再启用外部镜像。写入外部镜像申请后，回退到不支持此格式的版本需恢复升级前的备份。
 
-025 保存多条 CI 及并行分组，026 增加 CD，027 增加资源和环境，028 移除 CD 对 CI 的固定关联，029 保存任务实例配置，030 保存附加仓库版本。031 将待审批计划按构建和环境去重，未指定环境时按构建和目标去重。032 增加集群身份和可选的凭据密文。执行 031 前请暂停旧 API 的流量并停止旧 API，旧版本写入依赖已替换的唯一索引。完成迁移并部署新版后恢复流量。升级时单独备份操作机的 `.local/k8s/secrets/deployment.pem`，还原时必须与公钥和密文匹配。执行 028 前请排空构建、备份数据库并停止依赖旧列的服务。升级 API、Worker 和 Job 镜像后再恢复流量。需要回到依赖旧列的版本时，应同时恢复升级前的数据备份。
+025 保存多条 CI 及并行分组，026 增加 CD，027 增加资源和环境，028 移除 CD 对 CI 的固定关联，029 保存任务实例配置，030 保存附加仓库版本。031 将待审批申请按构建和环境去重，未指定环境时按构建和目标去重。032 增加集群身份和可选的凭据密文。执行 031 前请暂停旧 API 的流量并停止旧 API，旧版本写入依赖已替换的唯一索引。完成迁移并部署新版后恢复流量。升级时单独备份操作机的 `.local/k8s/secrets/deployment.pem`，还原时必须与公钥和密文匹配。执行 028 前请排空构建、备份数据库并停止依赖旧列的服务。升级 API、Worker 和 Job 镜像后再恢复流量。需要回到依赖旧列的版本时，应同时恢复升级前的数据备份。
 
 020 新增 Git 推送配置和去重记录，021 新增 OCI 镜像，022 固定生产审批镜像，023 新增统一登录挑战并删除 project.auth_epoch，024 新增编译包保留状态和引用保护。升级前先将仍写入 auth_epoch 的服务升级至 v0.2.0，确认旧实例退出并备份数据库。执行 make init 后再升级应用及 Job 镜像。
 

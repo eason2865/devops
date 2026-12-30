@@ -178,6 +178,9 @@ func create(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 			return nil, err
 		}
 	}
+	if err := delivery.LockReceipt(r.Context(), tx, project, in.Release); err != nil {
+		return nil, err
+	}
 	rows, err = tx.Query(r.Context(), `INSERT INTO deployment_record
 		(project_id,release_id,run_id,artifact_digest,action,status,target,detail,created_by,operation_key,permit_id)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING RETURNING `+fields,

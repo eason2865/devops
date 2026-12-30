@@ -60,10 +60,12 @@ const rules: Record<string, Rule> = {
   'checks.run': {
     title: '发起制品复检|Run artifact checks',
   },
-  'release.view': { title: '查看发布计划与审批记录|View releases and reviews' },
+  'release.view': {
+    title: '查看发布申请、计划和审批记录|View release requests, plans and reviews',
+  },
   'release.create': {
     title:
-      '提交发布申请、撤回本人待审批的申请|Submit release requests and withdraw your own pending requests',
+      '提交发布申请和计划、撤回本人的待审申请|Submit release requests and plans and withdraw your own pending requests',
   },
   'release.approve': {
     title: '审批他人的发布申请|Review releases submitted by others',
@@ -73,7 +75,7 @@ const rules: Record<string, Rule> = {
   },
   'deployments.view': { title: '查看部署记录|View deployment history' },
   'deployments.report': {
-    title: '占用生产发布计划并上报部署结果|Reserve production releases and report deployments',
+    title: '占用生产发布申请并上报部署结果|Reserve production releases and report deployments',
   },
   'monitor.view': {
     title: '查看交付统计、构建队列和服务状态|View delivery metrics, build queue and service health',

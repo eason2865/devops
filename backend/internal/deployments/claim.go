@@ -100,6 +100,8 @@ func claim(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 			return nil, err
 		}
 	}
+	// The claim_batch trigger checks every attempt, including an ON CONFLICT
+	// replay, and pins the previous waves' evidence on the first reservation.
 	tag, err := tx.Exec(ctx, `INSERT INTO production_claim(project_id,release_id,operation_id,target_fingerprint,created_by,recovery_only,rollout_strategy)
  VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`, project, id, in.Operation, in.Fingerprint, actor.ID, in.Recovery, a.strategy)
 	if err != nil {

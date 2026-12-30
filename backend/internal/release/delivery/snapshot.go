@@ -147,6 +147,25 @@ func RequireWindow(ctx context.Context, tx pgx.Tx, project, id string) error {
 	return AdmissionError(err)
 }
 
+// RequireBatch is an admission check only. An operation that has already
+// started must still be able to report what happened and restore service.
+func RequireBatch(ctx context.Context, tx pgx.Tx, project, release string, actor int64) error {
+	err := tx.QueryRow(ctx, `SELECT require_batch(project_id,id,$3)
+		FROM release_plan WHERE project_id=$1 AND id=$2`, project, release, actor).Scan(nil)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return api.Fail(404, "not_found", "未找到发布申请")
+	}
+	return AdmissionError(err)
+}
+
+// LockReceipt serializes reports for the same destination before PostgreSQL
+// allocates the receipt ID. A BEFORE INSERT trigger alone runs too late.
+func LockReceipt(ctx context.Context, tx pgx.Tx, project, release string) error {
+	_, err := tx.Exec(ctx, `SELECT lock_receipt_environment(environment_id)
+		FROM release_plan WHERE project_id=$1 AND id=$2`, project, release)
+	return AdmissionError(err)
+}
+
 func AdmissionError(err error) error {
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) {
@@ -154,6 +173,10 @@ func AdmissionError(err error) error {
 			return api.Fail(409, "release_busy", "发布申请正在变更，请刷新后重试")
 		}
 		switch pg.ConstraintName {
+		case "batch_blocked":
+			return api.Fail(409, "batch_blocked", "请先完成发布计划审批和前序批次部署")
+		case "batch_stale":
+			return api.Fail(409, "batch_stale", "前序批次已重新部署，请重新申请发布")
 		case "protected_target":
 			return api.Fail(409, "protected_target", "此发布通道已有受限环境，请选择命名的 CD 流水线")
 		case "not_publisher":

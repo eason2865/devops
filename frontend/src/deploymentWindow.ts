@@ -14,7 +14,7 @@ function utc(ms: number) {
   return new Date(ms).toISOString().slice(0, 19) + 'Z'
 }
 
-function local(ms: number) {
+export function localWindowTime(ms: number) {
   return utc(ms - new Date(ms).getTimezoneOffset() * 60_000).slice(0, 19)
 }
 
@@ -22,7 +22,8 @@ function local(ms: number) {
 // zone so e.g. a skipped hour is not silently shifted forward on submission.
 function instant(value: string) {
   const ms = Date.parse(value)
-  return Number.isFinite(ms) && local(ms) === (value.length === 16 ? value + ':00' : value)
+  return Number.isFinite(ms) &&
+    localWindowTime(ms) === (value.length === 16 ? value + ':00' : value)
     ? ms
     : NaN
 }
@@ -72,8 +73,8 @@ export function useDeploymentWindow(rows: () => WindowBounds[]) {
     const time = serverTime()
     zone.value = browserZone()
     changedZone.value = false
-    from.value = active ? local(time) : ''
-    until.value = active ? local(time + 3_600_000) : ''
+    from.value = active ? localWindowTime(time) : ''
+    until.value = active ? localWindowTime(time + 3_600_000) : ''
   })
   const issue = computed(() => {
     if (!enabled.value) return ''

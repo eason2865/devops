@@ -94,7 +94,7 @@ func Handle(m *http.ServeMux, pattern string, h Handler) {
 }
 func execute(r *http.Request, env requestEnv, h Handler) (any, int, error) {
 	ctx := r.Context()
-	for _, param := range []string{"id", "cd_id", "resource_id", "repository_id", "environment_id", "pipeline_id", "member_id", "artifact_id", "run_id", "release_id", "token_id", "user_id", "notice_id", "rule_id"} {
+	for _, param := range []string{"id", "cd_id", "resource_id", "repository_id", "environment_id", "pipeline_id", "member_id", "artifact_id", "run_id", "plan_id", "release_id", "token_id", "user_id", "notice_id", "rule_id"} {
 		if raw := r.PathValue(param); raw != "" {
 			n, e := strconv.ParseInt(raw, 10, 64)
 			if e != nil || n <= 0 || strconv.FormatInt(n, 10) != raw {
@@ -232,7 +232,7 @@ func write(r *http.Request, tx pgx.Tx, a Actor, op string, h Handler, body []byt
 		case "POST /api/projects/{id}/repositories/{repository_id}/probe", "POST /api/projects/{id}/repositories/{repository_id}/sync", "POST /api/projects/{id}/runs", "POST /api/projects/{id}/runs/{run_id}/rerun":
 			status = 202
 		case "POST /api/projects/{id}/runs/{run_id}/cancel", "POST /api/projects/{id}/releases/{release_id}/review",
-			"POST /api/projects/{id}/releases/{release_id}/withdraw":
+			"POST /api/projects/{id}/releases/{release_id}/withdraw", "POST /api/projects/{id}/release_plans/{plan_id}/withdraw":
 			status = 200
 		}
 	case "DELETE":
@@ -286,7 +286,7 @@ func canReplay(r *http.Request, tx pgx.Tx, a Actor) error {
 		permission = "pipeline.edit"
 	case "POST /api/projects/{id}/checks":
 		permission = "checks.run"
-	case "POST /api/projects/{id}/releases", "POST /api/projects/{id}/releases/{release_id}/withdraw":
+	case "POST /api/projects/{id}/release_plans", "POST /api/projects/{id}/releases", "POST /api/projects/{id}/releases/{release_id}/withdraw", "POST /api/projects/{id}/release_plans/{plan_id}/withdraw":
 		permission = "release.create"
 	case "POST /api/projects/{id}/releases/{release_id}/claim", "POST /api/projects/{id}/deployments", "POST /api/projects/{id}/runs/{run_id}/images":
 		permission = "deployments.report"

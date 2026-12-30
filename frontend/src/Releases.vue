@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import { waveTitle, type ServiceDraft } from './releasePlan'
 import RecordLink from './RecordLink.vue'
 import ListPager from './ListPager.vue'
 import type { PageTarget } from './useCursorPages'
 import CellText from './CellText.vue'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useDeliveryFilters } from './usePipelineFilter'
 import { useVisibleRefresh } from './useVisibleRefresh'
 import DeliveryFilters from './DeliveryFilters.vue'
@@ -35,11 +36,12 @@ import { publisherDownloadIssue, publisherIssue, type PublisherPolicy } from './
 import DeploymentWindow from './DeploymentWindow.vue'
 import {
   admissionIssue,
+  localWindowTime,
   utcOffset,
   useDeploymentWindow,
   type WindowBounds,
 } from './deploymentWindow'
-import { protectedTarget } from './errorMessages'
+import { protectedTarget, staleBatch } from './errorMessages'
 import {
   approvalBlock,
   approvalProgress,
@@ -52,11 +54,22 @@ import {
 } from './approval'
 
 defineOptions({ inheritAttrs: false })
-const props = defineProps<{ project: Project; me: User; tool: string }>()
+const props = defineProps<{
+  project: Project
+  me: User
+  tool: string
+  serviceEditor?: { original?: ServiceDraft; reserved: ServiceDraft[] }
+}>()
+const emit = defineEmits<{ cancel: []; service: [service: ServiceDraft] }>()
+const restoring = ref(false)
 type Target = 'staging' | 'production'
 type Decision = 'approved' | 'rejected'
 type CheckStatus = 'external' | 'passed' | 'unchecked' | 'failed' | 'unavailable'
 interface Release extends DeliverySnapshot, ApprovalPolicy, PublisherPolicy, WindowBounds {
+  release_plan_id?: string
+  release_plan_name?: string
+  wave?: number
+  wave_ready?: boolean
   reviews?: Review[]
   cd_ready: boolean
   id: string
@@ -112,8 +125,10 @@ const approver = computed(() => permits(props.project, 'release.approve'))
 const canSeeReports = computed(() => permits(props.project, 'checks.view'))
 const canCheck = computed(() => permits(props.project, 'checks.run'))
 const canSeeBuilds = computed(() => permits(props.project, 'pipeline.view'))
-const canList = computed(() =>
-  view.value === 'inbox' ? approver.value : permits(props.project, 'release.view'),
+const canList = computed(
+  () =>
+    !props.serviceEditor &&
+    (view.value === 'inbox' ? approver.value : permits(props.project, 'release.view')),
 )
 const canCreate = computed(
   () => permits(props.project, 'release.create') && ['all', 'mine'].includes(view.value),
@@ -191,15 +206,26 @@ const stageId = ref('')
 const stages = computed(() => chosen.value?.destinations ?? [])
 const multi = computed(() => stages.value.length > 1)
 const destination = computed(() => stages.value.find((step) => step.id === stageId.value))
-const readyLines = computed(() => lines.value.filter((x) => x.ready))
+const readyLines = computed(() =>
+  lines.value.filter(
+    (x) =>
+      x.ready &&
+      (!props.serviceEditor ||
+        (x.id !== 'default' &&
+          !props.serviceEditor.reserved.some((item) => item.input.cd_id === x.id))),
+  ),
+)
+const environmentId = computed(() => destination.value?.id ?? chosen.value?.environment_id)
+const duplicate = computed(() =>
+  props.serviceEditor?.reserved.some((item) => item.input.environment_id === environmentId.value),
+)
 // Also remember 409s when the policy changes after the directory loaded.
 const protectedChannels = ref(new Set<Target>())
 const blockedChannels = computed(() => {
   const result = new Set(protectedChannels.value)
   const targets = choices.metadata.value.protected_targets
   if (Array.isArray(targets)) {
-    for (const lane of targets)
-      if (lane === 'staging' || lane === 'production') result.add(lane)
+    for (const lane of targets) if (lane === 'staging' || lane === 'production') result.add(lane)
     return result
   }
   // Older directories only expose policies via linked stages.
@@ -220,10 +246,15 @@ function defaultBlocked(item: Release) {
   )
 }
 const requestHint = computed(() =>
-  cdId.value === 'default' && blockedChannels.value.has(target.value)
-    ? translateError(protectedTarget)
-    : publisherIssue(destination.value, props.me.id, props.project) ||
-      approvalBlock(destination.value, props.me.id),
+  duplicate.value
+    ? text(
+        '此环境已在计划中，请选择其他环境。',
+        'This destination is already in the plan. Choose another one.',
+      )
+    : cdId.value === 'default' && blockedChannels.value.has(target.value)
+      ? translateError(protectedTarget)
+      : publisherIssue(destination.value, props.me.id, props.project) ||
+        approvalBlock(destination.value, props.me.id),
 )
 // A named destination must never silently turn into a default release.
 const unavailable = computed(
@@ -264,7 +295,9 @@ const ciStamp = (row: Release) =>
 const list = usePages<Release>(
   () => withSearch(scoped(path.value + '/releases?view=' + view.value), search.value),
   (item) =>
-    view.value !== 'inbox' || (!isSequential(item) && !lostReviewMembership(item)) || canReview(item),
+    view.value !== 'inbox' ||
+    (!isSequential(item) && !lostReviewMembership(item)) ||
+    canReview(item),
   'records',
 )
 // A pending search may settle just after a request or review dialog opens.
@@ -349,6 +382,7 @@ const chosenImage = computed(() =>
   images.items.value.find((i) => (external.value ? i.id === image.value : i.image === image.value)),
 )
 watch([target, runId, source, cdId], () => {
+  if (restoring.value) return
   images.reset()
   if (modal.value === 'create' && target.value === 'production' && (external.value || runId.value))
     void images.load()
@@ -472,7 +506,8 @@ useVisibleRefresh(
     list.pageNumber.value === 1 &&
     !loading.value &&
     !modal.value &&
-    !expanded.value &&
+    (!expanded.value ||
+      items.value.some((item) => item.id === expanded.value && item.release_plan_id)) &&
     !downloading.value &&
     !busy.value &&
     (!error.value || stale.value)
@@ -481,7 +516,7 @@ useVisibleRefresh(
   () => void list.poll(),
 )
 const ready = computed(() => {
-  if (busy.value || length.value < 1 || length.value > 500) return false
+  if (busy.value || restoring.value || length.value < 1 || length.value > 500) return false
   if (deadlineCheck.value) return false
   if (modal.value === 'withdraw') return !!selected.value && canWithdraw(selected.value)
   if (modal.value === 'review')
@@ -493,6 +528,8 @@ const ready = computed(() => {
     )
   return (
     modal.value === 'create' &&
+    (!props.serviceEditor ||
+      (!!environmentId.value && chosen.value && readyLines.value.includes(chosen.value))) &&
     !requestHint.value &&
     !windowIssue.value &&
     timeoutMinutes.value !== null &&
@@ -521,6 +558,73 @@ function close() {
   target.value = 'staging'
   runId.value = comment.value = formError.value = ''
 }
+// A plan item uses the normal request editor, but its only output is an
+// in-memory input. All requests are committed by a single plan submission.
+async function openService() {
+  const active = generation
+  const original = props.serviceEditor?.original
+  modal.value = 'create'
+  restoring.value = true
+  cdId.value = ''
+  try {
+    await choices.load()
+    if (active !== generation || !original || choices.error.value) return
+    const input = original.input
+    comment.value = input.reason
+    if (input.approval_timeout_minutes) {
+      timeoutPreset.value = 'custom'
+      timeoutCustom.value = String(input.approval_timeout_minutes)
+    }
+    if (input.deploy_from && input.deploy_until) {
+      limitDeployment.value = true
+      await nextTick()
+      if (active !== generation) return
+      deployFrom.value = localWindowTime(Date.parse(input.deploy_from))
+      deployUntil.value = localWindowTime(Date.parse(input.deploy_until))
+    }
+    const line = readyLines.value.find((row) => row.id === input.cd_id)
+    if (
+      !line ||
+      !(line.destinations?.length
+        ? line.destinations.some((step) => step.id === input.environment_id)
+        : line.environment_id === input.environment_id)
+    ) {
+      formError.value = text(
+        '原 CD 或目标环境已变更，请重新选择。',
+        'The CD pipeline or destination changed. Choose again.',
+      )
+      return
+    }
+    cdId.value = input.cd_id
+    stageId.value = input.environment_id
+    changeStage()
+    if (input.permit_id && !multi.value && target.value === 'production') source.value = 'external'
+    if (input.run_id && canSeeBuilds.value) await builds.restore(input.run_id, '#' + input.run_id)
+    if (active !== generation) return
+    if (input.image && target.value === 'production' && (external.value || runId.value))
+      await images.restore(
+        input.permit_id || input.image,
+        input.permit_id ? '#' + input.permit_id + ' ' + (input.image.split('@')[1] || '') : '',
+      )
+    if (active !== generation) return
+    if ((input.run_id && !run.value) || (input.image && !chosenImage.value))
+      formError.value = text(
+        '原制品不可用，请重新选择。',
+        'The previous artifact is unavailable. Choose another one.',
+      )
+    else if (
+      line.version !== input.cd_version ||
+      (destination.value?.version ?? line.environment_version) !== input.environment_version
+    )
+      formError.value = text(
+        'CD 或环境已更新，请核对配置后保存。',
+        'The pipeline or destination changed. Review the new settings before saving.',
+      )
+  } finally {
+    await nextTick()
+    if (active === generation) restoring.value = false
+  }
+}
 function open(item?: Release) {
   if (item ? stale.value || !(canReview(item) || canWithdraw(item)) : !canOpen.value) return
   closedRequest.value = ''
@@ -537,9 +641,14 @@ function changeLine() {
   changeStage()
 }
 watch(
-  () => (modal.value === 'create' && canSeeBuilds.value ? archiveMode.value : undefined),
+  () =>
+    modal.value === 'create' &&
+    canSeeBuilds.value &&
+    (!props.serviceEditor || (chosen.value && !external.value))
+      ? archiveMode.value
+      : undefined,
   (mode) => {
-    if (mode !== undefined) refreshBuilds()
+    if (mode !== undefined && !restoring.value) refreshBuilds()
   },
 )
 function changeStage() {
@@ -564,14 +673,22 @@ function refreshList(direction: PageTarget = 'refresh') {
 }
 const downloadRestriction = (item: Release) =>
   publisherDownloadIssue(item, props.me.id, props.project)
+const staleAdmissions = ref(new Set<string>())
+const waveIssue = (item: Release) =>
+  staleAdmissions.value.has(item.id)
+    ? translateError(staleBatch)
+    : item.release_plan_id && item.wave_ready !== true
+      ? translateError('请先完成发布计划审批和前序批次部署')
+      : ''
 const downloadIssue = computed(() => {
   const item = items.value.find((row) => row.id === expanded.value)
-  return item ? downloadRestriction(item) || admissionIssue(item, now.value) : ''
+  return item ? downloadRestriction(item) || waveIssue(item) || admissionIssue(item, now.value) : ''
 })
 async function download(item: Release) {
   syncWindow()
   if (
     downloadRestriction(item) ||
+    waveIssue(item) ||
     admissionIssue(item, now.value) ||
     item.cd_ready === false ||
     defaultBlocked(item) ||
@@ -598,6 +715,7 @@ async function download(item: Release) {
     if (active !== generation) return
     if (err instanceof ApiError && err.code === 'protected_target')
       protectedChannels.value.add(item.target)
+    if (err instanceof ApiError && err.code === 'batch_stale') staleAdmissions.value.add(item.id)
     if (err instanceof ApiError && [403, 404, 409].includes(err.status)) await list.load()
     if (active === generation && !error.value) error.value = explain(err)
   } finally {
@@ -615,7 +733,7 @@ async function save() {
   try {
     let result: Release
     if (!item) {
-      result = await submit<Release>(url, {
+      const input = {
         ...(external.value
           ? { source: 'external', permit_id: chosenImage.value?.id }
           : { run_id: runId.value }),
@@ -633,7 +751,25 @@ async function save() {
         approval_timeout_minutes: timeoutMinutes.value,
         ...windowFields.value,
         reason: comment.value.trim(),
-      })
+      }
+      if (props.serviceEditor) {
+        const line = chosen.value
+        if (line && environmentId.value)
+          emit('service', {
+            cdName: line.name,
+            environmentName: destination.value?.name ?? line.environment_name,
+            input: {
+              ...input,
+              cd_id: line.id,
+              environment_id: environmentId.value,
+              cd_version: line.version,
+              environment_version: destination.value?.version ?? line.environment_version,
+              approval_timeout_minutes: timeoutMinutes.value ?? undefined,
+            },
+          })
+        return
+      }
+      result = await submit<Release>(url, input)
     } else if (modal.value === 'withdraw') {
       result = await submit<Release>(url + '/' + item.id + '/withdraw', {
         reason: comment.value.trim(),
@@ -733,6 +869,7 @@ function reset() {
   expanded.value = ''
   list.reset()
   choices.reset()
+  staleAdmissions.value.clear()
   protectedChannels.value.clear()
   notice.value = undefined
 }
@@ -746,7 +883,9 @@ watch(
   ],
   () => {
     reset()
-    if (canList.value) {
+    if (props.serviceEditor && canCreate.value && permits(props.project, 'release.view'))
+      void openService()
+    else if (canList.value) {
       void list.load()
       if (permits(props.project, 'release.view') || canCreate.value) void choices.load()
     }
@@ -757,7 +896,7 @@ onBeforeUnmount(reset)
 </script>
 
 <template>
-  <div class="bar">
+  <div v-if="!serviceEditor" class="bar">
     <div>
       <h2>{{ title }}</h2>
       <p>{{ disclaimer }}</p>
@@ -775,14 +914,14 @@ onBeforeUnmount(reset)
       </button>
     </div>
   </div>
-  <section v-if="!canList" class="card empty">
+  <section v-if="!canList && !serviceEditor" class="card empty">
     {{
       view === 'inbox'
         ? text('缺少发布审批权限。', 'Release approval permission is required.')
         : text('缺少查看发布申请的权限。', 'Permission to view release requests is required.')
     }}
   </section>
-  <template v-else>
+  <template v-else-if="canList">
     <DeliveryFilters
       v-model:search="query"
       :placeholder="text('#申请号、环境、理由', '#Request ID, environment, reason')"
@@ -880,6 +1019,11 @@ onBeforeUnmount(reset)
           <strong :id="'request-' + item.id"
             >#{{ item.id }} · {{ environment(item.target) }}
             <small><CellText :text="deliveryName(item)" :detail="stamp(item)" /></small>
+            <small v-if="item.release_plan_id">
+              <RouterLink :to="path + '/release_plans?q=%23' + item.release_plan_id"
+                >{{ waveTitle(item.wave || 1) }} · {{ item.release_plan_name }}</RouterLink
+              >
+            </small>
             <small v-if="item.approval_mode && item.approval_mode !== 'project'">{{
               approvalProgress(item)
             }}</small>
@@ -951,6 +1095,22 @@ onBeforeUnmount(reset)
             <dd>{{ ciStamp(item) }}</dd>
             <dt>{{ text('构建', 'Build') }}</dt>
             <dd>#{{ item.run_id }}</dd>
+          </template>
+          <template v-if="item.release_plan_id">
+            <dt>{{ text('发布计划', 'Release plan') }}</dt>
+            <dd>
+              <RouterLink :to="path + '/release_plans?q=%23' + item.release_plan_id"
+                >#{{ item.release_plan_id }} · {{ item.release_plan_name }} ·
+                {{ waveTitle(item.wave || 1) }}</RouterLink
+              >
+              <small>{{
+                waveIssue(item) ||
+                text(
+                  '批次已放行，仍须满足部署权限和窗口要求。',
+                  'Wave unlocked. Permissions and deployment windows still apply.',
+                )
+              }}</small>
+            </dd>
           </template>
           <dt>{{ text('发布流水线', 'CD pipeline') }}</dt>
           <dd>
@@ -1096,13 +1256,33 @@ onBeforeUnmount(reset)
             : text('审核申请', 'Review request')) +
           ' #' +
           selected.id
-        : text('新建发布申请', 'New request')
+        : serviceEditor
+          ? serviceEditor.original
+            ? text('编辑服务', 'Edit service')
+            : text('添加服务', 'Add service')
+          : text('新建发布申请', 'New request')
     "
     :busy
     :error="formError"
-    @close="close"
+    @close="serviceEditor ? emit('cancel') : close()"
   >
-    <form @submit.prevent="save">
+    <p v-if="serviceEditor && restoring" role="status">{{ t('runs.loading') }}</p>
+    <p
+      v-else-if="serviceEditor && (choices.error.value || !readyLines.length)"
+      role="alert"
+      class="error"
+    >
+      {{
+        choices.error.value
+          ? translateError(choices.error.value)
+          : text(
+              '没有其他可用的 CD，请先为不同环境启用不同的命名 CD。',
+              'No other CD pipelines available. Enable separate named pipelines for distinct destinations.',
+            )
+      }}
+      <button type="button" @click="openService">{{ t('shell.retry') }}</button>
+    </p>
+    <form v-else @submit.prevent="save">
       <fieldset :disabled="busy">
         <strong>{{ project.name }} · {{ project.slug }}</strong>
         <button
@@ -1120,6 +1300,10 @@ onBeforeUnmount(reset)
           {{ text('审批截止', 'Approval deadline') }} ·
           {{ date(selected.approval_deadline) }}
         </span>
+        <strong v-if="selected?.release_plan_id"
+          >{{ text('发布计划', 'Release plan') }} #{{ selected.release_plan_id }} ·
+          {{ selected.release_plan_name }} · {{ waveTitle(selected.wave || 1) }}</strong
+        >
         <PublisherSummary v-if="selected" :policy="selected" />
         <DeploymentWindow v-if="selected" :item="selected" :now :zone />
         <template v-if="selected && modal === 'withdraw'">
@@ -1236,13 +1420,18 @@ onBeforeUnmount(reset)
           <label
             >{{ text('发布流水线', 'CD pipeline') }}
             <select v-searchable name="cd_id" v-model="cdId" @change="changeLine">
-              <option value="default">{{ text('默认发布', 'Default release') }}</option>
+              <option v-if="serviceEditor" disabled value="">
+                {{ text('选择 CD 流水线', 'Choose a CD pipeline') }}
+              </option>
+              <option v-else value="default">{{ text('默认发布', 'Default release') }}</option>
               <option v-for="line in readyLines" :value="line.id" :key="line.id">
                 {{ line.name }} ·
                 {{ line.destinations?.map((s) => s.name).join(' → ') || line.environment_name }}
               </option>
             </select>
           </label>
+        </template>
+        <template v-if="!selected && (!serviceEditor || chosen)">
           <template v-if="multi">
             <label
               >{{ text('发布阶段', 'Deployment stage') }}
@@ -1366,7 +1555,9 @@ onBeforeUnmount(reset)
             <code v-if="requestHelm" class="helm-preview">{{ helmSummary(chosen?.helm) }}</code>
           </span>
           <template v-if="target === 'production' && (external || runId)">
-            <p v-if="!showImages && images.loading.value" role="status">{{ t('runs.loading') }}</p>
+            <p v-if="!showImages && images.loading.value" role="status">
+              {{ t('runs.loading') }}
+            </p>
             <p v-else-if="!showImages && images.error.value" class="error" role="alert">
               {{ translateError(images.error.value) }}
               <button type="button" @click="refreshImages()">{{ t('shell.retry') }}</button>
@@ -1443,7 +1634,11 @@ onBeforeUnmount(reset)
               />
             </label>
           </div>
-          <small v-if="timeoutPreset" id="timeout-help" :class="{ danger: timeoutMinutes === null }">
+          <small
+            v-if="timeoutPreset"
+            id="timeout-help"
+            :class="{ danger: timeoutMinutes === null }"
+          >
             {{
               timeoutMinutes === null
                 ? text(
@@ -1529,7 +1724,7 @@ onBeforeUnmount(reset)
         <small v-else-if="!limitDeployment">{{ disclaimer }}</small>
       </fieldset>
       <div class="actions">
-        <button type="button" :disabled="busy" @click="close">
+        <button type="button" :disabled="busy" @click="serviceEditor ? emit('cancel') : close()">
           {{ t('workspace.cancel') }}
         </button>
         <button
@@ -1538,7 +1733,9 @@ onBeforeUnmount(reset)
         >
           {{
             !selected
-              ? text('提交申请', 'Submit request')
+              ? serviceEditor
+                ? text('保存到计划', 'Save to plan')
+                : text('提交申请', 'Submit request')
               : modal === 'withdraw'
                 ? text('确认撤回', 'Confirm withdrawal')
                 : decision === 'approved'
