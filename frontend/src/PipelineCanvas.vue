@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, onBeforeUnmount } from 'vue'
+import { computed, nextTick, ref, onBeforeUnmount, onMounted } from 'vue'
 import {
   ArrowLeft,
   ArrowRight,
@@ -12,6 +12,10 @@ import {
   Pencil,
   ChevronLeft,
   ChevronRight,
+  Columns3,
+  Rows3,
+  GitFork,
+  Maximize2,
 } from '@lucide/vue'
 import { ApiError, explain, mutation, permits, type TaskOptions, type Project } from './api'
 import { label } from './navigation'
@@ -112,12 +116,36 @@ const target = ref<Position>()
 const dragging = ref<{ column: number; task?: string }>()
 const hovered = ref('')
 const scroll = ref<HTMLElement>()
-const smallScreen = window.matchMedia?.('(max-width: 600px)')
-const vertical = ref(!!smallScreen?.matches)
-function orient(event: MediaQueryListEvent) {
-  vertical.value = event.matches
-}
-smallScreen?.addEventListener('change', orient)
+const width = ref(0)
+const layouts = [
+  { id: 'auto', name: '自适应|Fit', icon: Maximize2 },
+  { id: 'horizontal', name: '横向|Horizontal', icon: Columns3 },
+  { id: 'vertical', name: '纵向|Vertical', icon: Rows3 },
+] as const
+const layout = ref<(typeof layouts)[number]['id']>('auto')
+const compact = computed(() => width.value > 0 && width.value < 610)
+const overflow = computed(() => {
+  // Endpoints, padding and gaps are fixed. Only count real stages here.
+  const required = 184 + 110 + 36 + 46 + columns.value.length * (264 + 46)
+  return width.value > 0 && required > width.value
+})
+const vertical = computed(
+  () => compact.value || layout.value === 'vertical' || (layout.value === 'auto' && overflow.value),
+)
+const parallelStages = computed(
+  () => columns.value.filter((column) => column.tasks.length > 1).length,
+)
+let observer: ResizeObserver | undefined
+onMounted(() => {
+  if (!scroll.value) return
+  width.value = scroll.value.clientWidth
+  if (typeof ResizeObserver !== 'undefined') {
+    observer = new ResizeObserver(([entry]) => {
+      width.value = entry.contentRect.width
+    })
+    observer.observe(scroll.value)
+  }
+})
 const submit = mutation()
 let disposed = false
 function reset() {
@@ -327,7 +355,7 @@ async function save() {
   }
 }
 onBeforeUnmount(() => {
-  smallScreen?.removeEventListener('change', orient)
+  observer?.disconnect()
   disposed = true
 })
 </script>
@@ -386,7 +414,25 @@ onBeforeUnmount(() => {
         </label>
         <span v-else-if="kind !== 'unbound'" class="badge">{{ templateNames[kind] }}</span>
         <small v-if="!creating">{{ label('版本 |Version ') }}{{ pipeline.version }}</small>
-        <div class="actions" v-if="!vertical">
+        <div
+          v-if="!compact"
+          class="layouts"
+          role="group"
+          :aria-label="label('画布布局|Canvas layout')"
+        >
+          <button
+            v-for="item in layouts"
+            :key="item.id"
+            type="button"
+            :aria-label="label(item.name)"
+            :title="label(item.name)"
+            :aria-pressed="layout === item.id"
+            @click="layout = item.id"
+          >
+            <component :is="item.icon" /><span>{{ label(item.name) }}</span>
+          </button>
+        </div>
+        <div class="actions" v-if="!vertical && overflow">
           <button
             class="icon"
             :aria-label="label('向左滚动|Scroll left')"
@@ -404,11 +450,26 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div class="hint">
-        <span>{{
+        <span class="stats">
+          <strong>{{ columns.length }}</strong>{{
+            label(columns.length === 1 ? '阶段|Stage' : '阶段|Stages')
+          }}
+          <strong>{{ count }}/{{ maxTasks }}</strong
+          >{{ label('任务|Tasks') }}
+          <template v-if="parallelStages">
+            <GitFork />{{ parallelStages }}
+            {{
+              label(
+                parallelStages === 1 ? '个并行阶段|parallel stage' : '个并行阶段|parallel stages',
+              )
+            }}
+          </template>
+        </span>
+        <span v-if="columns.length || !editing">{{
           label(
-            editing && !vertical
-              ? '拖动阶段调整顺序，拖入同一阶段可并行执行。双击任务编辑配置。|Drag stages to reorder. Drop tasks in the same stage to run in parallel. Double-click a task to edit it.'
-              : '阶段依次执行，同阶段的任务并行执行。|Stages run in sequence. Tasks in a stage run in parallel.',
+            editing && !compact
+              ? '拖动调整顺序，拖入同一阶段并行执行，双击任务编辑。|Drag to reorder or group tasks in parallel. Double-click to edit.'
+              : '阶段依次执行，同阶段的任务并行执行。|Stages run in sequence. Tasks in each stage run in parallel.',
           )
         }}</span>
         <button v-if="editing && !columns.length" :disabled="busy" @click="addTemplate">
@@ -421,8 +482,13 @@ onBeforeUnmount(() => {
         ref="scroll"
         :aria-label="label('流水线画布|Pipeline canvas')"
       >
-        <div class="flow" @dragend="stop">
-          <PipelineSources :project :pipeline="sourcePipeline" @aliases="aliases = $event" />
+        <div class="flow" :class="{ vertical }" @dragend="stop">
+          <PipelineSources
+            :project
+            :pipeline="sourcePipeline"
+            :vertical
+            @aliases="aliases = $event"
+          />
           <template v-for="i in columns.length + 1" :key="i">
             <div
               class="slot"
@@ -444,6 +510,7 @@ onBeforeUnmount(() => {
             <div
               v-if="i <= columns.length"
               class="stage-column"
+              :style="{ '--branches': columns[i - 1].tasks.length }"
               :class="{ over: hovered === 'group' + (i - 1) }"
               @dragover="hover($event, i - 1, true)"
               @drop.prevent="drop(i - 1, true)"
@@ -464,7 +531,10 @@ onBeforeUnmount(() => {
                   :disabled="busy"
                 />
                 <strong v-else>{{ stageTitle(i - 1, columns[i - 1].name) }}</strong>
-                <Pencil v-if="editing" />
+                <span v-if="columns[i - 1].tasks.length > 1" class="parallel">
+                  <GitFork />{{ label('并行|Parallel') }} ×{{ columns[i - 1].tasks.length }}
+                </span>
+                <Pencil v-else-if="editing" />
               </div>
               <div class="branching">
                 <div
@@ -484,14 +554,17 @@ onBeforeUnmount(() => {
                 >
                   <component :is="tasks[taskType(key)]?.icon" />
                   <span class="task-label" :title="taskName(key, options)">
-                    {{ taskName(key, options) }}
+                    <span>{{ taskName(key, options) }}</span>
                     <small v-if="atomicPaths[taskType(key)]" :title="taskSource(key)">{{
                       taskSource(key)
                     }}</small>
-                    <small v-else-if="options[key]"
-                      >{{ options[key].timeout_seconds }} s ·
-                      {{ Object.keys(options[key].parameters || {}).length }}
-                      {{ label('参数|params') }}</small
+                    <small v-else
+                      >{{ key
+                      }}<template v-if="options[key]">
+                        · {{ options[key].timeout_seconds }} s ·
+                        {{ Object.keys(options[key].parameters || {}).length }}
+                        {{ label('参数|params') }}</template
+                      ></small
                     >
                   </span>
                   <button
@@ -570,21 +643,19 @@ onBeforeUnmount(() => {
             <small>{{
               kind === 'archive' && !instances.includes('build') && !instances.includes('test')
                 ? label('摘要报告|Summary report')
-                : label('固定|Fixed')
+                : kind === 'archive'
+                  ? 'artifact.bin'
+                  : label('构建制品|Build artifacts')
             }}</small>
           </div>
         </div>
       </div>
-      <div class="summary">
+      <div class="summary" v-if="missing.length || kind === 'site' || kind === 'archive'">
         <span v-if="kind === 'archive' && !count">{{
           label('自由编排，至少添加一个任务。|Add any task to get started.')
         }}</span>
         <span v-else-if="missing.length"
           >{{ label('必须添加 |Required tasks: ') }}{{ missing.map(stageName).join(' · ') }}</span
-        >
-        <span v-else
-          >{{ columns.length }} {{ label('个阶段|stages') }} · {{ count }}/{{ maxTasks }}
-          {{ label('个任务|tasks') }}</span
         >
         <span v-if="kind === 'archive'">{{ label(archiveNotice) }}</span>
         <span v-if="kind === 'site'">{{
@@ -701,16 +772,78 @@ onBeforeUnmount(() => {
   font-size: 13px;
   justify-content: space-between;
   color: var(--muted);
-  padding: 14px 18px;
+  padding: 10px 18px;
+}
+.layouts,
+.layouts button,
+.stats,
+.parallel {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.layouts {
+  margin-left: auto;
+  padding: 3px;
+  gap: 2px;
+  background: var(--subtle);
+  border-radius: 8px;
+}
+.layouts button {
+  font-size: 12px;
+  padding: 5px 9px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  min-height: 30px;
+  border-radius: 6px;
+}
+.layouts [aria-pressed='true'] {
+  color: var(--link);
+  background: var(--surface);
+  box-shadow: 0 1px 4px #12457320;
+}
+.layouts button:hover {
+  color: var(--link);
+}
+.layouts svg,
+.stats svg,
+.parallel svg {
+  width: 14px;
+  height: 14px;
+}
+.stats {
+  flex-wrap: wrap;
+  font-size: 12px;
+}
+.stats strong {
+  color: var(--ink);
+}
+.stats strong ~ strong,
+.stats svg {
+  margin-left: 7px;
+}
+.parallel {
+  color: var(--link);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  margin-inline-start: auto;
+}
+.parallel svg,
+.stats svg {
+  transform: rotate(90deg);
+  color: var(--link);
 }
 .flow-scroll {
+  container: flow / inline-size;
   overflow: auto;
   overscroll-behavior-x: contain;
   scrollbar-color: var(--line) transparent;
   background-color: var(--canvas);
   background-image: radial-gradient(var(--line) 0.9px, transparent 0.9px);
   background-size: 16px 16px;
-  border-block: 1px solid var(--line);
+  border-top: 1px solid var(--line);
 }
 .flow {
   display: flex;
@@ -745,6 +878,7 @@ onBeforeUnmount(() => {
 }
 .stage-column {
   width: 264px;
+  min-width: 0;
 }
 .stage-column.over {
   border-color: var(--accent);
@@ -762,6 +896,11 @@ onBeforeUnmount(() => {
   min-height: 48px;
   background: var(--subtle);
   border-radius: 11px 11px 0 0;
+}
+.stage-head strong {
+  min-width: 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
 }
 .stage-head input {
   padding: 5px 1px;
@@ -818,7 +957,7 @@ onBeforeUnmount(() => {
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 8px;
-  min-height: 52px;
+  min-height: 58px;
   padding: 6px 4px 6px 10px;
   font-size: 13px;
   font-weight: 550;
@@ -844,6 +983,12 @@ onBeforeUnmount(() => {
   min-width: 0;
   flex: 1;
   overflow-wrap: anywhere;
+}
+.task-label > span {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 .task-label small {
   display: block;
@@ -912,6 +1057,14 @@ onBeforeUnmount(() => {
   width: 100%;
   border-top: 2px solid var(--line);
 }
+.slot::after {
+  content: '';
+  position: absolute;
+  right: 1px;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  border-left: 5px solid var(--muted);
+}
 .slot.first {
   width: 180px;
 }
@@ -923,6 +1076,7 @@ onBeforeUnmount(() => {
 }
 .add-stage {
   position: relative;
+  transition: transform 0.15s;
   border-radius: 50%;
   color: white;
   background: var(--accent);
@@ -940,59 +1094,143 @@ onBeforeUnmount(() => {
   transform: scale(1.1);
 }
 .summary {
+  border-top: 1px solid var(--line);
   font-size: 12px;
 }
 .error {
   margin-top: 12px;
 }
-@media (max-width: 600px) {
-  .config {
+
+.vertical {
+  width: 100%;
+  flex-direction: column;
+  padding: 18px;
+}
+.vertical .fixed {
+  width: 100%;
+  display: flex;
+  justify-content: flex-start;
+  min-height: 48px;
+  gap: 10px;
+  padding: 10px 14px;
+}
+.vertical .fixed small {
+  margin-left: auto;
+}
+.vertical .stage-column {
+  width: 100%;
+}
+.vertical .stage-head {
+  min-height: 38px;
+  padding: 5px 10px;
+}
+.vertical .slot {
+  height: 42px;
+  width: 100%;
+}
+.vertical .slot.first {
+  height: 58px;
+}
+.vertical .slot::before {
+  height: 100%;
+  width: 0;
+  border-top: none;
+  border-left: 2px solid var(--line);
+}
+.vertical .slot::after {
+  bottom: 0;
+  right: auto;
+  transform: rotate(90deg);
+}
+.vertical .slot .add-stage:not(:hover) {
+  background: var(--surface);
+  color: var(--link);
+  border: 1px solid var(--line);
+  box-shadow: none;
+}
+.vertical .column-actions .icon svg {
+  transform: rotate(90deg);
+}
+@container flow (min-width:800px) {
+  .vertical .branching {
+    grid-template-columns: repeat(var(--branches), minmax(0, 1fr));
     padding: 10px;
   }
-  .config label {
-    width: 100%;
-    gap: 5px;
+  .vertical .task::before,
+  .vertical .task::after,
+  .vertical .branching::before {
+    display: none;
   }
-  .config input {
-    width: 100%;
+  .vertical .stage-column {
+    display: grid;
+    grid-template-columns: minmax(140px, 18%) minmax(0, 1fr) auto;
+    align-items: stretch;
+    overflow: hidden;
   }
+  .vertical .stage-head {
+    flex-wrap: wrap;
+    align-content: center;
+    padding: 8px;
+    border-radius: 0;
+    border-right: 1px solid var(--line);
+    min-width: 0;
+  }
+  .vertical .parallel {
+    flex-basis: 100%;
+    padding-left: 20px;
+  }
+  .vertical .column-actions {
+    padding: 6px;
+    justify-content: center;
+  }
+  .vertical .column-actions .icon {
+    padding: 4px;
+  }
+  .vertical .task {
+    flex-wrap: wrap;
+  }
+  .vertical .task-label {
+    flex-basis: calc(100% - 125px);
+    min-width: min(98px, calc(100% - 26px));
+  }
+  .vertical .edit-task {
+    margin-left: auto;
+  }
+}
+@container flow (min-width: 610px) and (max-width:799px) {
+  .vertical .stage-column {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .vertical .stage-head {
+    grid-column: 1/-1;
+  }
+  .vertical .column-actions {
+    padding: 6px;
+  }
+}
+@media (max-width: 600px) {
+  .config,
+  .hint,
+  .summary {
+    padding: 10px;
+  }
+  .config label,
+  .config label:has(input),
   .config select {
     width: 100%;
     min-width: 0;
   }
   .hint,
   .summary {
-    padding: 10px;
     font-size: 12px;
   }
   .flow {
-    padding: 20px 10px;
-    width: 100%;
-    flex-direction: column;
-  }
-  .stage-column {
-    width: min(100%, 390px);
-  }
-  .slot {
-    height: 52px;
-    width: 100%;
-  }
-  .slot::before {
-    height: 100%;
-    width: 0;
-    border-top: none;
-    border-left: 2px solid var(--line);
-  }
-  .column-actions .icon svg {
-    transform: rotate(90deg);
+    padding: 16px 10px;
   }
   .task button {
     min-width: 30px;
     min-height: 36px;
-  }
-  .add-stage {
-    width: 33px;
-    height: 33px;
   }
   .bar .actions {
     margin-left: 0;

@@ -1,21 +1,59 @@
 <script setup lang="ts">
 import ListPager from './ListPager.vue'
 import { useLocalPages } from './useLocalPages'
-import { label } from './navigation'
+import { label, destination } from './navigation'
+import { useSearchQuery } from './useSearchQuery'
 import CellText from './CellText.vue'
 import { usePages } from './usePages'
 import { locale, t, displayName, translateError } from './i18n'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { Pencil, ArrowUpRight, FolderKanban, Plus, Search } from '@lucide/vue'
+import {
+  Pencil,
+  ChevronRight,
+  FolderKanban,
+  Plus,
+  Search,
+  Workflow,
+  Rocket,
+  Activity,
+} from '@lucide/vue'
 import { ApiError, permits, explain, mutation, roleLabel, type Project, type User } from './api'
 import PersonPicker from './PersonPicker.vue'
 import Modal from './Modal.vue'
 
 defineOptions({ inheritAttrs: false })
-const props = defineProps<{ me: User; projects: Project[] }>()
+const props = defineProps<{ me: User; projects: Project[]; pick?: string; pickName?: string }>()
 const emit = defineEmits<{ refresh: [] }>()
 type Entry = Pick<Project, 'id' | 'name' | 'slug'> & { maintainers?: string[] }
-const query = ref('')
+const query = useSearchQuery()
+const isDirectory = computed(() => props.me.is_admin && !props.pick)
+function shortcuts(id: string) {
+  const project = mine.value.get(id)
+  if (!project || props.pick) return []
+  return [
+    {
+      tool: 'pipelines',
+      icon: Workflow,
+      title: 'CI 流水线|CI pipelines',
+      text: 'CI',
+      grants: ['pipeline.view'],
+    },
+    {
+      tool: 'cd_pipelines',
+      icon: Rocket,
+      title: 'CD 流水线|CD pipelines',
+      text: 'CD',
+      grants: ['release.create', 'release.view', 'deployments.view'],
+    },
+    {
+      tool: 'services',
+      icon: Activity,
+      title: '服务状态|Service health',
+      text: label('服务|Services'),
+      grants: ['monitor.view'],
+    },
+  ].filter((item) => item.grants.some((grant) => permits(project, grant)))
+}
 const directory = usePages<Entry>(
   () => '/admin/projects?' + new URLSearchParams({ q: query.value.trim() }),
 )
@@ -27,13 +65,13 @@ function refreshDirectory() {
   void directory.load()
 }
 watch(query, () => {
-  if (!props.me.is_admin) return
+  if (!isDirectory.value) return
   window.clearTimeout(debounce)
   directory.reset()
   loading.value = true
   debounce = window.setTimeout(refreshDirectory, 250)
 })
-if (props.me.is_admin) refreshDirectory()
+if (isDirectory.value) refreshDirectory()
 onBeforeUnmount(() => {
   window.clearTimeout(debounce)
   directory.reset()
@@ -46,9 +84,9 @@ const matches = computed(() =>
 )
 const { pageRows, pageNumber, pageCount } = useLocalPages(() => matches.value, [query])
 const filtered = computed<Entry[]>(() =>
-  props.me.is_admin ? directory.items.value : pageRows.value,
+  isDirectory.value ? directory.items.value : pageRows.value,
 )
-const paged = computed(() => (props.me.is_admin ? directory.knownPages.value : pageCount.value) > 1)
+const paged = computed(() => (isDirectory.value ? directory.knownPages.value : pageCount.value) > 1)
 function roleNames(id: string) {
   if (props.me.is_admin) return t('shell.admin')
   const p = mine.value.get(id)
@@ -156,7 +194,13 @@ function canEdit(id: string) {
 <template>
   <div class="bar">
     <h2>
-      {{ me.is_admin ? t('projects.all') : label('我的项目|My projects') }}
+      {{
+        pick
+          ? label('选择项目|Choose project') + ' · ' + pickName
+          : me.is_admin
+            ? t('projects.all')
+            : label('我的项目|My projects')
+      }}
       <span v-if="!loading && !loadError" class="count">{{
         paged ? t('workspace.pageCount', { count: filtered.length }) : filtered.length
       }}</span>
@@ -171,7 +215,7 @@ function canEdit(id: string) {
           :placeholder="t('projects.search')"
           :title="t('projects.placeholder')"
       /></label>
-      <button v-if="me.is_admin" class="primary" @click="beginCreate">
+      <button v-if="isDirectory" class="primary" @click="beginCreate">
         <Plus />{{ t('projects.new') }}
       </button>
     </div>
@@ -196,30 +240,52 @@ function canEdit(id: string) {
   <section
     v-else-if="filtered.length"
     class="card records-list projects"
-    :class="{ directory: me.is_admin }"
+    :class="{ directory: isDirectory }"
   >
     <div class="record labels">
-      <span>{{ t('projects.name') }}</span><span>{{ t('projects.slug') }}</span>
-      <span v-if="me.is_admin">{{ label('维护者|Maintainers') }}</span>
-      <span>{{ label('我的角色|My roles') }}</span><span>{{ t('workspace.actions') }}</span>
+      <span>{{ t('projects.name') }}</span>
+      <span v-if="isDirectory">{{ label('维护者|Maintainers') }}</span>
+      <span>{{ label('我的角色|My roles') }}</span>
+      <span>{{ pick ? label('前往|Open') : t('workspace.actions') }}</span>
     </div>
     <div class="record" v-for="p in filtered" :key="p.id">
-      <RouterLink class="project" :to="'/projects/' + p.id + '/home'"
-        ><CellText :text="p.name" /><ArrowUpRight
-      /></RouterLink>
-      <code class="secondary"><CellText :text="p.slug" /></code>
+      <RouterLink class="project" :to="'/projects/' + p.id + '/' + (pick || 'home')">
+        <span class="project-initial" aria-hidden="true">{{
+          Array.from(p.name)[0]?.toUpperCase()
+        }}</span>
+        <span class="project-title">
+          <CellText :text="p.name" />
+          <code><CellText :text="p.slug" /></code>
+        </span>
+      </RouterLink>
       <CellText
-        v-if="me.is_admin"
+        v-if="isDirectory"
         class="secondary"
         :text="p.maintainers?.map(displayName).join(' · ') || '—'"
       />
-      <CellText :text="roleNames(p.id)" /><button
-        v-if="canEdit(p.id)"
-        class="text"
-        @click="editSettings(p.id)"
-      >
-        <Pencil />{{ label('编辑|Edit') }}</button
-      ><span v-else>—</span>
+      <CellText class="secondary" :text="roleNames(p.id)" />
+      <div class="project-shortcuts">
+        <RouterLink v-if="pick" :to="'/projects/' + p.id + '/' + pick"
+          >{{ pickName }}<ChevronRight
+        /></RouterLink>
+        <template v-else>
+          <RouterLink
+            v-for="link in shortcuts(p.id)"
+            :key="link.tool"
+            :to="destination(link.tool, mine.get(p.id))"
+            :aria-label="p.name + ' · ' + label(link.title)"
+            :title="label(link.title)"
+          >
+            <component :is="link.icon" />{{ link.text }}
+          </RouterLink>
+          <button v-if="canEdit(p.id)" class="text" @click="editSettings(p.id)">
+            <Pencil />{{ label('编辑|Edit') }}
+          </button>
+          <RouterLink v-else-if="!shortcuts(p.id).length" :to="'/projects/' + p.id + '/home'"
+            >{{ label('概览|Overview') }}<ChevronRight
+          /></RouterLink>
+        </template>
+      </div>
     </div>
   </section>
   <section v-else class="card empty">
@@ -234,7 +300,7 @@ function canEdit(id: string) {
     </p>
   </section>
   <ListPager
-    v-if="me.is_admin"
+    v-if="isDirectory"
     cursor
     :model-value="directory.pageNumber.value"
     :pages="directory.knownPages.value"
@@ -340,22 +406,76 @@ function canEdit(id: string) {
 }
 
 .projects {
-  --columns: 1.3fr 1fr 1fr auto;
+  --columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(270px, 1.1fr);
 }
 .directory {
-  --columns: 1.3fr 1fr 1fr 1fr auto;
+  --columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr) minmax(280px, 1.25fr);
 }
-.project {
-  font-weight: 600;
+.record .project {
+  gap: 10px;
+  color: var(--ink);
+  font-weight: 650;
 }
-@container (max-width:680px) {
-  .record {
-    grid-template-columns: 1.15fr 1fr;
+.project:hover {
+  color: var(--link);
+}
+.project-initial {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--active);
+  color: var(--active-text);
+  font-size: 16px;
+}
+.project-title {
+  display: grid;
+  min-width: 0;
+  gap: 1px;
+}
+.project-title code {
+  font-weight: 400;
+  color: var(--muted);
+  min-width: 0;
+}
+.project-shortcuts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  font-size: 13px;
+}
+.project-shortcuts a {
+  min-height: 32px;
+  font-weight: 550;
+}
+.project-shortcuts :deep(svg) {
+  width: 15px;
+  height: 15px;
+}
+.project-shortcuts button {
+  font-size: inherit;
+  padding: 3px 0;
+}
+@container (max-width: 740px) {
+  .record.labels {
+    display: none;
   }
-  .record > :nth-child(2) {
-    text-align: right;
+  .record:not(.labels) {
+    grid-template-columns: minmax(0, 1fr) minmax(72px, auto);
+    gap: 4px 12px;
   }
-  .projects:not(.directory) .record > :last-child {
+  .record .project {
+    grid-row: 1/3;
+  }
+  .record .secondary {
+    justify-self: end;
+    max-width: 100%;
+    font-size: 12px;
+  }
+  .record .project-shortcuts {
     grid-column: 1/-1;
     justify-self: start;
   }

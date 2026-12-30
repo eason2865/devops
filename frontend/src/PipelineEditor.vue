@@ -16,12 +16,14 @@ import {
 import { explain, mutation, permits, type Project } from './api'
 import { t, translateError } from './i18n'
 import { label } from './navigation'
-import { pipelineName, templateNames, type Pipeline } from './stages'
+import { pipelineName, taskName, templateNames, type Pipeline } from './stages'
 import { useLocalPages } from './useLocalPages'
 import ListPager from './ListPager.vue'
 import { usePages } from './usePages'
+import { useSearchQuery } from './useSearchQuery'
 import AdminList from './AdminList.vue'
 import PipelineCanvas from './PipelineCanvas.vue'
+import PipelinePath from './PipelinePath.vue'
 import Modal from './Modal.vue'
 
 defineOptions({ inheritAttrs: false })
@@ -33,15 +35,23 @@ const canRun = computed(
   () => permits(props.project, 'pipeline.run') && !props.project.builds_paused,
 )
 const archived = ref(false)
-const query = ref('')
+const query = useSearchQuery()
 const pages = usePages<Pipeline>(() => endpoint + (archived.value ? '?archived=true' : ''))
 const { items, loading, error, knownPages, load, pageNumber } = pages
 const source = computed(() => items.value.find((item) => item.id === 'default'))
-const visible = computed(() =>
-  items.value.filter((item) =>
-    pipelineName(item.id, item.name).toLowerCase().includes(query.value.trim().toLowerCase()),
-  ),
-)
+const visible = computed(() => {
+  const term = query.value.trim().toLowerCase()
+  if (!term) return items.value
+  return items.value.filter((item) =>
+    [
+      pipelineName(item.id, item.name),
+      item.kind,
+      item.kind === 'unbound' ? '' : templateNames[item.kind],
+      ...(item.group_names || []),
+      ...(item.stages || []).flatMap((id) => [id, taskName(id, item.task_options)]),
+    ].some((text) => text.toLowerCase().includes(term)),
+  )
+})
 const {
   pageRows,
   pageNumber: activePage,
@@ -148,7 +158,7 @@ onBeforeUnmount(() => {
         <Search /><input
           type="search"
           :aria-label="label('搜索流水线|Search pipelines')"
-          :placeholder="label('搜索流水线|Search pipelines')"
+          :placeholder="label('搜索流水线、模板、阶段或任务|Search pipelines, templates or tasks')"
           v-model="query"
         />
       </label>
@@ -169,11 +179,16 @@ onBeforeUnmount(() => {
       v-else-if="visible.length"
       class="pipeline-list"
       title="CI 流水线|CI pipelines"
-      :columns="['名称|Name', '编排|Structure', '版本|Version', '操作|Actions']"
+      :columns="[
+        '流水线 / 模板|Pipeline / Template',
+        '执行顺序|Stage sequence',
+        '版本|Version',
+        '操作|Actions',
+      ]"
     >
       <article v-for="item in archived ? visible : pageRows" :key="item.id" role="row">
         <div role="cell" class="line-name">
-          <Workflow />
+          <Workflow class="pipeline-symbol" />
           <button
             class="text pipeline-name"
             :title="pipelineName(item.id, item.name)"
@@ -185,14 +200,12 @@ onBeforeUnmount(() => {
             templateNames[item.kind]
           }}</small>
         </div>
-        <span role="cell" class="shape"
-          >{{ item.groups.length }} {{ label('阶段|stages') }} · {{ item.stages.length }}
-          {{ label('任务|tasks') }}</span
-        >
+        <PipelinePath class="shape" role="cell" :pipeline="item" />
         <span role="cell" class="version">v{{ item.version }}</span>
         <div role="cell" class="actions">
           <RouterLink
             v-if="canRun && !item.archived"
+            class="run"
             :to="records(item, true)"
             :aria-label="label('运行|Run') + ' ' + pipelineName(item.id, item.name)"
             :title="label('运行|Run')"
@@ -326,31 +339,50 @@ onBeforeUnmount(() => {
   max-width: 100%;
 }
 .pipeline-list {
-  --columns: minmax(0, 1fr) 136px 76px 208px;
+  --columns: minmax(148px, 0.6fr) minmax(0, 1.4fr) 50px 208px;
   --compact-columns: minmax(0, 1fr) auto;
-  --compact-areas: 'identity version' 'shape actions';
+  --compact-areas: 'identity version' 'shape shape' 'actions actions';
 }
 .line-name {
-  display: flex;
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
   align-items: center;
-  gap: 4px;
+  gap: 1px 9px;
   min-width: 0;
 }
-.line-name svg {
+.pipeline-symbol {
+  grid-row: span 2;
+  width: 30px;
+  height: 30px;
+  padding: 6px;
+  background: var(--active);
+  border-radius: 8px;
   color: var(--link);
 }
 .template {
-  flex: none;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted);
-  background: var(--subtle);
-  padding: 2px 5px;
-  border-radius: 4px;
 }
-.pipeline-name {
+.pipeline-list .pipeline-name {
+  justify-content: flex-start;
+  padding: 0;
+  min-height: 24px;
   min-width: 0;
   text-align: start;
   font-weight: 600;
+}
+.pipeline-list article {
+  padding-block: 12px;
+}
+.pipeline-list .run {
+  color: var(--active-text);
+  background: var(--active);
+  border-radius: 6px;
+  padding: 4px 9px;
+  min-height: 30px;
+}
+.pipeline-list .run:hover {
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 .pipeline-name span {
   overflow: hidden;
@@ -391,17 +423,15 @@ article .actions {
   }
   .shape {
     grid-area: shape;
+    margin: 6px 0;
   }
   article .actions {
     grid-area: actions;
-    gap: 0;
+    gap: 6px;
   }
   .actions a {
     min-width: 36px;
     min-height: 38px;
-  }
-  .actions a span {
-    display: none;
   }
 }
 </style>

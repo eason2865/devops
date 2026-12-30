@@ -13,6 +13,7 @@ import {
   PanelLeft,
   ArrowLeft,
   ChevronRight,
+  LayoutGrid,
   Server,
   FolderKanban,
   Workflow,
@@ -34,7 +35,7 @@ import {
   type Project,
 } from './api'
 
-import { menuFor, destination, label } from './navigation'
+import { menuFor, globalMenu, liveTools, destination, label } from './navigation'
 
 const symbols: Record<string, typeof Workflow> = {
   Server,
@@ -65,12 +66,45 @@ function collapse() {
 }
 const expanded = ref('')
 const tool = computed(() => String(route.meta.tool ?? route.params.tool ?? ''))
-const lastProject = ref('')
-const selected = computed(() =>
-  route.params.id
-    ? current.value
-    : (projects.value.find((p) => p.id === lastProject.value) ?? projects.value[0]),
+const eligible = computed(() =>
+  route.meta.pick && me.value
+    ? projects.value.filter((p) =>
+        menuFor(me.value!, p).some((g) => g.links.some((l) => l.id === tool.value)),
+      )
+    : projects.value,
 )
+function singleLinkLabel(group: ReturnType<typeof menuFor>[number]) {
+  return label(group.icon === 'FolderKanban' ? group.name : group.links[0].text)
+}
+function menuLink(id: string) {
+  if (!liveTools.includes(id) || current.value) return destination(id, current.value)
+  if (projects.value.length === 1) return destination(id, projects.value[0])
+  return '/workspace/' + id
+}
+function childLink(id: string) {
+  const path = menuLink(id)
+  const pipeline = route.query.pipeline_id
+  const cd = route.query.cd_id
+  const ciTools = [
+    'runs',
+    'reports',
+    'artifacts',
+    'releases',
+    'deployments',
+    'requests',
+    'inbox',
+    'history',
+  ]
+  const cdTools = ['releases', 'deployments', 'requests', 'inbox', 'history']
+  if (!current.value) return path
+  return {
+    path,
+    query: {
+      pipeline_id: ciTools.includes(id) && typeof pipeline === 'string' ? pipeline : undefined,
+      cd_id: cdTools.includes(id) && typeof cd === 'string' ? cd : undefined,
+    },
+  }
+}
 function followLink(icon: string) {
   menu.value = false
   expanded.value = icon
@@ -81,7 +115,10 @@ function expand(icon: string) {
     expanded.value = icon
   } else expanded.value = expanded.value === icon ? '' : icon
 }
-const sectionsForUser = computed(() => (me.value ? menuFor(me.value, selected.value) : []))
+const sectionsForUser = computed(() => {
+  if (!me.value) return []
+  return current.value ? menuFor(me.value, current.value) : globalMenu(me.value, projects.value)
+})
 const active = computed(() =>
   sectionsForUser.value.find((g) => g.links.some((l) => l.id === tool.value)),
 )
@@ -104,12 +141,6 @@ function switchProject(event: Event) {
   void router.push(destination(!keep || tool.value === 'projects' ? 'home' : tool.value, next))
 }
 
-watch(
-  () => current.value?.id,
-  (id) => {
-    if (id) lastProject.value = id
-  },
-)
 const trail = computed(
   () =>
     active.value?.links.find((l) => l.id === tool.value)?.text ??
@@ -119,11 +150,20 @@ const trail = computed(
         ? '个人访问令牌|Personal access tokens'
         : ''),
 )
+watch(
+  () => [current.value?.name, me.value && trail.value ? label(trail.value) : ''],
+  ([name, page]) => {
+    document.title = [page, name && name !== 'DevOps' ? name : '', 'DevOps']
+      .filter(Boolean)
+      .join(' · ')
+  },
+  { immediate: true },
+)
 function back() {
   const previous = window.history.state?.back
   if (
     typeof previous === 'string' &&
-    /^\/(projects|users|audit|roles|permissions|runtime|messages|system|me)(\/|[?#]|$)/.test(
+    /^\/(projects|workspace|users|audit|roles|permissions|runtime|messages|system|me)(\/|[?#]|$)/.test(
       previous,
     )
   )
@@ -139,7 +179,6 @@ let timer: number
 
 function clearIdentity() {
   resetSession()
-  lastProject.value = ''
   expanded.value = ''
   me.value = undefined
   menu.value = false
@@ -296,21 +335,57 @@ onUnmounted(() => {
         <select
           v-searchable
           :aria-label="label('切换项目|Switch project')"
-          :value="
-            route.params.id
-              ? (current?.id ?? '')
-              : route.meta.pick || tool === 'projects'
-                ? ''
-                : (selected?.id ?? '')
-          "
+          :value="current?.id ?? ''"
           @change="switchProject"
         >
           <option value="">{{ t('shell.all') }}</option>
-          <option v-for="p in projects" :key="p.id" :value="p.id" :data-search="p.slug">
+          <option v-for="p in eligible" :key="p.id" :value="p.id" :data-search="p.slug">
             {{ p.name }}
           </option>
         </select></label
       >
+      <nav
+        class="breadcrumbs"
+        v-if="trail && tool !== 'projects'"
+        :aria-label="label('面包屑|Breadcrumb')"
+      >
+        <button
+          class="icon"
+          :title="label('返回|Back')"
+          :aria-label="label('返回|Back')"
+          @click="back"
+        >
+          <ArrowLeft />
+        </button>
+        <RouterLink
+          to="/projects"
+          :title="label('全部项目|All projects')"
+          :aria-label="label('全部项目|All projects')"
+          ><LayoutGrid
+        /></RouterLink>
+        <template v-if="current && tool !== 'home'">
+          <ChevronRight />
+          <RouterLink
+            :to="destination('home', current)"
+            :aria-label="current.name + ' · ' + label('概览|Overview')"
+            :title="current.name + ' · ' + label('概览|Overview')"
+            >{{ label('概览|Overview') }}</RouterLink
+          >
+        </template>
+        <template v-if="route.meta.personal">
+          <ChevronRight /><span>{{ label('我的账号|My account') }}</span>
+        </template>
+        <template v-else-if="active && (active.icon !== 'FolderKanban' || !current)">
+          <ChevronRight />
+          <RouterLink
+            v-if="active.links.length > 1 && active.links[0].id !== tool"
+            :to="menuLink(active.links[0].id)"
+            >{{ label(active.name) }}</RouterLink
+          >
+          <span v-else>{{ label(active.name) }}</span>
+        </template>
+        <ChevronRight /><span aria-current="page">{{ label(trail) }}</span>
+      </nav>
       <span class="push"></span>
       <Notice :me="me" :key="me.id" />
       <Appearance />
@@ -324,10 +399,14 @@ onUnmounted(() => {
         </button>
       </div>
       <nav class="modules" :aria-label="t('shell.nav')">
-        <template v-for="g in sectionsForUser" :key="g.icon">
+        <template v-for="(g, i) in sectionsForUser" :key="g.icon">
+          <div v-if="i === 0 || g.icon === 'Settings'" class="nav-caption">
+            {{ label(g.icon === 'Settings' ? '平台|Platform' : '项目空间|Project workspace') }}
+          </div>
           <div
             class="module"
             :class="{
+              current: active?.icon === g.icon,
               chosen:
                 active?.icon === g.icon &&
                 (tool === 'projects' || expanded !== g.icon || g.links.length === 1),
@@ -335,12 +414,12 @@ onUnmounted(() => {
           >
             <RouterLink
               v-if="g.links.length === 1 || g.icon === 'FolderKanban'"
-              :to="destination(g.links[0].id, selected)"
-              :aria-label="label(g.name)"
-              :title="label(g.name)"
+              :to="menuLink(g.links[0].id)"
+              :aria-label="singleLinkLabel(g)"
+              :title="singleLinkLabel(g)"
               @click="followLink(g.icon)"
             >
-              <component :is="symbols[g.icon]" /><span>{{ label(g.name) }}</span>
+              <component :is="symbols[g.icon]" /><span>{{ singleLinkLabel(g) }}</span>
             </RouterLink>
             <button
               v-if="g.icon === 'FolderKanban' && g.links.length > 1"
@@ -366,7 +445,7 @@ onUnmounted(() => {
             <RouterLink
               v-for="l in g.links.filter((l) => l.id !== 'projects')"
               :key="l.id"
-              :to="destination(l.id, selected)"
+              :to="childLink(l.id)"
               :class="{ selected: tool === l.id }"
               @click="followLink(g.icon)"
             >
@@ -378,31 +457,6 @@ onUnmounted(() => {
       <AccountMenu :me="me" :key="me.id" @logout="logout" @navigate="menu = false" />
     </aside>
     <main id="content" tabindex="-1">
-      <nav
-        class="breadcrumbs"
-        v-if="trail && tool !== 'projects'"
-        :aria-label="label('面包屑|Breadcrumb')"
-      >
-        <button class="icon" :title="label('返回|Back')" @click="back"><ArrowLeft /></button>
-        <RouterLink to="/projects">{{ label('项目管理|Projects') }}</RouterLink>
-        <template v-if="current && tool !== 'home'"
-          ><ChevronRight /><RouterLink :to="destination('home', current)" :title="current.name">{{
-            current.name
-          }}</RouterLink></template
-        >
-        <template
-          v-if="
-            active &&
-            active.icon !== 'FolderKanban' &&
-            active.links.length > 1 &&
-            active.links[0].id !== tool
-          "
-          ><ChevronRight /><RouterLink :to="destination(active.links[0].id, current)">{{
-            label(active.name)
-          }}</RouterLink></template
-        >
-        <ChevronRight /><span aria-current="page">{{ label(trail) }}</span>
-      </nav>
       <p v-if="error" class="error" role="alert">
         {{ translateError(error) }} <button @click="refresh">{{ t('shell.retry') }}</button>
       </p>
@@ -414,12 +468,6 @@ onUnmounted(() => {
       <section v-else-if="!active && !route.meta.personal" class="card empty">
         <h2>{{ label('页面不存在或无权访问|Page unavailable or access denied') }}</h2>
         <RouterLink to="/home">{{ label('返回项目列表|Back to projects') }}</RouterLink>
-      </section>
-      <section v-else-if="route.meta.pick" class="card empty">
-        <Boxes />
-        <h2>{{ label('请先选择项目|Select a project first') }}</h2>
-        <p>{{ me.is_admin ? t('projects.adminHint') : t('projects.join') }}</p>
-        <RouterLink to="/projects">{{ t('shell.back') }}</RouterLink>
       </section>
       <RouterView v-else v-slot="{ Component }">
         <component
@@ -435,8 +483,9 @@ onUnmounted(() => {
           "
           :tool="tool"
           :me="me"
-          :projects="projects"
-          :project="tool === 'home' ? selected : current"
+          :projects="eligible"
+          :project="current"
+          v-bind="route.meta.pick ? { pick: tool, pickName: label(trail) } : {}"
           @refresh="refresh"
         />
       </RouterView>

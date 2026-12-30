@@ -28,8 +28,18 @@ export interface DeliverySnapshot {
 </script>
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
-import { CirclePower, ClipboardList, Pencil, Plus, RefreshCw, Rocket } from '@lucide/vue'
+import {
+  CirclePower,
+  ClipboardList,
+  History,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Rocket,
+  Search,
+} from '@lucide/vue'
 import { ApiError, explain, mutation, permits, type Project } from './api'
+import { useSearchQuery } from './useSearchQuery'
 import { useLocalPages } from './useLocalPages'
 import ListPager from './ListPager.vue'
 import { usePages } from './usePages'
@@ -54,7 +64,28 @@ const canEdit = computed(
 const lines = usePages<CDPipeline>(() => path.value + '/cd_pipelines')
 const targets = usePages<Environment>(() => path.value + '/environments')
 const { items, loading, error } = lines
-const { pageRows, pageNumber, pageCount } = useLocalPages(() => items.value, [path])
+const search = useSearchQuery()
+const status = ref('')
+function clearFilters() {
+  search.value = ''
+  status.value = ''
+}
+function state(item: CDPipeline) {
+  return item.ready ? 'ready' : item.enabled ? 'blocked' : 'disabled'
+}
+const filtered = computed(() =>
+  items.value.filter(
+    (item) =>
+      (!status.value || status.value === state(item)) &&
+      [item.name, item.environment_name, item.target, environment(item.target), '#' + item.id].some(
+        (s) => s.toLowerCase().includes(search.value.trim().toLowerCase()),
+      ),
+  ),
+)
+const { pageRows, pageNumber, pageCount } = useLocalPages(
+  () => filtered.value,
+  [path, search, status],
+)
 const draft = ref<{ name: string; environment_id: string; enabled: boolean }>()
 const original = ref<CDPipeline>()
 const busy = ref(false)
@@ -160,13 +191,6 @@ onBeforeUnmount(reset)
   <div class="bar">
     <div>
       <h2>{{ label('CD 流水线|CD pipelines') }}</h2>
-      <p>
-        {{
-          label(
-            '配置目标环境。申请发布时，可选择本项目任意流水线复检通过的制品。|Configure the destination. Release any verified artifact from this project.',
-          )
-        }}
-      </p>
     </div>
     <div class="actions">
       <button :disabled="loading || busy" :aria-label="t('runs.refresh')" @click="lines.load()">
@@ -176,6 +200,23 @@ onBeforeUnmount(reset)
         <Plus />{{ label('新建 CD 流水线|New CD pipeline') }}
       </button>
     </div>
+  </div>
+  <div class="cd-filters" v-if="items.length">
+    <label class="search">
+      <Search /><input
+        type="search"
+        maxlength="100"
+        :aria-label="label('搜索流水线或环境|Search pipeline or environment')"
+        :placeholder="label('搜索流水线或环境|Search pipeline or environment')"
+        v-model="search"
+      />
+    </label>
+    <select v-searchable v-model="status" :aria-label="label('状态|Status')">
+      <option value="">{{ label('全部状态|All statuses') }}</option>
+      <option value="ready">{{ label('已启用|Enabled') }}</option>
+      <option value="blocked">{{ label('环境不可用|Destination unavailable') }}</option>
+      <option value="disabled">{{ label('已停用|Disabled') }}</option>
+    </select>
   </div>
   <p v-if="saved" role="status" class="success">
     {{ label('发布流水线已保存。|CD pipeline saved.') }}
@@ -195,6 +236,12 @@ onBeforeUnmount(reset)
       }}
     </p>
   </div>
+  <div v-else-if="items.length && !filtered.length" class="card empty">
+    {{ label('没有匹配的流水线|No matching pipelines') }}
+    <button class="text" @click="clearFilters">
+      {{ label('清除筛选|Clear filters') }}
+    </button>
+  </div>
   <AdminList
     v-else-if="items.length"
     class="cd-list"
@@ -211,21 +258,32 @@ onBeforeUnmount(reset)
         >
       </div>
       <span role="cell" class="state"
-        ><span class="badge" :class="item.ready ? 'succeeded' : 'pending'">{{
-          item.ready
-            ? label('已启用|Enabled')
-            : item.enabled
-              ? label('环境不可用|Destination unavailable')
-              : label('已停用|Disabled')
-        }}</span></span
+        ><span
+          class="badge"
+          :class="item.ready ? 'succeeded' : item.enabled ? 'failed' : 'canceled'"
+          >{{
+            item.ready
+              ? label('已启用|Enabled')
+              : item.enabled
+                ? label('环境不可用|Destination unavailable')
+                : label('已停用|Disabled')
+          }}</span
+        ></span
       >
       <div role="cell" class="actions">
         <RouterLink
+          v-if="permits(project, 'release.view')"
           :to="{ path: path + '/releases', query: { cd_id: item.id } }"
           :aria-label="label('发布申请|Release requests') + ' ' + item.name"
           :title="label('发布申请|Release requests')"
-          ><ClipboardList
-        /></RouterLink>
+          ><ClipboardList />{{ label('发布计划|Plans') }}</RouterLink
+        >
+        <RouterLink
+          v-if="permits(project, 'deployments.view')"
+          :to="{ path: path + '/deployments', query: { cd_id: item.id } }"
+          :title="label('部署记录|Deployments')"
+          ><History />{{ label('记录|History') }}</RouterLink
+        >
         <button
           v-if="canEdit"
           class="text"
@@ -312,9 +370,9 @@ onBeforeUnmount(reset)
 </template>
 <style scoped>
 .cd-list {
-  --columns: 1.35fr 1.35fr minmax(104px, 1fr) 122px;
+  --columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(104px, 0.85fr) minmax(228px, 1fr);
   --compact-columns: minmax(0, 1fr) auto;
-  --compact-areas: 'name state' 'target actions';
+  --compact-areas: 'name state' 'target target' 'actions actions';
 }
 small {
   display: block;
@@ -329,10 +387,36 @@ small {
 .enable input {
   width: auto;
 }
+.cd-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.cd-filters .search {
+  min-width: 0;
+  width: min(100%, 320px);
+}
+.cd-filters select {
+  max-width: 100%;
+  width: auto;
+}
+.cd-list .name {
+  font-weight: 600;
+}
+.cd-list .name small {
+  font-weight: 400;
+}
+.cd-list .actions {
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .actions a {
   display: inline-flex;
-  color: var(--muted);
-  padding: 6px;
+  gap: 4px;
+  align-items: center;
+  color: var(--link);
+  padding: 6px 3px;
 }
 .actions a svg {
   width: 16px;

@@ -32,7 +32,7 @@ python3 scripts/runner.py bind 1 stack
 - 发布本仓库时，运行默认的 Kubernetes CI。查看分阶段日志，在「流水线 → 质量报告」复检制品。申请、审批通过、下载预发布制品和上报新部署成功都要求最新一次复检通过。由另一位审批人审核，发布人按[运维手册](docs/operations.zh-CN.md)部署或回退。Kubernetes CI 和 Site 都保留各自的必选构建与校验任务。
 - 只做检查时，新建命名流水线，选择「自由编排 · Archive CI」。添加「文件检查」，路径填 `README.md`，保存后运行。成功后下载 ZIP，解压并以 JSON 格式查看 `artifact.bin` 中的执行回执。[Archive CI](docs/archive.zh-CN.md) 也支持通过构建或测试脚本生成最大 1 MiB 的单个文件。该模板的制品不能用于发布。
 
-每个项目支持多条 CI 和独立的 CD 流水线。执行记录、构建制品、质量报告可按 CI 筛选。在「资源管理」登记 Kubernetes 集群或 VM，在「发布中心 → 环境配置」创建环境，CD 绑定环境，在申请发布时选择本项目复检通过的可发布构建。可按 CI、CD 组合筛选发布和部署记录。同一构建可向不同环境分别申请发布。
+项目列表可直接进入 CI、CD 和服务状态。未选择项目时，侧栏入口会按权限列出可选项目。每个项目支持多条 CI 和独立的 CD 流水线。执行记录、构建制品、质量报告可按 CI 筛选。在「资源管理」登记 Kubernetes 集群或 VM，在「发布中心 → 环境配置」创建环境，CD 绑定环境，在申请发布时选择本项目复检通过的可发布构建。可按 CI、CD 组合筛选发布和部署记录。同一构建可向不同环境分别申请发布。
 
 集群支持粘贴或导入 Kubeconfig，默认只保存上下文名称。可选择在浏览器中加密所选凭据，供[生产发布](docs/production.zh-CN.md)使用。请将操作机私钥 `.local/k8s/secrets/deployment.pem` 与数据库分开备份。
 
@@ -51,7 +51,7 @@ python3 scripts/runner.py bind 1 stack
 - 支持[远程 Git 仓库](docs/git.zh-CN.md)与[项目变量](docs/variables.zh-CN.md)。命名生产 CD 可独立发布运维核验并授权的外部 OCI 镜像，无需关联 CI 记录。
 - 可接入[统一登录与镜像仓库](docs/integrations.zh-CN.md)、[GitHub 推送](docs/git.zh-CN.md)和[自定义流水线步骤](docs/pipeline.zh-CN.md)。「项目管理 → 概览」展示 24 小时构建结果、耗时和当前队列，可选跳转 Grafana。
 - 点击铃铛进入消息列表，支持搜索、分类、已读管理和富文本公告预览。管理员可按操作者、请求、状态和时间筛选审计日志。点击侧栏底部的头像或用户名，可进入「个人访问令牌」管理多条令牌。外部集成通过 `/openapi/`，可导出 MCP 适配器所需的接口描述。
-- 「项目管理 → 服务状态」查看授权命名空间内的工作负载、节点、Pod 和告警事件。可选接入 [Jenkins、Redis、S3、BuildKit 和 Harbor](docs/tools.zh-CN.md)。
+- 「资源管理 → 服务状态」查看授权命名空间内的工作负载、节点、Pod 和告警事件。可选接入 [Jenkins、Redis、S3、BuildKit 和 Harbor](docs/tools.zh-CN.md)。
 - 单节点配置适合本机使用。公网接入、企业身份认证、远程构建隔离和数据库高可用需要额外建设。
 
 [贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md) · [Apache License 2.0](LICENSE)

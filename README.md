@@ -35,7 +35,7 @@ python3 scripts/runner.py bind 1 stack
 
 Binding snapshots the current Git HEAD. Rebind after a commit. The worker dispatches Kubernetes Jobs from PostgreSQL. No workstation daemon is required.
 
-Open **Pipelines → CI pipelines** and choose a workflow.
+Open CI from the project list or choose **Pipelines → CI pipelines**. The list previews task order and parallel branches. Select a workflow to edit it.
 
 - To deploy this repository, run the default Kubernetes CI pipeline. Inspect stage results, verify the artifact under **Pipelines → Quality reports**, submit a staging request and obtain a separate review. Kubernetes CI and Site retain their required build and validation tasks.
 - For a checks-only workflow, create a named pipeline and choose **Custom · Archive CI**. Add a **File check** for `README.md`, save and run. Download the ZIP to inspect the JSON receipt in `artifact.bin`. [Archive CI](docs/archive.zh-CN.md) also supports a custom file of up to 1 MiB through its build or test script. These artifacts cannot be released.
@@ -57,7 +57,7 @@ python3 scripts/deliver.py 1 1 --rollback < "$PUBLISHER_TOKEN_FILE"
 - A saved, named CI pipeline can inherit project sources or pin its own primary repository and up to eight additional repositories. Use **Sources** on the [pipeline canvas](docs/pipeline.zh-CN.md) to select branches or tags. Review the commits and combined archive digest before starting a build.
 - Drag stages, duplicate task settings and group up to three parallel tasks per stage. All templates support Shell, Python and Node.js scripts, Go and Node.js tests, and file checks. Each of these tasks runs on an independent copy of one selected repository. Double-click a task to edit its path, timeout and non-secret parameters.
 - Paste or import a Kubeconfig under Resources. By default only the context name is saved. Optionally encrypt the selected credentials in the browser for [production rollouts](docs/production.zh-CN.md). Back up the operator key in `.local/k8s/secrets/deployment.pem` separately from the database.
-- Register clusters or VMs under Resources. Configure environments under Releases and assign each named CD pipeline an environment. Select an eligible build at release time. Service health shows authorized workloads, Pods, node names and warnings.
+- Register clusters or VMs under Resources. Configure environments under Releases and assign each named CD pipeline an environment. Select an eligible build at release time. Under **Resources → Service health**, switch between services, Pods, nodes and warning events. Node counts cover observed Pods in authorized namespaces.
 - Run history includes the last 16 KiB per stage for new builds. Release requests, approval, staging downloads and successful deployment reports require the latest check of the exact artifact to pass. Retrying an interrupted rollout reconciles the saved Pod templates before reporting the outcome.
 - Use the local staging driver or an operator-run [Kubernetes production rollout](docs/production.zh-CN.md) with an approved OCI digest, a canary replica and readiness-based rollback.
 - Optional operator tools include [Jenkins, Redis, S3 and BuildKit](docs/tools.zh-CN.md).

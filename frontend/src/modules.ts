@@ -6,9 +6,8 @@ export const groups: [string, string, Record<string, string>][] = [
     {
       projects: '项目管理|Projects',
       home: '概览|Overview',
-      services: '服务状态|Service health',
-      variables: '项目变量|Variables',
       repositories: '仓库管理|Repositories',
+      variables: '项目变量|Variables',
       members: '成员管理|Members',
     },
   ],
@@ -34,17 +33,21 @@ export const groups: [string, string, Record<string, string>][] = [
     },
   ],
   [
-    'Server',
-    '资源管理|Resources',
-    { clusters: '集群管理|Clusters', vms: '虚拟机管理|Virtual machines' },
-  ],
-  [
     'ClipboardCheck',
     '审批中心|Approvals',
     {
       inbox: '待我审批|Inbox',
       requests: '我的申请|Requests',
       history: '审批记录|History',
+    },
+  ],
+  [
+    'Server',
+    '资源管理|Resources',
+    {
+      services: '服务状态|Service health',
+      clusters: '集群管理|Clusters',
+      vms: '虚拟机管理|Virtual machines',
     },
   ],
   [

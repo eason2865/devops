@@ -1,10 +1,26 @@
 <script setup lang="ts">
 import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
-import { ArrowRight, ExternalLink, RefreshCw, Rocket } from '@lucide/vue'
+import {
+  ArrowRight,
+  ExternalLink,
+  RefreshCw,
+  Rocket,
+  Activity,
+  Workflow,
+  GitCommitHorizontal,
+  CircleCheck,
+  Timer,
+  CircleAlert,
+  Layers,
+  Logs,
+} from '@lucide/vue'
 import { explain, page, permits, request, type Project, type Run, type User } from './api'
 import { t, locale, translateError } from './i18n'
 import { label } from './navigation'
 import CellText from './CellText.vue'
+import StageStatus from './StageStatus.vue'
+import RunLog from './RunLog.vue'
+import { pipelineName } from './stages'
 
 interface Summary {
   total: number
@@ -31,6 +47,17 @@ const canReadSummary = computed(() => !!selected.value && permits(selected.value
 const canReadRuns = computed(() => !!selected.value && permits(selected.value, 'pipeline.view'))
 const stats = ref<Summary>()
 const rows = ref<Run[]>([])
+const logRun = ref<Run>()
+const symbols = [Layers, CircleCheck, Timer, CircleAlert]
+function runLink(run: Run) {
+  return {
+    path: base.value + '/runs',
+    query: { pipeline_id: run.pipeline_id || 'default', q: '#' + run.id },
+  }
+}
+function revision(run: Run) {
+  return run.source_ref?.replace(/^git@([0-9a-f]{10})[0-9a-f]+$/, '$1') || '—'
+}
 const statsError = ref('')
 const runsError = ref('')
 const loading = ref(false)
@@ -74,6 +101,7 @@ watch(
   () => {
     stats.value = undefined
     rows.value = []
+    logRun.value = undefined
     statsError.value = runsError.value = ''
     void load()
   },
@@ -137,10 +165,16 @@ const metrics = computed(() => {
           rel="noopener noreferrer"
           >Grafana <ExternalLink
         /></a>
+        <RouterLink v-if="canReadSummary" :to="base + '/services'"
+          ><Activity />{{ label('服务状态|Service health') }}</RouterLink
+        >
         <RouterLink
           v-if="selected && permits(selected, 'deployments.view')"
           :to="base + '/deployments'"
           ><Rocket />{{ label('部署记录|Deployments') }}</RouterLink
+        >
+        <RouterLink v-if="canReadRuns" :to="base + '/pipelines'"
+          ><Workflow />{{ label('CI 流水线|CI pipelines') }}</RouterLink
         >
         <button
           v-if="canReadSummary || canReadRuns"
@@ -174,9 +208,22 @@ const metrics = computed(() => {
     </p>
     <section v-if="stats" class="card">
       <div class="stats">
-        <div class="stat" v-for="[name, value] in metrics" :key="name">
-          <span>{{ name }}</span><strong>{{ value }}</strong>
+        <div class="stat" v-for="([name, value], i) in metrics" :key="name">
+          <span><component :is="symbols[i]" />{{ name }}</span
+          ><strong :class="{ danger: i === 3 && stats.failed }">{{ value }}</strong>
         </div>
+      </div>
+      <div v-if="stats.total" class="distribution" aria-hidden="true">
+        <span
+          v-for="(n, i) in [
+            stats.succeeded,
+            stats.failed,
+            stats.canceled,
+            stats.total - stats.succeeded - stats.failed - stats.canceled,
+          ]"
+          :key="i"
+          :style="{ flex: n }"
+        ></span>
       </div>
       <div class="outcomes">
         <span>{{ t('runs.succeeded') }} {{ stats.succeeded }}</span>
@@ -219,13 +266,44 @@ const metrics = computed(() => {
       <p v-else-if="!loading && !rows.length" class="empty">
         {{ label('暂无构建记录|No builds yet') }}
       </p>
+      <div v-if="rows.length" class="record labels">
+        <span>{{ label('构建 / 流水线|Build / Pipeline') }}</span>
+        <span>{{ label('状态|Status') }}</span>
+        <span>{{ label('阶段进度|Stage progress') }}</span>
+        <span>{{ label('源码提交|Revision') }}</span>
+        <span>{{ label('触发时间|Triggered') }}</span>
+        <span>{{ label('日志|Logs') }}</span>
+      </div>
       <div v-for="run in rows" :key="run.id" class="record build">
-        <b>#{{ run.id }}</b>
+        <RouterLink :to="runLink(run)" class="run-link">
+          <b>#{{ run.id }}</b
+          ><CellText :text="pipelineName(run.pipeline_id, run.pipeline_name)" />
+        </RouterLink>
         <span class="badge" :class="run.status">{{ t(`runs.${run.status}`) }}</span>
-        <code><CellText :text="run.source_ref" /></code>
-        <time v-if="run.created_at" :datetime="run.created_at">{{ date(run.created_at) }}</time>
+        <StageStatus :run compact />
+        <code
+          ><GitCommitHorizontal /><CellText :text="revision(run)" :detail="run.source_ref"
+        /></code>
+        <time :datetime="run.created_at">{{ run.created_at ? date(run.created_at) : '—' }}</time>
+        <button
+          class="icon"
+          :title="label('查看日志|View logs') + ' #' + run.id"
+          :aria-label="label('查看日志|View logs') + ' #' + run.id"
+          @click="logRun = run"
+        >
+          <Logs />
+        </button>
       </div>
     </section>
+    <RunLog
+      v-if="logRun && canReadRuns"
+      :key="logRun.id"
+      :path="base"
+      :run-id="logRun.id"
+      initial-stage=""
+      :task-options="logRun.task_options"
+      @close="logRun = undefined"
+    />
   </div>
 </template>
 <style scoped>
@@ -234,12 +312,14 @@ const metrics = computed(() => {
   gap: 16px;
   grid-template-columns: minmax(0, 1fr);
   container-type: inline-size;
-  --columns: 1fr 1.6fr 5fr 2.5fr;
+  --columns: minmax(124px, 1.4fr) 90px minmax(155px, 1.7fr) minmax(106px, 1fr) minmax(116px, 1fr)
+    38px;
 }
 .bar {
   margin: 0;
 }
 .actions {
+  flex-wrap: wrap;
   gap: 14px;
 }
 a,
@@ -264,9 +344,64 @@ a,
 .recent-head h2 {
   font-size: 16px;
 }
-.queue,
-.outcomes {
+.queue {
   border-top: 1px solid var(--line);
+}
+.stat span,
+.record code {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.stat span svg,
+.record code svg {
+  width: 16px;
+  height: 16px;
+  color: var(--link);
+}
+.distribution {
+  height: 5px;
+  display: flex;
+  overflow: hidden;
+  margin: 0 20px;
+  border-radius: 3px;
+}
+.distribution span,
+.outcomes span:before {
+  background: light-dark(#4286e7, #89beff);
+}
+.distribution span:nth-child(2),
+.outcomes span:nth-child(2):before {
+  background: light-dark(#d94058, #ff8392);
+}
+.distribution span:nth-child(3),
+.outcomes span:nth-child(3):before {
+  background: light-dark(#8597aa, #7096b3);
+}
+.distribution span:nth-child(4),
+.outcomes span:nth-child(4):before {
+  background: light-dark(#eead32, #f8c574);
+}
+.outcomes span:before {
+  content: '';
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+  border-radius: 50%;
+  vertical-align: 2px;
+}
+.record.build {
+  font-size: 13px;
+}
+.record.build b {
+  flex: none;
+}
+.record.build button {
+  color: var(--link);
+}
+.run-link:hover {
+  text-decoration: underline;
 }
 .outcomes {
   font-size: 13px;
@@ -302,7 +437,38 @@ small {
   font-size: 25px;
   font-variant-numeric: tabular-nums;
 }
+@container (max-width: 810px) {
+  .record.labels {
+    display: none;
+  }
+  .record.build {
+    grid-template-columns: minmax(0, 1fr) auto 36px;
+    gap: 7px 10px;
+    padding: 10px 14px;
+  }
+  .record.build .compact {
+    grid-area: 2/1/3/4;
+  }
+  .record.build button {
+    grid-area: 1/3;
+  }
+  .record.build time {
+    grid-area: 3/2/4/4;
+    justify-self: end;
+  }
+  .record.build code {
+    grid-area: 3/1;
+  }
+}
 @container (max-width:680px) {
+  .distribution {
+    margin-inline: 12px;
+  }
+  .actions {
+    justify-content: flex-start;
+    gap: 6px 12px;
+    font-size: 13px;
+  }
   .stats {
     grid-template-columns: 1fr 1fr;
     row-gap: 12px;

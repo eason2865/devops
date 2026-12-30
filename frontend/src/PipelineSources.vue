@@ -33,7 +33,7 @@ type Draft = {
   choices: Revision[]
   loading: boolean
 }
-const props = defineProps<{ project: Project; pipeline?: Pipeline }>()
+const props = defineProps<{ project: Project; pipeline?: Pipeline; vertical?: boolean }>()
 const emit = defineEmits<{ aliases: [names: string[]]; synced: [] }>()
 const canManage = computed(
   () =>
@@ -61,6 +61,10 @@ const drafts = ref<Draft[]>([])
 const reverting = ref(false)
 const get = (id: string) => rows.value.find((r) => r.id === id)
 const aliases = computed(() => snapshot.value?.extra_sources?.map((r) => r.alias) ?? [])
+const revision = computed(() => {
+  const commit = snapshot.value?.ref.replace(/^git@/, '').slice(0, 10)
+  return selection.value ? refName(selection.value.ref) + ' · ' + commit : commit
+})
 const name = computed(
   () =>
     get(selection.value?.repository_id || '')?.name ||
@@ -254,16 +258,25 @@ onBeforeUnmount(() => {
     v-if="pipeline"
     type="button"
     class="source-card"
+    :class="{ vertical }"
     @click="edit"
     :disabled="busy"
     :aria-label="title"
-    :title="title"
+    :title="[title, name, revision, ...aliases].filter(Boolean).join(' · ')"
   >
-    <span><FolderGit2 />{{ label('源码|Sources') }} · {{ snapshot ? 1 + aliases.length : 0 }}</span>
-    <strong>{{ name }}</strong>
-    <small v-if="error">{{ label('加载失败，点击重试|Load failed · Retry') }}</small>
-    <small v-else-if="waiting">{{ label('同步中…|Syncing…') }}</small>
-    <small v-else>{{ aliases.length ? aliases.join(' · ') : snapshot?.ref.slice(4, 16) }}</small>
+    <span class="source-label"
+      ><FolderGit2 />{{ label('源码|Sources') }}
+      <b>{{ snapshot ? 1 + aliases.length : 0 }}</b></span
+    >
+    <span class="source-name">
+      <strong>{{ name }}</strong>
+      <small v-if="error">{{ label('加载失败，点击重试|Load failed · Retry') }}</small>
+      <small v-else-if="waiting">{{ label('同步中…|Syncing…') }}</small>
+      <small v-else-if="revision">{{ revision }}</small>
+    </span>
+    <small v-if="aliases.length" class="extras" :title="aliases.join(' · ')"
+      >{{ label('附加 |Extra ') }}{{ aliases.join(' · ') }}</small
+    >
     <span class="configure"
       >{{
         label(
@@ -444,34 +457,76 @@ onBeforeUnmount(() => {
 </template>
 <style scoped>
 .source-card {
-  display: grid;
-  justify-items: start;
-  gap: 7px;
+  display: flex;
+  align-items: stretch;
+  flex-direction: column;
+  gap: 8px;
   text-align: left;
-  width: 178px;
-  min-width: 178px;
+  width: 184px;
+  flex: none;
   height: auto;
   white-space: normal;
   padding: 14px;
   background: var(--surface);
-  border-radius: 12px;
+  border-radius: 10px;
 }
-.source-card > * {
+.source-label {
   display: flex;
   align-items: center;
-  gap: 5px;
-  max-width: 147px;
+  gap: 7px;
+  font-size: 13px;
+  color: var(--link);
+}
+.source-label b {
+  border-radius: 6px;
+  background: var(--active);
+  padding: 1px 6px;
+  font-size: 12px;
+}
+.source-card .extras,
+.source-name > * {
+  display: block;
+  max-width: 100%;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-.source-card strong,
 .source-card small {
-  display: block;
+  font-size: 12px;
+  font-weight: 400;
 }
 .source-card .configure {
   font-size: 12px;
-  color: var(--accent);
+  color: var(--link);
+}
+.source-card.vertical {
+  width: 100%;
+  flex-flow: row wrap;
+  justify-content: flex-start;
+  align-items: center;
+  gap: 6px 16px;
+  padding: 10px 14px;
+}
+.vertical .source-name {
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.vertical .extras {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.vertical .configure {
+  margin-inline-start: auto;
+  white-space: normal;
+}
+@media (max-width: 600px) {
+  .vertical .source-name {
+    flex-basis: 100%;
+    order: 1;
+  }
+  .vertical .extras {
+    order: 2;
+  }
 }
 .sources-modal {
   width: min(790px, calc(100vw - 28px));

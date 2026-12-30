@@ -83,7 +83,10 @@ const router = createRouter({
     },
     { path: '/:pathMatch(.*)*', redirect: '/home' },
   ],
-  scrollBehavior: () => ({ top: 0 }),
+  scrollBehavior(to, from, saved) {
+    if (saved) return saved
+    if (to.path !== from.path) return { top: 0 }
+  },
 })
 
 createApp(App).directive('searchable', searchable).use(router).mount('#app')

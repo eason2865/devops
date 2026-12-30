@@ -2,8 +2,8 @@
 import { useLocalPages } from './useLocalPages'
 import ListPager from './ListPager.vue'
 
-import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
-import { Plus, Pencil, RefreshCw, Search, Server, Network } from '@lucide/vue'
+import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { Plus, Pencil, RefreshCw, Search, Server, Network, ChevronRight } from '@lucide/vue'
 import { page, mutation, explain, permits, type Project, ApiError } from './api'
 import { label } from './navigation'
 import { t, translateError } from './i18n'
@@ -55,17 +55,53 @@ const rotate = ref(false)
 const replacement = ref('')
 const submit = mutation()
 const selected = computed(() => resources.value.find((e) => e.id === draft.value?.resource_id))
+const targetFilter = ref('')
+const expanded = ref('')
+const links = ref<Entry[]>([])
+const targetName = (e: Entry) =>
+  label(e.target === 'production' ? '生产|Production' : '预发布|Staging')
+const assigned = (e: Entry) => (env ? [e] : links.value.filter((x) => x.resource_id === e.id))
+const disabledResource = (e: Entry) =>
+  env && resources.value.some((r) => r.id === e.resource_id && !r.enabled)
+watch([keyword, state, targetFilter], () => {
+  expanded.value = ''
+})
+function clearFilters() {
+  keyword.value = state.value = targetFilter.value = ''
+}
 const filtered = computed(() =>
   entries.value.filter(
     (e) =>
       (!state.value || String(e.enabled) === state.value) &&
-      [e.name, e.id, e.address, e.resource_name, e.namespace, e.target, e.kind]
+      (!targetFilter.value ||
+        (targetFilter.value === 'none'
+          ? !assigned(e).length
+          : assigned(e).some((x) => x.target === targetFilter.value))) &&
+      [
+        e.name,
+        e.id,
+        e.address,
+        e.api_server,
+        e.resource_name,
+        e.namespace,
+        e.target,
+        e.kind,
+        ...assigned(e).flatMap((x) => [x.name, x.namespace, targetName(x)]),
+      ]
         .join(' ')
         .toLowerCase()
         .includes(keyword.value.trim().toLowerCase()),
   ),
 )
-const { pageNumber, pageCount, pageRows } = useLocalPages(() => filtered.value, [keyword, state])
+const { pageNumber, pageCount, pageRows } = useLocalPages(
+  () => filtered.value,
+  [keyword, state, targetFilter],
+)
+const {
+  pageRows: linkedPage,
+  pageNumber: linkNumber,
+  pageCount: linkPages,
+} = useLocalPages(() => links.value.filter((x) => x.resource_id === expanded.value), [expanded], 8)
 const abort = new AbortController()
 async function load() {
   if (busy.value) return
@@ -74,10 +110,11 @@ async function load() {
   try {
     const [data, options] = await Promise.all([
       page<Entry>(url, '', abort.signal),
-      env && writable ? page<Entry>(base + '/resources', '', abort.signal) : undefined,
+      page<Entry>(base + (env ? '/resources' : '/environments'), '', abort.signal),
     ])
     entries.value = data.items.filter((item) => env || item.kind === kind)
-    resources.value = options?.items ?? []
+    resources.value = env ? options.items : data.items
+    links.value = env ? data.items : options.items
   } catch (e) {
     if (!abort.signal.aborted) error.value = explain(e)
   } finally {
@@ -157,7 +194,7 @@ async function save() {
 }
 </script>
 <template>
-  <div class="bar">
+  <div class="bar inventory-bar">
     <h2>
       {{ title }} <span class="count">{{ filtered.length }}</span>
     </h2>
@@ -166,14 +203,25 @@ async function save() {
         ><Search /><input
           type="search"
           v-model="keyword"
-          :placeholder="label('搜索名称或地址|Search name or address')"
+          :placeholder="label('搜索名称、地址或环境|Name, address or environment')"
       /></label>
+      <select v-searchable v-model="targetFilter" :aria-label="label('环境类型|Environment type')">
+        <option value="">{{ label('全部环境|All environments') }}</option>
+        <option value="production">{{ label('生产|Production') }}</option>
+        <option value="staging">{{ label('预发布|Staging') }}</option>
+        <option v-if="!env" value="none">{{ label('未关联|Unassigned') }}</option>
+      </select>
       <select v-searchable v-model="state" :aria-label="label('状态|Status')">
         <option value="">{{ label('全部状态|All statuses') }}</option>
         <option value="true">{{ label('启用|Enabled') }}</option>
         <option value="false">{{ label('停用|Disabled') }}</option>
       </select>
-      <button :disabled="busy" :title="t('shell.retry')" @click="load">
+      <button
+        :disabled="busy"
+        :title="label('刷新|Refresh')"
+        :aria-label="label('刷新|Refresh')"
+        @click="load"
+      >
         <RefreshCw />
       </button>
       <button v-if="writable" class="primary" :disabled="busy || !!error" @click="edit()">
@@ -199,39 +247,105 @@ async function save() {
     </p>
     <section v-if="filtered.length" class="card records-list inventory">
       <div class="record labels">
-        <span>{{ label('名称|Name') }}</span><span>{{
-          label(env ? '部署目标|Resource' : kind === 'vm' ? '主机地址|Host' : '集群上下文|Context')
-        }}</span
-        ><span v-if="env">{{ label('类型|Target') }}</span
-        ><span>{{ label('状态|Status') }}</span
-        ><span>{{ t('workspace.actions') }}</span>
-      </div>
-      <article v-for="r in pageRows" :key="r.id" class="record">
-        <div>
-          <strong><CellText :text="r.name" /></strong><small>#{{ r.id }} · v{{ r.version }}</small>
-        </div>
-        <div>
-          <CellText :text="env ? r.resource_name || r.address : r.address" />
-          <small v-if="!env && kind === 'kubernetes'"
-            ><CellText
-              :text="
-                r.api_server
-                  ? label('已加密|Encrypted') + ' · ' + r.api_server
-                  : label('部署机上下文|Local context')
-              " /></small
-          ><small v-if="env"><CellText :text="r.namespace || r.address" /></small>
-        </div>
-        <span v-if="env">{{
-          label(r.target === 'production' ? '生产|Production' : '预发布|Staging')
+        <span>{{ label('名称|Name') }}</span>
+        <span>{{
+          label(
+            env
+              ? '部署目标|Resource'
+              : kind === 'vm'
+                ? '主机地址|Host address'
+                : '集群上下文|Context',
+          )
         }}</span>
-        <span
-          ><span :class="['badge', r.enabled ? 'succeeded' : 'canceled']">{{
-            label(r.enabled ? '启用|Enabled' : '停用|Disabled')
-          }}</span></span
-        >
-        <button class="text" v-if="writable" @click="edit(r)">
-          <Pencil />{{ label('编辑|Edit') }}</button
-        ><span v-else>—</span>
+        <span>{{ label(env ? '环境类型|Target' : '关联环境|Environments') }}</span>
+        <span>{{ label('配置状态|Configuration') }}</span>
+        <span v-if="writable">{{ t('workspace.actions') }}</span>
+      </div>
+      <article v-for="r in pageRows" :key="r.id">
+        <div class="record" :class="{ readonly: !writable }">
+          <div class="identity-name">
+            <button
+              class="text"
+              :title="r.name"
+              :aria-expanded="expanded === r.id"
+              @click="expanded = expanded === r.id ? '' : r.id"
+            >
+              <ChevronRight /><span>{{ r.name }}</span>
+            </button>
+            <small>{{ r.kind === 'kubernetes' ? 'Kubernetes' : 'VM' }} · #{{ r.id }}</small>
+          </div>
+          <div class="address">
+            <CellText :text="env ? r.resource_name || r.address : r.address" />
+            <small v-if="!env && kind === 'kubernetes'">
+              <CellText
+                :text="
+                  r.api_server
+                    ? label('已加密|Encrypted') + ' · ' + r.api_server
+                    : label('部署机上下文|Local context')
+                "
+              />
+            </small>
+            <small v-if="env"><CellText :text="r.namespace || r.address" /></small>
+          </div>
+          <span v-if="env">{{ targetName(r) }}</span>
+          <div v-else class="bindings">
+            <CellText
+              v-if="assigned(r).length"
+              :text="
+                assigned(r)[0].name +
+                (assigned(r).length > 1 ? ' +' + (assigned(r).length - 1) : '')
+              "
+              :detail="
+                assigned(r)
+                  .map((x) => x.name + ' · ' + targetName(x))
+                  .join('\n')
+              "
+            />
+            <small v-else>{{ label('未关联环境|Unassigned') }}</small>
+          </div>
+          <div class="configuration">
+            <span :class="['badge', r.enabled ? 'succeeded' : 'canceled']">{{
+              label(r.enabled ? '启用|Enabled' : '停用|Disabled')
+            }}</span>
+            <small v-if="disabledResource(r)" class="danger">{{
+              label('资源已停用|Resource disabled')
+            }}</small>
+          </div>
+          <button class="text edit" v-if="writable" @click="edit(r)">
+            <Pencil />{{ label('编辑|Edit') }}
+          </button>
+        </div>
+        <section v-if="expanded === r.id" class="resource-details">
+          <div>
+            <small>{{ label('名称|Name') }}</small
+            ><strong>{{ r.name }}</strong> · v{{ r.version }}
+          </div>
+          <div>
+            <small>{{
+              label(r.kind === 'vm' ? '主机地址|Host address' : '集群上下文|Context')
+            }}</small
+            ><code>{{ r.address }}</code>
+          </div>
+          <div v-if="r.api_server">
+            <small>API Server</small><code>{{ r.api_server }}</code>
+          </div>
+          <div v-if="r.ca_sha256">
+            <small>CA SHA-256</small><code>{{ r.ca_sha256 }}</code>
+          </div>
+          <div v-if="env && r.namespace">
+            <small>{{ label('命名空间|Namespace') }}</small
+            ><code>{{ r.namespace }}</code>
+          </div>
+          <div v-if="!env" class="associated">
+            <small>{{ label('关联环境|Linked environments') }} · {{ assigned(r).length }}</small>
+            <div v-for="x in linkedPage" :key="x.id" class="associated-row">
+              <strong>{{ x.name }}</strong><span>{{ targetName(x) }}</span
+              ><code>{{ x.namespace || x.address }}</code>
+              <span>{{ label(x.enabled ? '启用|Enabled' : '停用|Disabled') }}</span>
+            </div>
+            <ListPager v-model="linkNumber" :pages="linkPages" />
+          </div>
+        </section>
       </article>
     </section>
     <section class="card empty" v-else>
@@ -249,18 +363,21 @@ async function save() {
           )
         }}
       </h2>
-      <button v-if="entries.length" @click="keyword = state = ''">
+      <button v-if="entries.length" @click="clearFilters">
         {{ label('清除筛选|Clear filters') }}
       </button>
     </section>
     <ListPager v-model="pageNumber" :pages="pageCount" />
-    <p class="secondary" v-if="!env">
-      {{
-        label(
-          '启用状态决定资源能否用于环境配置。运行健康情况请查看服务状态。|Enabled resources can be assigned to environments. See Service health for observed workloads.',
-        )
-      }}
-    </p>
+    <div class="inventory-links" v-if="!env">
+      <RouterLink :to="base + '/environments'"
+        >{{ label('环境配置|Environments') }} <ChevronRight
+      /></RouterLink>
+      <RouterLink
+        v-if="kind === 'kubernetes' && permits(project, 'monitor.view')"
+        :to="base + '/services'"
+        >{{ label('项目服务状态|Project service health') }} <ChevronRight
+      /></RouterLink>
+    </div>
   </template>
   <Modal
     v-if="draft"
@@ -389,13 +506,85 @@ async function save() {
   overflow-wrap: anywhere;
 }
 .inventory {
-  --columns: 1.3fr 1.5fr 1fr auto;
+  --columns: 1.25fr 1.55fr 1fr minmax(104px, 0.8fr) 75px;
 }
-.inventory:has(.labels > :nth-child(5)) {
-  --columns: 1.3fr 1.5fr 1fr 1fr auto;
+.inventory:has(.readonly) {
+  --columns: 1.25fr 1.55fr 1fr minmax(104px, 0.8fr);
+}
+.inventory-bar .actions {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.inventory-bar .search {
+  width: min(285px, 100%);
+}
+.inventory-bar select {
+  width: auto;
+  max-width: 100%;
+}
+.inventory .record {
+  font-size: 13px;
+}
+.identity-name button {
+  max-width: 100%;
+  padding: 0;
+  min-height: 26px;
+  gap: 5px;
+}
+.identity-name button span {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.identity-name button svg,
+.inventory-links svg {
+  width: 15px;
+  height: 15px;
+}
+.identity-name button[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+.identity-name small {
+  padding-left: 20px;
 }
 small {
   display: block;
+  font-size: 12px;
+}
+.inventory-links {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+  font-size: 13px;
+}
+.resource-details {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 20px;
+  padding: 14px 20px;
+  background: var(--canvas);
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+.resource-details code {
+  font-size: 12px;
+}
+.associated {
+  grid-column: 1/-1;
+}
+.associated-row {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 1.3fr auto;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
 }
 .enable {
   display: flex;
@@ -406,16 +595,26 @@ small {
   width: 16px;
   height: 16px;
 }
-.bar select {
-  width: auto;
-  max-width: 100%;
-}
 @container (max-width:680px) {
-  .inventory .record {
-    grid-template-columns: 1fr 1fr;
-  }
-  .record > :nth-child(even) {
+  .inventory .configuration {
+    max-width: 105px;
+    grid-column: 2;
+    grid-row: 1;
+    justify-self: end;
     text-align: right;
+  }
+  .inventory .address {
+    grid-column: 1/-1;
+  }
+  .inventory .edit {
+    grid-column: 2;
+    grid-row: 3;
+  }
+  .resource-details {
+    grid-template-columns: 1fr;
+  }
+  .associated-row {
+    grid-template-columns: 1fr auto;
   }
 }
 </style>

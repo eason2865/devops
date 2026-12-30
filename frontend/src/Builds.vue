@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import ListPager from './ListPager.vue'
 import { withSearch } from './usePages'
+import { useSearchQuery } from './useSearchQuery'
 import { useCursorPages } from './useCursorPages'
 import CellText from './CellText.vue'
 import { permits, type BuildOptions } from './api'
@@ -25,7 +26,7 @@ import Modal from './Modal.vue'
 import StageStatus from './StageStatus.vue'
 import RunLog from './RunLog.vue'
 import { label } from './navigation'
-import { archiveNotice, archiveRef, pipelineName, taskName, type Pipeline } from './stages'
+import { archiveNotice, archiveRef, pipelineName, type Pipeline } from './stages'
 import { useVisibleRefresh } from './useVisibleRefresh'
 import { usePipelineFilter } from './usePipelineFilter'
 import PipelineFilter from './PipelineFilter.vue'
@@ -48,19 +49,23 @@ function showLog(run: Run, stage = '') {
   // Newer builds can displace the selected run from the current page.
   logRun.value = run
 }
-function stageSummary(run: Run) {
-  if (run.status !== 'running' && run.status !== 'failed') return ''
-  const names = ['prepare', ...(run.stages || []), 'archive']
-    .filter((id) => run.stage_status?.[id] === run.status)
-    .map((id) => taskName(id, run.task_options))
-  const reason = run.status === 'failed' ? translateError(run.reason || '') : ''
-  return [names.join(' + '), reason].filter(Boolean).join(' · ')
+function focusStage(run: Run) {
+  if (!['running', 'failed'].includes(run.status)) return ''
+  const stages = ['prepare', ...(run.stages || []), 'archive']
+  return (
+    stages.find((id) => run.stage_status?.[id] === 'failed') ||
+    stages.find((id) => run.stage_status?.[id] === 'running') ||
+    ''
+  )
+}
+function shortRef(value: string) {
+  return value?.replace(/^git@([a-f0-9]{10})[a-f0-9]{30}$/, '$1')
 }
 const pipelines = ref<Pipeline[]>([])
 const selectedPipeline = ref('')
 const selected = computed(() => pipelines.value.find((item) => item.id === selectedPipeline.value))
 const history = useCursorPages()
-const query = ref('')
+const query = useSearchQuery()
 const error = ref('')
 const receipt = ref<{ id: string; canceled: boolean }>()
 const loading = ref(false)
@@ -290,7 +295,6 @@ onBeforeUnmount(() => {
   <div class="bar">
     <div>
       <h2>{{ t('runs.title') }}</h2>
-      <p>{{ t('runs.hint') }}</p>
     </div>
     <div class="actions">
       <button :disabled="loading" :aria-label="t('runs.refresh')" @click="load()">
@@ -330,42 +334,59 @@ onBeforeUnmount(() => {
     {{ translateError(error) }} <span v-if="rows.length">{{ t('runs.stale') }}</span>
     <button :disabled="loading" @click="load()">{{ t('shell.retry') }}</button>
   </p>
-  <section class="card" v-if="rows.length">
+  <section class="card history" v-if="rows.length" :aria-label="t('runs.title')">
+    <div class="column-head" aria-hidden="true">
+      <span>{{ label('状态|Status') }}</span>
+      <span>{{ label('构建 / 流水线|Build / pipeline') }}</span>
+      <span>{{ label('执行进度|Progress') }}</span>
+      <span>{{ label('提交时间|Submitted') }}</span>
+      <span>{{ t('workspace.actions') }}</span>
+    </div>
     <article v-for="r in rows" :key="r.id" class="run-row">
       <details>
         <summary>
           <span class="badge" :class="r.status"
             ><component :is="status[r.status][1]" />{{ t(status[r.status][0]) }}</span
           >
-          <strong><CellText :text="'#' + r.id" /></strong>
           <span class="run-context">
-            <span class="build-source">
-              <span class="pipeline-origin"
-                ><CellText :text="pipelineName(r.pipeline_id, r.pipeline_name)"
-              /></span>
-              <GitBranch class="branch" /><CellText :text="r.source_ref" />
-              <small v-if="r.rerun_of"
-                ><CellText :text="t('runs.parent', { id: r.rerun_of })"
-              /></small>
-              <time :datetime="r.created_at">{{
-                new Date(r.created_at).toLocaleString(locale, { hourCycle: 'h23' })
-              }}</time>
+            <span class="build-name">
+              <strong>#{{ r.id }}</strong>
+              <CellText :text="pipelineName(r.pipeline_id, r.pipeline_name)" />
             </span>
-            <CellText
-              v-if="stageSummary(r)"
-              class="run-progress"
-              :class="{ danger: r.status === 'failed' }"
-              :text="stageSummary(r)"
-            />
+            <span class="build-source">
+              <GitBranch class="branch" /><code :title="r.source_ref">{{
+                shortRef(r.source_ref)
+              }}</code>
+              <small
+                v-if="r.extra_sources?.length"
+                :title="r.extra_sources.map((e) => e.alias).join(', ')"
+                >+{{ r.extra_sources.length }}</small
+              >
+              <CellText v-if="r.rerun_of" :text="t('runs.parent', { id: r.rerun_of })" />
+            </span>
           </span>
+          <StageStatus :run="r" compact />
+          <time :datetime="r.created_at">
+            <span>{{ new Date(r.created_at).toLocaleDateString(locale) }}</span>
+            <span>{{
+              new Date(r.created_at).toLocaleTimeString(locale, { hourCycle: 'h23' })
+            }}</span>
+          </time>
         </summary>
+        <div v-if="r.status === 'failed' && r.reason" class="failure">
+          <CircleX /><span>{{ translateError(r.reason) }}</span>
+        </div>
         <StageStatus
-          v-if="r.stages?.length"
+          v-if="r.stages?.length || r.groups?.length || r.stage_status?.prepare"
           :run="r"
           :show-logs="permits(project, 'pipeline.view')"
           @logs="showLog(r, $event)"
         />
         <dl>
+          <dt>{{ t('runs.source') }}</dt>
+          <dd>
+            <code>{{ r.source_ref }}</code>
+          </dd>
           <dt>{{ t('runs.template') }}</dt>
           <dd>
             {{ r.template_ref }}
@@ -389,9 +410,9 @@ onBeforeUnmount(() => {
           <dd>
             <code>{{ r.artifact_digest || t('runs.notReady') }}</code>
           </dd>
-          <template v-if="r.reason"
+          <template v-if="r.reason && r.status !== 'failed'"
             ><dt>{{ t('runs.reason') }}</dt>
-            <dd>{{ r.status === 'failed' ? translateError(r.reason) : r.reason }}</dd></template
+            <dd>{{ r.reason }}</dd></template
           >
           <template v-if="!error && r.status === 'succeeded' && r.artifact_digest && canDownload">
             <dt>{{ t('runs.artifact') }}</dt>
@@ -428,7 +449,12 @@ onBeforeUnmount(() => {
         class="text log-button"
         :aria-label="label('查看运行日志|View run logs') + ' #' + r.id"
         aria-haspopup="dialog"
-        @click="showLog(r)"
+        :title="
+          r.status === 'failed'
+            ? label('查看失败日志|View failure logs')
+            : label('查看运行日志|View run logs')
+        "
+        @click="showLog(r, focusStage(r))"
       >
         <Logs />{{ label('日志|Logs') }}
       </button>
@@ -607,62 +633,145 @@ onBeforeUnmount(() => {
 .bar > .actions {
   margin-left: auto;
 }
+.history {
+  container: runs / inline-size;
+  --columns: 108px minmax(0, 1.2fr) minmax(0, 1.5fr) 108px 12px;
+}
 .run-row {
   position: relative;
-  container: run-row / inline-size;
 }
 .run-row + .run-row {
   border-top: 1px solid var(--line);
 }
+.column-head,
+summary {
+  display: grid;
+  grid-template-columns: var(--columns);
+  padding: 11px 92px 11px 16px;
+  align-items: center;
+  gap: 14px;
+}
+.column-head {
+  position: relative;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--muted);
+  background: var(--subtle);
+  border-bottom: 1px solid var(--line);
+  padding-block: 8px;
+}
+.column-head span:last-child {
+  position: absolute;
+  right: 19px;
+}
 .log-button {
   position: absolute;
-  top: 6px;
-  right: 10px;
+  top: 16px;
+  right: 11px;
   font-size: 13px;
   gap: 5px;
 }
-summary {
-  padding-right: 96px;
-  grid-template-columns: 108px 50px minmax(0, 1fr) auto;
-}
-summary strong,
-.run-context {
+.run-context,
+.build-source,
+.build-name {
   min-width: 0;
 }
-.run-progress {
-  display: block;
-  margin-top: 4px;
-  font-size: 12px;
-}
-.run-progress:not(.danger) {
-  color: var(--link);
-}
+.build-name,
 .build-source {
   display: flex;
-  min-width: 0;
   align-items: center;
+  gap: 7px;
 }
-.pipeline-origin {
-  min-width: 0;
-  flex: 0 0 27%;
-  margin-right: 8px;
+.build-name {
+  font-weight: 600;
+}
+.build-name strong {
+  color: var(--link);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+.build-source {
+  margin-top: 3px;
   color: var(--muted);
+  font-size: 12px;
+}
+.build-source code {
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
+  max-width: 70%;
 }
 .build-source small {
-  flex: 0 0 auto;
-  max-width: 40%;
-  margin-left: 6px;
+  color: var(--link);
+  font-size: 12px;
 }
-.build-source time {
-  margin-left: auto;
-  padding-left: 10px;
-  white-space: nowrap;
+.branch {
+  margin: 0;
+  width: 13px;
+  height: 13px;
 }
-@container run-row (max-width: 640px) {
+time {
+  color: var(--muted);
+  font-size: 12px;
+  display: grid;
+  font-variant-numeric: tabular-nums;
+}
+.failure {
+  color: light-dark(#a31b32, #ffabb6);
+  background: light-dark(#fff4f6, #341e2b);
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  overflow-wrap: anywhere;
+  padding: 9px 16px;
+  font-size: 13px;
+}
+.failure svg {
+  margin-top: 2px;
+}
+dl {
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  gap: 8px;
+  grid-template-columns: min(26%, 130px) minmax(0, 1fr);
+}
+dd small {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+}
+dd code {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+@container runs (max-width: 810px) {
+  .column-head,
   summary {
-    padding-right: 16px;
-    grid-template-columns: auto minmax(0, 1fr) 80px;
+    grid-template-columns: 96px minmax(0, 1fr) minmax(0, 1.1fr) 84px 10px;
+    gap: 10px;
+    padding-inline: 12px 80px;
+  }
+  .log-button {
+    right: 7px;
+  }
+  summary .badge {
+    font-size: 12px;
+    padding: 3px 7px;
+  }
+  .column-head span:last-child {
+    right: 10px;
+  }
+}
+@container runs (max-width: 680px) {
+  .column-head {
+    display: none;
+  }
+  summary {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) 80px;
     row-gap: 6px;
+    padding: 10px 14px;
   }
   summary::after {
     grid-area: 1/3;
@@ -670,29 +779,45 @@ summary strong,
   }
   .log-button {
     top: 5px;
+    right: 8px;
   }
-  .run-context {
-    grid-column: 1/-1;
+  summary .badge {
+    grid-area: 1/1;
   }
-  .build-source {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    row-gap: 4px;
+  summary .run-context {
+    grid-area: 2/1;
   }
-  .pipeline-origin {
-    grid-column: 1/-1;
-    margin-right: 0;
+  summary .compact {
+    grid-area: 2/2/3/4;
   }
-  .build-source time,
-  .build-source small {
+  summary time {
+    grid-area: 1/2;
+    display: flex;
+    justify-content: flex-end;
+    gap: 6px;
     font-size: 11px;
+    white-space: nowrap;
   }
-  .build-source small {
-    max-width: 90px;
+}
+@container runs (max-width: 445px) {
+  summary {
+    grid-template-columns: minmax(0, 1fr) 80px;
   }
-  .build-source time {
-    grid-column: 1/-1;
-    padding: 0;
+  summary::after {
+    grid-area: 1/2;
+  }
+  summary .run-context {
+    grid-area: 2/1/3/3;
+  }
+  summary .compact {
+    grid-area: 3/1/4/3;
+  }
+  summary time {
+    grid-area: 4/1/5/3;
+    justify-content: start;
+  }
+  dl {
+    padding-inline: 12px;
   }
 }
 </style>

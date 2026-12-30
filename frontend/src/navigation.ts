@@ -48,10 +48,7 @@ export function menuFor(user: User, project?: Project) {
       .filter(([page]) => {
         if (!project && liveTools.includes(page)) return false
         if (project && ['repositories', 'variables'].includes(page))
-          return (
-            permits(project, 'project.manage') ||
-            permits(project, 'pipeline.view')
-          )
+          return permits(project, 'project.manage') || permits(project, 'pipeline.view')
         if (project && ['clusters', 'vms', 'environments'].includes(page))
           return ['project.manage', 'release.view', 'deployments.view'].some((k) =>
             permits(project, k),
@@ -75,4 +72,20 @@ export function destination(page: string, project?: Project) {
   if (adminTools.includes(page)) return '/' + page
   if (liveTools.includes(page)) return (base || '/workspace') + '/' + page
   return '/home'
+}
+
+// Global pages have no implicit project. Only offer destinations reachable
+// in at least one project and let the user choose the actual scope.
+export function globalMenu(user: User, projects: Project[]) {
+  const visible = new Set<string>()
+  for (const project of projects) {
+    for (const group of menuFor(user, project)) for (const link of group.links) visible.add(link.id)
+  }
+  if (!projects.length) return menuFor(user)
+  return groups.flatMap(([icon, name, items]) => {
+    const links = Object.entries(items)
+      .filter(([id]) => visible.has(id))
+      .map(([id, text]) => ({ id, text }))
+    return links.length ? [{ icon, name, links }] : []
+  })
 }
