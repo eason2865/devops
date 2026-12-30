@@ -5,7 +5,7 @@ import ListPager from './ListPager.vue'
 
 import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { Plus, Pencil, RefreshCw, Search, Server, Network, ChevronRight } from '@lucide/vue'
-import { page, mutation, explain, permits, type Project, ApiError } from './api'
+import { page, mutation, explain, permits, principalName, type Project, ApiError } from './api'
 import { label } from './navigation'
 import { locale, t, translateError } from './i18n'
 import KubeContext from './KubeContext.vue'
@@ -15,8 +15,16 @@ import EnvironmentReceipt from './EnvironmentReceipt.vue'
 import ResourceProbe from './ResourceProbe.vue'
 import ApproverPicker from './ApproverPicker.vue'
 import ApprovalSummary from './ApprovalSummary.vue'
+import PublisherPicker from './PublisherPicker.vue'
+import PublisherSummary from './PublisherSummary.vue'
+import {
+  publisherDraft,
+  publisherDraftIssue,
+  publisherFields,
+  type PublisherPolicy,
+} from './publishers'
 import { approvalDraft, approvalDraftIssue, approvalFields } from './approvalDraft'
-import { approvalLabel, approverName, type ApprovalPolicy } from './approval'
+import { approvalLabel, type ApprovalPolicy } from './approval'
 import {
   type ProbeResource,
   probeLabels,
@@ -26,7 +34,7 @@ import {
 } from './resourceProbe'
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ project: Project; tool: string }>()
-interface Entry extends ProbeResource, ApprovalPolicy {
+interface Entry extends ProbeResource, ApprovalPolicy, PublisherPolicy {
   name: string
   resource_id?: string
   resource_name?: string
@@ -199,7 +207,11 @@ const filtered = computed(() =>
           categoryOf(x),
           categoryName(categoryOf(x)),
           ...(env
-            ? [approvalLabel(x.approval_mode), ...(x.approvers ?? []).map(approverName)]
+            ? [
+                approvalLabel(x.approval_mode),
+                ...(x.approvers ?? []).map(principalName),
+                ...(x.publishers ?? []).map(principalName),
+              ]
             : []),
         ]),
       ]
@@ -242,8 +254,12 @@ async function load() {
 onMounted(load)
 onBeforeUnmount(() => abort.abort())
 const review = ref(approvalDraft())
+const publishing = ref(publisherDraft())
 function edit(row?: Entry) {
-  if (env) review.value = approvalDraft(row)
+  if (env) {
+    review.value = approvalDraft(row)
+    publishing.value = publisherDraft(row)
+  }
   sealed.value = replacement.value = ''
   rotate.value = false
   ready.value = true
@@ -291,7 +307,8 @@ const formHint = computed(() => {
         Object.values(presets).some((s) => s.split('|')[0] === key))
     )
       return label('该名称已是预设类型，请直接选择。|Choose this built-in type from the list.')
-    const policyIssue = approvalDraftIssue(review.value)
+    const policyIssue =
+      approvalDraftIssue(review.value) || publisherDraftIssue(publishing.value, review.value)
     if (policyIssue) return policyIssue
     if (!selected.value) return label('请选择部署资源。|Choose a deployment resource.')
     if (x.target === 'production' && selected.value.kind === 'vm' && (!x.id || x.enabled))
@@ -359,6 +376,7 @@ async function save() {
         ...(env
           ? {
               ...policyChanges(x),
+              ...publisherFields(publishing.value, x),
               resource_id: x.resource_id,
               namespace: selected.value?.kind === 'vm' ? '' : x.namespace.trim(),
               target: x.target,
@@ -534,7 +552,13 @@ async function save() {
             <small v-if="r.approval_mode && r.approval_mode !== 'project'">
               <CellText
                 :text="approvalLabel(r.approval_mode)"
-                :detail="r.approvers?.map(approverName).join(' · ')"
+                :detail="r.approvers?.map(principalName).join(' · ')"
+              />
+            </small>
+            <small v-if="r.publishers?.length">
+              <CellText
+                :text="label('指定发布人|Designated publishers') + ' · ' + r.publishers.length"
+                :detail="r.publishers.map(principalName).join(' · ')"
               />
             </small>
           </div>
@@ -629,6 +653,11 @@ async function save() {
           <div v-if="env">
             <small>{{ label('审批方式|Approval policy') }}</small>
             <ApprovalSummary :policy="r" />
+          </div>
+          <div v-if="env">
+            <small>{{ label('发布权限|Publishing access') }}</small>
+            <PublisherSummary v-if="r.publishers?.length" :policy="r" />
+            <span v-else>{{ label('按项目权限|Project permissions') }}</span>
           </div>
           <div v-if="env && r.namespace">
             <small>{{ label('命名空间|Namespace') }}</small><code>{{ r.namespace }}</code>
@@ -772,7 +801,13 @@ async function save() {
               required
               pattern="[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?"
           /></label>
+          <PublisherPicker :project-id="project.id" v-model="publishing" />
           <ApproverPicker :project-id="project.id" v-model="review" />
+          <small v-if="publishing.restricted || review.mode !== 'project'">{{
+            label(
+              '启用后，同一通道须使用绑定环境的 CD 流水线。|Once enabled, this channel requires a CD pipeline bound to an environment.',
+            )
+          }}</small>
           <small v-if="draft.id">{{
             label(
               '保存后不可更改部署通道、资源和命名空间。|The deployment channel, resource and namespace are fixed after creation.',

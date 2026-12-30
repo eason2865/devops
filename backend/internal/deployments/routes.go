@@ -164,6 +164,9 @@ func create(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
+	if err := delivery.RequirePublisher(r.Context(), tx, project, in.Release, actor.ID); err != nil {
+		return nil, err
+	}
 	if in.Target == "production" {
 		if err := a.authorizeReport(r, tx, actor, in, key); err != nil {
 			return nil, err

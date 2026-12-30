@@ -1,9 +1,9 @@
 <script setup lang="ts">
+import { principalName } from './api'
 import { computed } from 'vue'
 import {
   approvalLabel,
   approvalProgress,
-  approverName,
   isSequential,
   levelLabel,
   reviewLevels,
@@ -51,7 +51,7 @@ const remaining = computed(
 )
 function name(id: string) {
   const person = props.policy?.approvers?.find((item) => item.id === id)
-  return person ? approverName(person) : '#' + id
+  return person ? principalName(person) : '#' + id
 }
 function voteAuthor(id: string) {
   const index = levels.value.findIndex((level) => level.approver_ids.includes(id))
@@ -104,10 +104,10 @@ function voteAuthor(id: string) {
         )
       }}
       ·
-      {{ remaining.map(approverName).join(label('、|, ')) }}
+      {{ remaining.map(principalName).join(label('、|, ')) }}
     </small>
     <small v-if="excluded">
-      {{ approverName(excluded) }} · {{ label('申请人不参与审批|Requester excluded from review') }}
+      {{ principalName(excluded) }} · {{ label('申请人不参与审批|Requester excluded from review') }}
     </small>
     <div
       v-if="policy?.reviews?.length"

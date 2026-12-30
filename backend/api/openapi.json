@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DevOps Kubernetes API",
-    "version": "1.15.0",
+    "version": "1.16.0",
     "description": "通过 Kubernetes 的 web 服务访问控制台 API，默认使用 kubectl port-forward 转发至回环地址。独立集群使用 HTTPS 域名和 __Secure-devops 会话 Cookie。所有写请求使用 X-Requested-With，除会话登录和退出外，写请求都需提供幂等键。请求体最大 64 KiB。错误结构描述 Go API 响应，网关拦截请求时可能直接返回非 JSON 内容。"
   },
   "servers": [
@@ -1794,7 +1794,7 @@
           "Releases"
         ],
         "summary": "提交发布计划",
-        "description": "需要 release.create 权限。项目构建须成功且最新复检通过，未复检返回 409 check_required，未通过返回 409 check_failed。生产须指定本次构建登记的镜像或获准的外部镜像，预发布不能指定镜像。前置环境必须按顺序成功部署同一构建和同一 CD 版本。前序部署缺失、乱序、被回退或替换时返回 409 promotion_required。同一制品在同一环境已有待审批计划时返回 409 duplicate_plan。新计划为 pending，审批和部署分别进行。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。可提前审批。可设置审批时限和一次性部署窗口，均省略时不限时。两个边界均须精确到秒并带时区。时间无效返回 422 invalid_deployment_window。已撤回或超时后可用新幂等键重新申请。重提时原申请被锁返回 409 release_busy，可稍后用本次幂等键和原请求体重试。申请固定当次环境的审批策略。指定名单已失效或无法满足禁止自审的要求时返回 409 approvers_unavailable。启用指定审批后，同通道默认发布无法新建、批准、下载或开始部署，返回 409 protected_target。",
+        "description": "需要 release.create 权限。项目构建须成功且最新复检通过，未复检返回 409 check_required，未通过返回 409 check_failed。生产须指定本次构建登记的镜像或获准的外部镜像，预发布不能指定镜像。前置环境必须按顺序成功部署同一构建和同一 CD 版本。前序部署缺失、乱序、被回退或替换时返回 409 promotion_required。同一制品在同一环境已有待审批计划时返回 409 duplicate_plan。新计划为 pending，审批和部署分别进行。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。可提前审批。可设置审批时限和一次性部署窗口，均省略时不限时。两个边界均须精确到秒并带时区。时间无效返回 422 invalid_deployment_window。已撤回或超时后可用新幂等键重新申请。重提时原申请被锁返回 409 release_busy，可稍后用本次幂等键和原请求体重试。申请固定当次环境的审批策略。指定名单已失效或无法满足禁止自审的要求时返回 409 approvers_unavailable。启用指定审批或限制发布人后，同通道默认发布无法新建、批准、下载或开始部署，返回 409 protected_target。指定发布人时，申请人须在本阶段名单中且仍有申请资格，否则返回 403 not_publisher。名单失效返回 409 publishers_unavailable。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -1884,7 +1884,7 @@
           "Releases"
         ],
         "summary": "审批发布计划",
-        "description": "需要 release.approve 权限。不能审批本人提交的计划。仅可决定 pending 计划，已结束返回 409。批准时重验 CD 版本、环境、前序部署和构建质量或外部许可，驳回不受这些条件限制。审批不触发部署。未绑定镜像的历史生产申请只能驳回。批准滚动升级或 Helm 升级必须回传申请中的 rollout_strategy，缺失或不匹配返回 409 strategy_mismatch。驳回时省略该字段。申请已撤回或已过审批时限时返回 409 already_reviewed。指定模式下，未获指定返回 403 not_designated，待审批时重复投票返回 409 already_voted，名单资格不足返回 409 approvers_unavailable。多级审批时，非当前级的指定人投票返回 409 inactive_approval_level。会签和多级审批的每次成功投票都返回 200，必须检查 status，pending 仍需其他人审批。启用指定审批后，同通道默认发布无法新建、批准、下载或开始部署，返回 409 protected_target。",
+        "description": "需要 release.approve 权限。不能审批本人提交的计划。仅可决定 pending 计划，已结束返回 409。批准时重验 CD 版本、环境、前序部署和构建质量或外部许可，驳回不受这些条件限制。审批不触发部署。未绑定镜像的历史生产申请只能驳回。批准滚动升级或 Helm 升级必须回传申请中的 rollout_strategy，缺失或不匹配返回 409 strategy_mismatch。驳回时省略该字段。申请已撤回或已过审批时限时返回 409 already_reviewed。指定模式下，未获指定返回 403 not_designated，待审批时重复投票返回 409 already_voted，名单资格不足返回 409 approvers_unavailable。多级审批时，非当前级的指定人投票返回 409 inactive_approval_level。会签和多级审批的每次成功投票都返回 200，必须检查 status，pending 仍需其他人审批。启用指定审批或限制发布人后，同通道默认发布无法新建、批准、下载或开始部署，返回 409 protected_target。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -2064,7 +2064,7 @@
           "Deployments"
         ],
         "summary": "占用生产发布计划",
-        "description": "需要 deployments.report 权限。在操作集群前持久化随机操作标识及目标指纹，再以审批镜像占用计划。同一账号、操作和指纹可重试，普通占用每次重验环境和质量门禁或外部许可，含原幂等键重放。已上报、其他操作占用或目标不符返回 409 deployment_claim_conflict。审批或镜像不匹配返回 404。占用成功不会直接部署。启用指定审批后，同通道默认发布无法新建、批准、下载或开始部署，返回 409 protected_target。指定部署窗口时，以数据库时钟验证每次准入。尚未开启或已结束分别返回 409 deployment_window_not_open 或 deployment_window_closed。",
+        "description": "需要 deployments.report 权限。在操作集群前持久化随机操作标识及目标指纹，再以审批镜像占用计划。同一账号、操作和指纹可重试，普通占用每次重验环境和质量门禁或外部许可，含原幂等键重放。已上报、其他操作占用或目标不符返回 409 deployment_claim_conflict。审批或镜像不匹配返回 404。占用成功不会直接部署。启用指定审批或限制发布人后，同通道默认发布无法新建、批准、下载或开始部署，返回 409 protected_target。指定部署窗口时，以数据库时钟验证每次准入。尚未开启或已结束分别返回 409 deployment_window_not_open 或 deployment_window_closed。指定发布人时，操作人须在申请快照中且仍有部署资格，否则返回 403 not_publisher。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -2154,7 +2154,7 @@
           "Releases"
         ],
         "summary": "下载已批准的预发布制品",
-        "description": "需要 release.download 权限。仅返回已批准的 staging 申请关联的成功构建，制品摘要必须与申请一致。其他目标和未批准申请返回 404。未复检返回 409 check_required，最近一次未通过返回 409 check_failed。下载前写入审计，不表示已经部署。启用指定审批后，同通道默认发布无法新建、批准、下载或开始部署，返回 409 protected_target。指定部署窗口时，以数据库时钟验证每次准入。尚未开启或已结束分别返回 409 deployment_window_not_open 或 deployment_window_closed。有窗口时仅 GET 为当前账号记录准入。",
+        "description": "需要 release.download 权限。仅返回已批准的 staging 申请关联的成功构建，制品摘要必须与申请一致。其他目标和未批准申请返回 404。未复检返回 409 check_required，最近一次未通过返回 409 check_failed。下载前写入审计，不表示已经部署。启用指定审批或限制发布人后，同通道默认发布无法新建、批准、下载或开始部署，返回 409 protected_target。指定部署窗口时，以数据库时钟验证每次准入。尚未开启或已结束分别返回 409 deployment_window_not_open 或 deployment_window_closed。有窗口或限制发布人时仅 GET 为当前账号记录准入。指定发布人时，操作人须在申请快照中且仍有部署资格，否则返回 403 not_publisher。",
         "responses": {
           "200": {
             "description": "成功",
@@ -2461,7 +2461,7 @@
           "Deployments"
         ],
         "summary": "上报部署或回退结果",
-        "description": "需要 deployments.report 权限。预发布须匹配已审批的构建、摘要和模板。生产须匹配审批镜像，先占用发布计划，使用占用账号上报，幂等键为 {operation_id}-{action}-{status}。同一计划最多一次生产部署和一次回退。回退后不得补报部署成功。升级前已完成部署的历史回退沿用原操作人和操作标识。部署成功时重验环境和质量门禁或外部镜像许可。失败及回退不要求门禁仍然有效。同一项目的回执幂等键长期保留，原操作人可用相同内容重试。服务记录上报结果，不直接操作集群。有窗口的预发布成功回执需同一账号曾在窗口内领取制品，否则返回 409 admission_required。已有准入的回执及回退不受窗口截止限制。",
+        "description": "需要 deployments.report 权限。预发布须匹配已审批的构建、摘要和模板。生产须匹配审批镜像，先占用发布计划，使用占用账号上报，幂等键为 {operation_id}-{action}-{status}。同一计划最多一次生产部署和一次回退。回退后不得补报部署成功。升级前已完成部署的历史回退沿用原操作人和操作标识。部署成功时重验环境和质量门禁或外部镜像许可。失败及回退不要求门禁仍然有效。同一项目的回执幂等键长期保留，原操作人可用相同内容重试。服务记录上报结果，不直接操作集群。有窗口或限制发布人的预发布成功回执需同一账号曾领取批准制品，设有窗口时须在窗口内领取，否则返回 409 admission_required。已有准入的回执及回退不受窗口截止限制。指定发布人时，操作人须在申请快照中且仍有部署资格，否则返回 403 not_publisher。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -6217,6 +6217,86 @@
         }
       }
     },
+    "/api/projects/{id}/publishers": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "get": {
+        "operationId": "listEligiblePublishers",
+        "tags": [
+          "Projects"
+        ],
+        "summary": "查询环境可指定的发布人",
+        "description": "需要 project.manage。仅控制台可用。列出已启用且能申请或部署的显式项目成员，按账号编号倒序分页。can_request 需要 release.view 和 release.create，can_deploy 需要 release.view、release.download、deployments.view 和 deployments.report。",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "description": "按名称模糊搜索，或用 #账号编号精确查找。"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/PublisherPage"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          }
+        }
+      }
+    },
     "/api/projects/{id}/environments": {
       "parameters": [
         {
@@ -6419,6 +6499,15 @@
                     "maxItems": 5,
                     "description": "从第一级到最后一级，2 至 5 级合计最多 20 人，不允许重复账号。",
                     "minItems": 2
+                  },
+                  "publisher_ids": {
+                    "type": "array",
+                    "maxItems": 20,
+                    "uniqueItems": true,
+                    "items": {
+                      "$ref": "#/components/schemas/Id"
+                    },
+                    "description": "省略时新建使用项目权限、编辑保留原名单。空数组取消限制。否则指定 1 至 20 个不同的发布人账号编号，至少一人可申请且一人可部署。"
                   }
                 },
                 "required": [
@@ -6513,7 +6602,7 @@
             }
           }
         },
-        "description": "生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。需要 project.manage。多级审批须同时传 approval_mode=sequential 和 approval_levels，不传顶层 approver_ids。其他审批方式传 approval_mode 和 approver_ids，不传 approval_levels。省略时新建使用 project，编辑保留原配置。无效名单返回 422 invalid_approvers。同一项目、资源、通道和命名空间下，存在指定审批时不能同时启用两个环境，冲突返回 409 approval_conflict。"
+        "description": "生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。需要 project.manage。多级审批须同时传 approval_mode=sequential 和 approval_levels，不传顶层 approver_ids。其他审批方式传 approval_mode 和 approver_ids，不传 approval_levels。省略时新建使用 project，编辑保留原配置。无效名单返回 422 invalid_approvers。同一项目、资源、通道和命名空间下，存在指定审批时不能同时启用两个环境，冲突返回 409 approval_conflict。发布人无效返回 422 invalid_publishers，所有可申请人均须自审时返回 422 publisher_review_conflict。指定发布人时，同项目、资源和命名空间下的其他环境即使跨通道也不能同时启用。"
       }
     },
     "/api/projects/{id}/environments/{environment_id}": {
@@ -6535,7 +6624,7 @@
         "tags": [
           "Projects"
         ],
-        "summary": "更新环境名称、分类或启用状态",
+        "summary": "更新环境名称、分类、启用状态、审批策略或发布人",
         "responses": {
           "400": {
             "$ref": "#/components/responses/Error400"
@@ -6660,6 +6749,15 @@
                     "maxItems": 5,
                     "description": "从第一级到最后一级，2 至 5 级合计最多 20 人，不允许重复账号。",
                     "minItems": 2
+                  },
+                  "publisher_ids": {
+                    "type": "array",
+                    "maxItems": 20,
+                    "uniqueItems": true,
+                    "items": {
+                      "$ref": "#/components/schemas/Id"
+                    },
+                    "description": "省略时新建使用项目权限、编辑保留原名单。空数组取消限制。否则指定 1 至 20 个不同的发布人账号编号，至少一人可申请且一人可部署。"
                   }
                 },
                 "required": [
@@ -6755,7 +6853,7 @@
             }
           }
         },
-        "description": "需要 project.manage。提交当前 version，资源、部署通道和命名空间不可变。须先停用所有引用此环境的 CD 流水线，包括将它作为前置环境的流水线。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。多级审批须同时传 approval_mode=sequential 和 approval_levels，不传顶层 approver_ids。其他审批方式传 approval_mode 和 approver_ids，不传 approval_levels。省略时新建使用 project，编辑保留原配置。无效名单返回 422 invalid_approvers。同一项目、资源、通道和命名空间下，存在指定审批时不能同时启用两个环境，冲突返回 409 approval_conflict。"
+        "description": "需要 project.manage。提交当前 version，资源、部署通道和命名空间不可变。须先停用所有引用此环境的 CD 流水线，包括将它作为前置环境的流水线。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。多级审批须同时传 approval_mode=sequential 和 approval_levels，不传顶层 approver_ids。其他审批方式传 approval_mode 和 approver_ids，不传 approval_levels。省略时新建使用 project，编辑保留原配置。无效名单返回 422 invalid_approvers。同一项目、资源、通道和命名空间下，存在指定审批时不能同时启用两个环境，冲突返回 409 approval_conflict。发布人无效返回 422 invalid_publishers，所有可申请人均须自审时返回 422 publisher_review_conflict。指定发布人时，同项目、资源和命名空间下的其他环境即使跨通道也不能同时启用。"
       }
     },
     "/api/projects/{id}/resources/kubeconfig_key": {
@@ -6896,11 +6994,14 @@
           "404": {
             "$ref": "#/components/responses/Error404"
           },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
           "500": {
             "$ref": "#/components/responses/Error500"
           }
         },
-        "description": "只返回已批准生产计划的 JWE，要求 release.view、deployments.view 和 deployments.report。审计记录包含请求路径与状态。"
+        "description": "只返回已批准生产计划的 JWE，要求 release.view、deployments.view 和 deployments.report。审计记录包含请求路径与状态。指定发布人时，操作人须在申请快照中且仍有部署资格，否则返回 403 not_publisher。占用前须匹配当前 CD 和环境，变更返回 409 delivery_changed。占用后限原部署账号领取。"
       }
     },
     "/api/projects/{id}/repositories": {
@@ -8569,6 +8670,10 @@
           "builds_paused": {
             "type": "boolean",
             "description": "暂停创建和重跑，不中断已入队或在执行的构建"
+          },
+          "explicit_member": {
+            "type": "boolean",
+            "description": "当前账号是否已加入项目。平台管理员的项目权限不依赖此字段，但指定发布人和指定审批人均需显式加入项目。"
           }
         },
         "additionalProperties": false
@@ -9366,6 +9471,51 @@
         },
         "additionalProperties": false
       },
+      "PublisherCandidate": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "can_request": {
+            "type": "boolean"
+          },
+          "can_deploy": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "display_name",
+          "can_request",
+          "can_deploy"
+        ],
+        "additionalProperties": false
+      },
+      "PublisherPage": {
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublisherCandidate"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "pattern": "^([1-9][0-9]{0,18})?$",
+            "description": "下一页的 cursor，末页为空字符串。"
+          }
+        },
+        "additionalProperties": false
+      },
       "ApprovalMode": {
         "type": "string",
         "enum": [
@@ -9888,6 +10038,14 @@
             "format": "date-time",
             "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
             "description": "部署窗口结束时间（不含），距提交至少 1 分钟且不超过 30 天。开始须早于结束，窗口最长 720 小时。已准入的操作可以在结束后上报或回退。"
+          },
+          "publishers": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/Approver"
+            },
+            "description": "环境限制的发布人，空数组沿用项目权限。发布申请返回当时的名单快照。"
           }
         },
         "additionalProperties": false,
@@ -11586,6 +11744,14 @@
               },
               "maxItems": 5,
               "description": "从第一级到最后一级，2 至 5 级合计最多 20 人，不允许重复账号。其他审批方式返回空数组或省略此字段。"
+            },
+            "publishers": {
+              "type": "array",
+              "maxItems": 20,
+              "items": {
+                "$ref": "#/components/schemas/Approver"
+              },
+              "description": "环境限制的发布人，空数组沿用项目权限。发布申请返回当时的名单快照。"
             }
           },
           "additionalProperties": false
@@ -11841,7 +12007,7 @@
             "items": {
               "$ref": "#/components/schemas/ReleaseTarget"
             },
-            "description": "有启用指定审批环境的通道，即使尚未关联 CD 也需要绑定具体环境后才能发布。"
+            "description": "有启用指定审批或指定发布人的环境的通道，需通过命名 CD 发布。"
           }
         },
         "additionalProperties": false
@@ -12163,6 +12329,14 @@
             },
             "maxItems": 5,
             "description": "从第一级到最后一级，2 至 5 级合计最多 20 人，不允许重复账号。其他审批方式返回空数组或省略此字段。"
+          },
+          "publishers": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/Approver"
+            },
+            "description": "环境限制的发布人，空数组沿用项目权限。发布申请返回当时的名单快照。"
           }
         },
         "required": [

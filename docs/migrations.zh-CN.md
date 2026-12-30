@@ -39,9 +39,12 @@ kubectl --context docker-desktop -n devops exec db-0 -- psql -X -U postgres -d d
 - 使用能在事务中执行的普通 SQL，禁止自行提交事务、执行 psql 元命令或使用 `CREATE INDEX CONCURRENTLY`。索引构建可能阻塞写入，先在相近规模的备份副本演练并确认时限与维护窗口。
 - 优先添加可选列、表或索引。在安装脚本的授权段列出角色所需的最小权限。若新程序依赖新增结构，同步更新安装脚本和[后端启动检查](../backend/internal/service/database.go)中的最低版本。先验证新旧镜像均可读写，再切换应用。
 
-## 升级到 052
+## 升级到 053
 
-当前 API 和 Worker 要求至少 052。升级前暂停新构建、仓库同步和发布，等待队列排空，使用原版本备份并验证数据库与交付文件。停用旧版写入入口，按本机或[外部集群](cluster.zh-CN.md)流程完成迁移。先准备新版 Job 工具链镜像，再更新 Worker、Git 连接器、全部 API 副本、前端和操作机。确认 Worker 引用新镜像后再恢复触发器和发布。
+当前 API 和 Worker 要求至少 053。升级前暂停新构建、仓库同步和发布，等待队列排空，使用原版本备份并验证数据库与交付文件。停用旧版写入入口，按本机或[外部集群](cluster.zh-CN.md)流程完成迁移。先准备新版 Job 工具链镜像，再更新 Worker、Git 连接器、全部 API 副本、前端和操作机。确认 Worker 引用新镜像后再恢复触发器和发布。
+
+- [053](../backend/migrations/053_environment_publishers.sql) 给环境和申请增加[发布人名单](operations.zh-CN.md#环境发布人)。原有名单为空，原申请、审批票和已记录的准入继续有效。新策略只约束新申请。改动环境版本后，旧批准不能授权新的部署。先切走所有旧 API 实例及存量连接，确认线上所有副本都使用新版并刷新页面，再配置名单。旧 API 可能放行受限 ZIP 或生产配置密文。
+  - 回退前分别执行 `SELECT count(*) FROM project_environment WHERE cardinality(publisher_ids)>0` 和 `SELECT count(*) FROM release_plan WHERE publishers<>'[]'`。任一结果非零就保留 053 及兼容的应用和操作机，优先向前修复。清空环境名单无法清除历史申请的限制。确需回到旧版时，先停写，核对占用、部署、回执和新写入，再从已验证的升级前备份恢复。
 
 - [039](../backend/migrations/039_pipeline_branches.sql) 为默认 CI、命名 CI 和运行快照增加 `stage_branches`。原有记录仍按阶段内每个任务独占一条分支执行。旧 Job 工具链无法执行含串联任务的分支。升级时不要让旧 Worker 领取新编排的任务。
 - [040](../backend/migrations/040_delivery_stages.sql) 为环境增加 `category`，已有环境以原部署通道为初始类型。命名 CD 新增有序的 `prerequisite_ids`，原环境保留为最终目标。已有 CD 默认没有前序环境。发布计划通过 `cd_path` 保存当次路径，旧计划保留原有单目标行为。数据库函数 `cd_can_promote` 逐级核对前序环境最近的成功操作。

@@ -17,7 +17,7 @@ import (
 
 type cdDestination struct {
 	delivery.Destination
-	approvalPolicy
+	environmentPolicy
 }
 
 type cdPipeline struct {
@@ -49,7 +49,7 @@ func (line cdPipeline) path() []delivery.Destination {
 const cdFields = `SELECT (
       SELECT jsonb_agg(jsonb_build_object('id',d.id::text,'name',d.name,'version',d.version::text,'target',d.target,
             'approval_mode',d.approval_mode,'approvers',environment_approvers(d.approver_ids),
-            'approval_levels',d.approval_levels)
+            'approval_levels',d.approval_levels,'publishers',environment_approvers(d.publisher_ids))
             ORDER BY s.pos)
       FROM unnest(array_append(c.prerequisite_ids,c.environment_id)) WITH ORDINALITY s(id,pos)
       JOIN project_environment d ON d.project_id=c.project_id AND d.id=s.id

@@ -158,7 +158,7 @@ Leave the port forward running and open [the console](http://127.0.0.1:18180). A
 | `dev01` | `developer` | Developer and publisher |
 | `qa01` | `tester` | Tester and approver |
 
-The built-in administrator has full access to every project. Other accounts need project membership. Nobody can approve their own release. Even an administrator must be on the list for designated approvals.
+The built-in administrator has full access to every project. Other accounts need project membership. Nobody can approve their own release. Designated reviewers and [environment publishers](backend/api/README.md#environment-publishers) must also be active project members on the corresponding list, including administrators. Each environment can limit who requests a release and who deploys it. The project roles determine which actions each listed member can take.
 
 ### Run your first pipeline
 
@@ -204,7 +204,7 @@ Administrators can create users and rotate sign-in credentials. Resetting a cred
 
 ## Release and upgrades
 
-Use an annotated tag for a reproducible source version. Release 1.15.0 requires migrations 001–052. Drain builds and apply the migrations and grants before upgrading the Worker and Job image. Production targets require Kubernetes. Reconfigure incompatible CD pipelines before resuming releases. Drain every old API replica before using deployment windows. Once you have windowed requests, keep the API, console and operator scripts compatible with migration 052. Earlier APIs can serve staging artifacts outside the approved window.
+Use an annotated tag for a reproducible source version. Release 1.16.0 requires migrations 001–053. Drain builds and apply the migrations and grants before upgrading the Worker and Job image. Production targets require Kubernetes. Reconfigure incompatible CD pipelines before resuming releases. Drain all older API replicas before enabling publisher restrictions or deployment windows. Keep the API, console and operator scripts compatible with migration 053. Older APIs can serve restricted downloads.
 
 Pause repository syncs and production releases during the upgrade. Update the console, all API replicas, worker, build Job toolchain, optional Git connector and production drivers together. Back up each operator’s production claim journal. Before upgrading, [rehearse a database restore](docs/operations.zh-CN.md#验证备份) and review the [migration notes](docs/migrations.zh-CN.md). On Docker Desktop, [back up delivery data](docs/operations.zh-CN.md#同时备份交付文件) with `python3 scripts/backup.py --include-delivery`. Back up secrets, images and external storage separately.
 

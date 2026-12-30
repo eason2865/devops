@@ -29,15 +29,16 @@ func Register(m *http.ServeMux) {
 	api.Handle(m, "POST /api/projects/{id}/releases/{release_id}/withdraw", withdraw)
 }
 
-type approver struct {
+type designatedMember struct {
 	ID   string `json:"id"`
 	Name string `json:"display_name"`
 }
 
-type approvalPolicy struct {
+type environmentPolicy struct {
 	ApprovalMode   string                   `json:"approval_mode"`
-	Approvers      []approver               `json:"approvers"`
+	Approvers      []designatedMember       `json:"approvers"`
 	ApprovalLevels []delivery.ApprovalLevel `json:"approval_levels"`
+	Publishers     []designatedMember       `json:"publishers"`
 }
 
 type vote struct {
@@ -50,7 +51,7 @@ type vote struct {
 type plan struct {
 	quality.PipelineSnapshot
 	delivery.Snapshot
-	approvalPolicy
+	environmentPolicy
 	Ready          bool   `json:"cd_ready"`
 	ID             string `json:"id"`
 	Run            string `json:"run_id,omitempty"`
@@ -82,7 +83,7 @@ const fields = `id::text,coalesce(run_id::text,''),artifact_digest,target,coales
     at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),''),
  coalesce(withdraw_reason,''),
  coalesce(reviewed_by::text,''),coalesce(to_char(reviewed_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),''),review_note,
- approval_mode,approvers,approval_levels,reviews,
+ approval_mode,approvers,approval_levels,publishers,reviews,
  CASE WHEN permit_id IS NOT NULL THEN
       CASE WHEN EXISTS(SELECT 1 FROM external_image_permit i WHERE i.id=release_plan.permit_id AND ` + delivery.PermitActive + `)
            THEN 'external' ELSE 'unavailable' END
@@ -98,7 +99,7 @@ func scan(row pgx.Row) (plan, error) {
 	var p plan
 	err := row.Scan(&p.ID, &p.Run, &p.Digest, &p.Target, &p.Image, &p.Reason, &p.Creator, &p.Created, &p.Status, &p.Deadline,
 		&p.DeployFrom, &p.DeployUntil, &p.Closed, &p.WithdrawReason,
-		&p.Reviewer, &p.Reviewed, &p.Note, &p.ApprovalMode, &p.Approvers, &p.ApprovalLevels, &p.Reviews,
+		&p.Reviewer, &p.Reviewed, &p.Note, &p.ApprovalMode, &p.Approvers, &p.ApprovalLevels, &p.Publishers, &p.Reviews,
 		&p.Check, &p.PipelineSnapshot, &p.Snapshot, &p.Ready)
 	if p.ApprovalMode == "project" && p.Reviewer != "" {
 		p.Reviews = []vote{{By: p.Reviewer, At: p.Reviewed, Decision: p.Status, Note: p.Note}}
@@ -395,12 +396,13 @@ func download(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	release := r.PathValue("release_id")
 	var run int64
 	var digest string
-	var windowed bool
+	var needsAdmission bool
 	err := tx.QueryRow(r.Context(), `SELECT run_id,artifact_digest,
-		deployment_instant(deploy_from,deploy_until) IS NOT NULL,
+		require_release_publisher(project_id,id,$3),
+		deployment_instant(deploy_from,deploy_until) IS NOT NULL OR publishers<>'[]',
 		CASE WHEN cd_id IS NULL THEN require_default_target(project_id,target) END FROM release_plan
 		WHERE project_id=$1 AND id=$2 AND status='approved' AND target='staging' FOR SHARE`,
-		project, release).Scan(&run, &digest, &windowed, nil)
+		project, release, a.ID).Scan(&run, &digest, nil, &needsAdmission, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, api.Fail(404, "not_found", "未找到已批准的预发布制品")
 	}
@@ -415,7 +417,7 @@ func download(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	}
 	var data api.Zip
 	err = tx.QueryRow(r.Context(), "SELECT artifact FROM build_run WHERE project_id=$1 AND id=$2", project, run).Scan(&data)
-	if err != nil || !windowed {
+	if err != nil || !needsAdmission {
 		return data, err
 	}
 	if r.Method == http.MethodGet {

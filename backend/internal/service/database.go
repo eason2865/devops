@@ -44,7 +44,7 @@ func Database(ctx context.Context, mode string) (*pgxpool.Pool, error) {
 
 	// Rollback images still require revision 1. New images accept compatible
 	// additions but must see every migration in their own required prefix.
-	const required = 52
+	const required = 53
 	var ready bool
 	probe, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()

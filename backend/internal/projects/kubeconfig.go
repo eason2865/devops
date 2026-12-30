@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"devops/internal/api"
+	"devops/internal/release/delivery"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -93,14 +94,40 @@ func releaseConfig(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 			return nil, err
 		}
 	}
+	ctx, project, release := r.Context(), r.PathValue("id"), r.PathValue("release_id")
 	var sealed string
-	err := tx.QueryRow(r.Context(), `SELECT res.sealed_config FROM release_plan p
+	err := tx.QueryRow(ctx, `SELECT res.sealed_config FROM release_plan p
  JOIN project_environment e ON e.project_id=p.project_id AND e.id=p.environment_id
  JOIN project_resource res ON res.project_id=e.project_id AND res.id=e.resource_id
  WHERE p.project_id=$1 AND p.id=$2 AND p.status='approved' AND p.target='production'
- AND e.target=p.target AND res.kind='kubernetes' AND res.sealed_config IS NOT NULL`, r.PathValue("id"), r.PathValue("release_id")).Scan(&sealed)
+ AND e.target=p.target AND res.kind='kubernetes' AND res.sealed_config IS NOT NULL FOR SHARE OF p,e,res`, project, release).Scan(&sealed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, api.Fail(404, "not_found", "没有可用的部署配置")
 	}
-	return map[string]string{"sealed_config": sealed}, err
+	if err != nil {
+		return nil, err
+	}
+	if err := delivery.RequirePublisher(ctx, tx, project, release, a.ID); err != nil {
+		return nil, err
+	}
+	// Before admission, reject stale destinations. After admission, only the
+	// original operator may retrieve credentials to reconcile or roll back.
+	var owner *int64
+	err = tx.QueryRow(ctx, `SELECT coalesce(
+    (SELECT created_by FROM production_claim WHERE project_id=$1 AND release_id=$2),
+    (SELECT d.created_by FROM deployment_record d JOIN release_plan p
+     ON p.project_id=d.project_id AND p.id=d.release_id
+     WHERE d.project_id=$1 AND d.release_id=$2 AND p.legacy_production
+       AND d.action='deploy' AND d.target='production' ORDER BY d.id LIMIT 1))`, project, release).Scan(&owner)
+	if err != nil {
+		return nil, err
+	}
+	if owner == nil {
+		if err := delivery.RequireCurrent(ctx, tx, project, release); err != nil {
+			return nil, err
+		}
+	} else if *owner != a.ID {
+		return nil, api.Fail(403, "not_publisher", "请使用原生产部署账号")
+	}
+	return map[string]string{"sealed_config": sealed}, nil
 }

@@ -30,6 +30,8 @@ import { useRecordSearch } from './useSearchQuery'
 import Modal from './Modal.vue'
 import BuildSelector from './BuildSelector.vue'
 import ApprovalSummary from './ApprovalSummary.vue'
+import PublisherSummary from './PublisherSummary.vue'
+import { publisherDownloadIssue, publisherIssue, type PublisherPolicy } from './publishers'
 import DeploymentWindow from './DeploymentWindow.vue'
 import {
   admissionIssue,
@@ -54,7 +56,7 @@ const props = defineProps<{ project: Project; me: User; tool: string }>()
 type Target = 'staging' | 'production'
 type Decision = 'approved' | 'rejected'
 type CheckStatus = 'external' | 'passed' | 'unchecked' | 'failed' | 'unavailable'
-interface Release extends DeliverySnapshot, ApprovalPolicy, WindowBounds {
+interface Release extends DeliverySnapshot, ApprovalPolicy, PublisherPolicy, WindowBounds {
   reviews?: Review[]
   cd_ready: boolean
   id: string
@@ -136,15 +138,25 @@ function checkLabel(status: CheckStatus) {
   }
 }
 const voted = (item: Release) => item.reviews?.some((review) => review.reviewed_by === props.me.id)
+const lostReviewMembership = (item: Release) =>
+  props.project.explicit_member === false &&
+  item.approval_mode !== 'project' &&
+  item.approvers?.some((person) => person.id === props.me.id)
 const canReview = (item: Release) =>
   approver.value &&
   item.status === 'pending' &&
   !!item.created_by &&
   item.created_by !== props.me.id &&
+  !lostReviewMembership(item) &&
   assigned(item, props.me.id) &&
   !voted(item)
 function reviewReason(item: Release) {
   if (voted(item)) return text('你已审核此申请', 'You have already reviewed this request.')
+  if (lostReviewMembership(item))
+    return text(
+      '你仍在审批人名单中，请重新加入项目后再审批。',
+      'You are still listed as an approver. Rejoin the project before reviewing.',
+    )
   if (isSequential(item)) {
     const levels = reviewLevels(item)
     if (!levels.length) return ''
@@ -193,7 +205,11 @@ const blockedChannels = computed(() => {
   // Older directories only expose policies via linked stages.
   for (const line of readyLines.value)
     for (const step of line.destinations ?? [])
-      if (isSequential(step) || (step.approval_mode && step.approval_mode !== 'project'))
+      if (
+        step.publishers?.length ||
+        isSequential(step) ||
+        (step.approval_mode && step.approval_mode !== 'project')
+      )
         result.add(step.target)
   return result
 })
@@ -203,10 +219,11 @@ function defaultBlocked(item: Release) {
     (item.cd_ready === false || blockedChannels.value.has(item.target))
   )
 }
-const approvalHint = computed(() =>
+const requestHint = computed(() =>
   cdId.value === 'default' && blockedChannels.value.has(target.value)
     ? translateError(protectedTarget)
-    : approvalBlock(destination.value, props.me.id),
+    : publisherIssue(destination.value, props.me.id, props.project) ||
+      approvalBlock(destination.value, props.me.id),
 )
 // A named destination must never silently turn into a default release.
 const unavailable = computed(
@@ -246,7 +263,8 @@ const ciStamp = (row: Release) =>
   pipelineName(row.pipeline_id, row.pipeline_name) + ' · v' + (row.pipeline_version || '0')
 const list = usePages<Release>(
   () => withSearch(scoped(path.value + '/releases?view=' + view.value), search.value),
-  (item) => view.value !== 'inbox' || !isSequential(item) || canReview(item),
+  (item) =>
+    view.value !== 'inbox' || (!isSequential(item) && !lostReviewMembership(item)) || canReview(item),
   'records',
 )
 // A pending search may settle just after a request or review dialog opens.
@@ -475,7 +493,7 @@ const ready = computed(() => {
     )
   return (
     modal.value === 'create' &&
-    !approvalHint.value &&
+    !requestHint.value &&
     !windowIssue.value &&
     timeoutMinutes.value !== null &&
     canCreate.value &&
@@ -544,13 +562,16 @@ function refreshList(direction: PageTarget = 'refresh') {
     if (permits(props.project, 'release.view')) void choices.load('poll')
   }
 }
+const downloadRestriction = (item: Release) =>
+  publisherDownloadIssue(item, props.me.id, props.project)
 const downloadIssue = computed(() => {
   const item = items.value.find((row) => row.id === expanded.value)
-  return item ? admissionIssue(item, now.value) : ''
+  return item ? downloadRestriction(item) || admissionIssue(item, now.value) : ''
 })
 async function download(item: Release) {
   syncWindow()
   if (
+    downloadRestriction(item) ||
     admissionIssue(item, now.value) ||
     item.cd_ready === false ||
     defaultBlocked(item) ||
@@ -934,6 +955,7 @@ onBeforeUnmount(reset)
           <dt>{{ text('发布流水线', 'CD pipeline') }}</dt>
           <dd>
             {{ stamp(item) }}
+            <PublisherSummary :policy="item" />
             <DeploymentWindow :item :now :zone />
             <small
               v-if="
@@ -1030,22 +1052,23 @@ onBeforeUnmount(reset)
               item.cd_ready !== false &&
               !defaultBlocked(item) &&
               item.check_status === 'passed' &&
-              permits(project, 'release.download')
+              (permits(project, 'release.download') || item.publishers?.length)
             "
           >
             <dt>{{ text('预发布制品', 'Staging ZIP') }}</dt>
             <dd>
               <button
+                v-if="!downloadRestriction(item)"
                 type="button"
                 :disabled="!!downloading || stale || !!downloadIssue"
-                :aria-describedby="downloadIssue ? 'download-window' : undefined"
+                :aria-describedby="downloadIssue ? 'download-help' : undefined"
                 @click="download(item)"
               >
                 {{
                   downloading === item.id ? text('正在下载…', 'Downloading…') : t('runs.download')
                 }}
               </button>
-              <small v-if="downloadIssue" id="download-window" role="status">
+              <small v-if="downloadIssue" id="download-help" role="status">
                 {{ downloadIssue }}
               </small>
             </dd>
@@ -1097,6 +1120,7 @@ onBeforeUnmount(reset)
           {{ text('审批截止', 'Approval deadline') }} ·
           {{ date(selected.approval_deadline) }}
         </span>
+        <PublisherSummary v-if="selected" :policy="selected" />
         <DeploymentWindow v-if="selected" :item="selected" :now :zone />
         <template v-if="selected && modal === 'withdraw'">
           <span>CD · {{ stamp(selected) }} · {{ environment(selected.target) }}</span>
@@ -1180,7 +1204,10 @@ onBeforeUnmount(reset)
               }}
             </template>
           </p>
-          <fieldset>
+          <p v-if="lostReviewMembership(selected)" role="alert" class="error">
+            {{ reviewReason(selected) }}
+          </p>
+          <fieldset :disabled="lostReviewMembership(selected)">
             <legend>{{ text('审批决定', 'Decision') }}</legend>
             <div class="choices">
               <label
@@ -1243,12 +1270,13 @@ onBeforeUnmount(reset)
               chosen.environment_version
             }}</small
           >
+          <PublisherSummary :policy="destination" />
           <ApprovalSummary
-            v-if="destination || !approvalHint"
+            v-if="destination || !requestHint"
             :policy="destination"
             :requester="me.id"
           />
-          <small v-if="approvalHint" role="alert" class="error">{{ approvalHint }}</small>
+          <small v-if="requestHint" role="alert" class="error">{{ requestHint }}</small>
           <label v-if="!multi && chosen?.target === 'production'"
             >{{ text('制品来源', 'Artifact source') }}
             <select v-searchable name="source" v-model="source">
@@ -1561,7 +1589,7 @@ onBeforeUnmount(reset)
 .deployment-times label {
   min-width: 0;
 }
-#download-window {
+#download-help {
   display: block;
   margin-top: 4px;
 }

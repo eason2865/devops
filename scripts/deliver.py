@@ -51,17 +51,19 @@ class Client:
                          json.dumps(data).encode() if data is not None else None, headers)
             with conn.getresponse() as res:
                 if res.status != expect:
-                    if res.status == 409 and path.endswith(('/deployments', '/download', '/claim')):
+                    if res.status in (403, 409) and path.endswith(('/deployments', '/download', '/claim')):
                         try:
                             code = json.loads(res.read(8192))['error']['code']
                         except (ValueError, KeyError, TypeError):
                             code = None
+                        if code == 'not_publisher':
+                            raise Refused('Check the approved publisher list, current deployment permissions and original operator account.')
                         if code == 'deployment_window_not_open':
                             raise Refused('Deployment window has not opened. Retry during the approved window.')
                         if code == 'deployment_window_closed':
                             raise Refused('Deployment window has closed. Submit a new request.')
                         if code == 'admission_required':
-                            raise Refused('Use the same publisher who downloaded this release within its window.')
+                            raise Refused('Use the account that downloaded this approved staging release.')
                         if path.endswith('/deployments') and code in (
                                 'check_required', 'check_failed', 'bundle_expired', 'delivery_changed',
                                 'external_image_unavailable'):
@@ -178,6 +180,18 @@ def check_approvals(plan, environment):
         raise Refused('Missing or inconsistent designated approvals')
 
 
+def publisher_ids(record):
+    roster = record.get('publishers', [])
+    if (not isinstance(roster, list) or len(roster) > 20
+            or not all(isinstance(p, dict) and isinstance(p.get('id'), str)
+                       and re.fullmatch(r'[1-9][0-9]{0,18}', p['id']) for p in roster)):
+        raise Refused('Invalid environment publisher list')
+    ids = [p['id'] for p in roster]
+    if len(set(ids)) != len(ids):
+        raise Refused('Duplicate environment publisher')
+    return ids
+
+
 def check_environment(client, base, plan, destination, *, recovery=False):
     """Only a trusted operator supplies coordinates. Never run a target from the API."""
     environment_id = plan.get('environment_id', '')
@@ -187,6 +201,8 @@ def check_environment(client, base, plan, destination, *, recovery=False):
         raise Refused('The approved CD pipeline or target environment has changed')
     if not named:
         if not recovery:
+            if publisher_ids(plan):
+                raise Refused('A restricted release requires a named CD pipeline')
             check_approvals(plan, {})
         return
     item = next((e for e in client.entries(base+'/environments') if e['id'] == environment_id), None)
@@ -199,6 +215,11 @@ def check_environment(client, base, plan, destination, *, recovery=False):
                          or item['name'] != plan['environment_name']):
         raise Refused('The approved environment is disabled or has changed')
     if not recovery:
+        allowed = publisher_ids(plan)
+        if allowed != publisher_ids(item):
+            raise Refused('The approved environment publisher list has changed')
+        if allowed and client.call('/me')['id'] not in allowed:
+            raise Refused('The operator is not an approved publisher for this environment')
         check_approvals(plan, item)
     return item
 

@@ -17,14 +17,15 @@ import (
 const maintainer = "maintainer"
 
 type project struct {
-	ID          int64             `json:"id,string"`
-	Slug        string            `json:"slug"`
-	Name        string            `json:"name"`
-	Roles       []string          `json:"roles"`
-	Permissions []string          `json:"permissions"`
-	RoleNames   map[string]string `json:"role_names,omitempty"`
-	Version     int64             `json:"settings_version,string"`
-	Paused      bool              `json:"builds_paused"`
+	ID             int64             `json:"id,string"`
+	Slug           string            `json:"slug"`
+	Name           string            `json:"name"`
+	Roles          []string          `json:"roles"`
+	Permissions    []string          `json:"permissions"`
+	RoleNames      map[string]string `json:"role_names,omitempty"`
+	Version        int64             `json:"settings_version,string"`
+	Paused         bool              `json:"builds_paused"`
+	ExplicitMember bool              `json:"explicit_member"`
 }
 
 type principal struct {
@@ -119,7 +120,7 @@ const visibleProjects = `SELECT p.id,p.slug,p.name,
  CASE WHEN a.admin THEN ` + api.AllProjectPermissionsSQL + ` ELSE grants_for(m.roles) END,
  CASE WHEN NOT a.admin THEN (SELECT jsonb_object_agg(code,name) FROM policy_role
      WHERE NOT builtin AND code=ANY(m.roles)) END,
- p.settings_version,p.builds_paused
+ p.settings_version,p.builds_paused,m.id IS NOT NULL
  FROM actor a CROSS JOIN project p LEFT JOIN member m ON m.project_id=p.id AND m.principal_id=a.principal_id
  WHERE (a.admin OR m.id IS NOT NULL)`
 
@@ -136,7 +137,7 @@ func getProject(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 func readProject(r *http.Request, tx pgx.Tx, a api.Actor, id int64) (any, error) {
 	var p project
 	err := tx.QueryRow(r.Context(), `WITH actor AS (SELECT $1::bigint AS principal_id,$2::boolean AS admin) `+visibleProjects+" AND p.id=$3", a.ID, a.Admin, id).
-		Scan(&p.ID, &p.Slug, &p.Name, &p.Roles, &p.Permissions, &p.RoleNames, &p.Version, &p.Paused)
+		Scan(&p.ID, &p.Slug, &p.Name, &p.Roles, &p.Permissions, &p.RoleNames, &p.Version, &p.Paused, &p.ExplicitMember)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, api.Fail(404, "not_found", "项目不存在或不可见")
 	}

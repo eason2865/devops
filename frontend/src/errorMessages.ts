@@ -1,7 +1,7 @@
 export const variablesConflict =
   '项目变量与任务参数合并后超出限额。每个任务最多 16 个参数，整条流水线的任务配置最多 64 KiB。请减少参数或缩短变量值后重试。'
 
-export const protectedTarget = '此发布通道已有指定审批环境，请选择命名的 CD 流水线'
+export const protectedTarget = '此发布通道已有受限环境，请选择命名的 CD 流水线'
 
 export const errorMessages: Record<string, string> = {
   [variablesConflict]:
@@ -50,9 +50,16 @@ export const errorMessages: Record<string, string> = {
     'You are not assigned to the current approval level. Refresh to see progress.',
   '你已审核此申请，请刷新': 'You have already reviewed this request. Refresh to see its status.',
   [protectedTarget]:
-    'This channel has an environment with designated approvers. Choose a CD pipeline bound to the environment.',
-  '同一部署目标已有启用的环境，请先停用重复环境再配置指定审批':
-    'An active environment already uses this deployment target. Disable the duplicate environment before designating approvers.',
+    'This channel has a restricted environment. Choose a CD pipeline bound to the environment.',
+  '同一部署目标已有启用的环境，请先停用重复环境再设置发布或审批限制':
+    'An active environment already uses this deployment target. Disable the duplicate before restricting publishers or approvers.',
+  '请检查发布人名单，至少一人能申请且一人能部署':
+    'Check that at least one publisher can request and at least one can deploy.',
+  你不是该环境当前有权限的发布人: 'You are not authorized to publish to this environment.',
+  '环境发布人不可用，请检查名单及项目权限':
+    'Publishers are unavailable. Check the list and project permissions.',
+  '所有可申请的发布人均为必签人，请调整发布或审批名单':
+    'All requesters are required approvers. Change the publisher or approver list.',
   缺少发布或审批权限: 'Publisher or approver access is required.',
   外部镜像许可已失效或与发布目标不匹配:
     'The image permit has expired, was revoked or does not match this destination.',
@@ -64,8 +71,8 @@ export const errorMessages: Record<string, string> = {
     'Check the deployment window start, end, time zone and allowed range.',
   部署窗口尚未开启: 'The deployment window has not opened yet.',
   '部署窗口已结束，请重新申请发布': 'The deployment window has closed. Submit a new release request.',
-  请使用在部署窗口内领取制品的账号上报:
-    'Report using the account that fetched the artifact during the deployment window.',
+  请使用已领取本次预发布制品的账号上报:
+    'Report using the account that fetched this staging artifact.',
   '请检查构建、目标环境和发布理由': 'Check the build, target and reason.',
   未找到可发布的成功构建: 'The successful build could not be found.',
   构建视图无效: 'Invalid build view.',

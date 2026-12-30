@@ -20,27 +20,38 @@ type approver struct {
 	Name string `json:"display_name"`
 }
 
-// Expose eligible project members to environment editors only. The directory
-// itself is not part of the bearer API.
-func approvers(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
+// Both environment directories are restricted to editors and never exposed
+// to bearer clients. Search the full project before applying the page limit.
+func directoryQuery(r *http.Request, tx pgx.Tx, actor api.Actor) (string, error) {
 	if err := api.Require(r, tx, actor, "project.manage"); err != nil {
-		return nil, err
+		return "", err
 	}
 	query := r.URL.Query()
 	q := strings.TrimSpace(query.Get("q"))
 	if len(query["q"]) > 1 || !utf8.ValidString(q) || utf8.RuneCountInString(q) > 200 || strings.ContainsRune(q, 0) {
-		return nil, api.Fail(422, "invalid_query", "请检查请求字段与格式")
+		return "", api.Fail(422, "invalid_query", "请检查请求字段与格式")
 	}
-	return page(r, tx, 100, func(a approver) int64 { return a.ID }, `
-        SELECT id,display_name FROM eligible_approvers($3)
+	return q, nil
+}
+
+const directoryFilter = `
         WHERE ($1::bigint IS NULL OR id<$1)
           AND CASE WHEN $4 ~ '^#[0-9]+$' THEN '#'||id::text=$4
                    ELSE strpos(lower(display_name),lower($4))>0 OR id::text=$4 END
-        ORDER BY id DESC LIMIT $2`, positive(r.PathValue("id")), q)
+        ORDER BY id DESC LIMIT $2`
+
+func approvers(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
+	q, err := directoryQuery(r, tx, actor)
+	if err != nil {
+		return nil, err
+	}
+	return page(r, tx, 100, func(a approver) int64 { return a.ID },
+		"SELECT id,display_name FROM eligible_approvers($3)"+directoryFilter, positive(r.PathValue("id")), q)
 }
 
 type environmentRow struct {
 	inventoryRow
+	Publishers     []approver               `json:"publishers"`
 	ApprovalMode   string                   `json:"approval_mode"`
 	Approvers      []approver               `json:"approvers"`
 	ApprovalLevels []delivery.ApprovalLevel `json:"approval_levels"`
@@ -91,20 +102,26 @@ func (in approvalInput) policy() (environmentPolicy, error) {
 	default:
 		return empty, invalid
 	}
+	var err error
+	policy.ids, err = memberIDs(ids, invalid)
+	return policy, err
+}
+
+func memberIDs(ids []string, invalid error) ([]int64, error) {
 	if len(ids) > 20 {
-		return empty, invalid
+		return nil, invalid
 	}
-	policy.ids = make([]int64, len(ids))
+	result := make([]int64, len(ids))
 	seen := make(map[int64]bool, len(ids))
 	for i, id := range ids {
 		n := positive(id)
 		if n == 0 || seen[n] {
-			return empty, invalid
+			return nil, invalid
 		}
 		seen[n] = true
-		policy.ids[i] = n
+		result[i] = n
 	}
-	return policy, nil
+	return result, nil
 }
 
 func (in approvalInput) resolve(ctx context.Context, tx pgx.Tx, project int64) (environmentPolicy, error) {

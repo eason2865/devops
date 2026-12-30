@@ -1,12 +1,10 @@
 import { label } from './navigation'
+import type { Principal } from './api'
 
 type VoteRule = 'any' | 'all'
 export type ApprovalMode = 'project' | VoteRule | 'sequential'
 
-export interface Approver {
-  id: string
-  display_name: string
-}
+export type Approver = Principal
 
 interface ApprovalLevel {
   mode: VoteRule
@@ -41,10 +39,6 @@ export function approvalLabel(mode: ApprovalMode = 'project') {
 
 export function levelLabel(number: number) {
   return label('第 ' + number + ' 级|Level ' + number)
-}
-
-export function approverName(person: Approver) {
-  return person.display_name ? person.display_name + ' (#' + person.id + ')' : '#' + person.id
 }
 
 export function isSequential(policy?: ApprovalPolicy) {

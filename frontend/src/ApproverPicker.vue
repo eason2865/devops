@@ -1,7 +1,9 @@
 <script setup lang="ts">
+import { principalName } from './api'
 import { computed, watch } from 'vue'
-import { ArrowUp, ArrowDown, Plus, Trash2, X } from '@lucide/vue'
-import { approvalLabel, approverName, levelLabel, type Approver } from './approval'
+import { ArrowUp, ArrowDown, Plus, Trash2 } from '@lucide/vue'
+import { approvalLabel, levelLabel, type Approver } from './approval'
+import MemberMultiSelect from './MemberMultiSelect.vue'
 import { emptyLevel, type ApprovalDraft } from './approvalDraft'
 import { label } from './navigation'
 import { t, translateError } from './i18n'
@@ -26,14 +28,6 @@ watch(
   { immediate: true },
 )
 
-function add(event: Event, group: { people: Approver[] }) {
-  const select = event.target as HTMLSelectElement
-  const person = items.value.find((item) => item.id === select.value)
-  select.value = ''
-  if (!person || selected.value.has(person.id) || selected.value.size >= 20) return
-  group.people.push(person)
-  if (remote.query) remote.search('')
-}
 function move(i: number, direction: number) {
   const levels = draft.value.levels
   levels.splice(i + direction, 0, levels.splice(i, 1)[0])
@@ -118,43 +112,19 @@ function move(i: number, direction: number) {
           <Trash2 />
         </button>
       </div>
-      <label>
-        <span v-if="!sequential"
-          >{{ label('指定审批人|Designated approvers') }} · {{ selected.size }}/20</span
-        >
-        <select
-          v-searchable="remote"
-          :name="sequential ? 'approver_' + (i + 1) : 'approver'"
-          :aria-label="
-            (sequential ? levelLabel(i + 1) + ' · ' : '') + label('指定审批人|Designated approvers')
-          "
-          :disabled="selected.size >= 20"
-          @change="add($event, group)"
-        >
-          <option value="" disabled selected>
-            {{ label('按名称或 #账号 ID 搜索添加|Search by name or #user ID') }}
-          </option>
-          <option
-            v-for="person in items"
-            :key="person.id"
-            :value="person.id"
-            :disabled="selected.has(person.id)"
-          >
-            {{ approverName(person) }}
-          </option>
-        </select>
-      </label>
-      <div v-if="group.people.length" class="approval-chips">
-        <button
-          v-for="(person, position) in group.people"
-          :key="person.id"
-          type="button"
-          :aria-label="label('移除|Remove') + ' ' + approverName(person)"
-          @click="group.people.splice(position, 1)"
-        >
-          <span>{{ approverName(person) }}</span><X />
-        </button>
-      </div>
+      <MemberMultiSelect
+        v-model="group.people"
+        :name="sequential ? 'approver_' + (i + 1) : 'approver'"
+        :title="
+          (sequential ? levelLabel(i + 1) + ' · ' : '') + label('指定审批人|Designated approvers')
+        "
+        :hide-title="sequential"
+        :items
+        :selected
+        :remote
+        :display="principalName"
+        chips="approval-chips"
+      />
     </div>
     <small v-if="remote.error" role="alert" class="error">
       {{ translateError(remote.error) }}
@@ -183,11 +153,6 @@ function move(i: number, direction: number) {
         )
       }}
     </small>
-    <small>{{
-      label(
-        '启用后，同一通道须使用绑定环境的 CD 流水线。|Once enabled, this channel requires a CD pipeline bound to an environment.',
-      )
-    }}</small>
   </div>
 </template>
 
@@ -229,27 +194,5 @@ function move(i: number, direction: number) {
 .level-actions .icon {
   width: 30px;
   height: 30px;
-}
-.approval-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 5px;
-}
-.approval-chips button {
-  max-width: 100%;
-  padding: 4px 8px;
-  min-height: 30px;
-  font-size: 13px;
-  background: var(--subtle);
-}
-.approval-chips span {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
-.approval-chips svg {
-  flex: none;
-  width: 14px;
-  height: 14px;
 }
 </style>

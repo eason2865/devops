@@ -82,6 +82,9 @@ func claim(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := delivery.RequirePublisher(ctx, tx, project, id, actor.ID); err != nil {
+		return nil, err
+	}
 	if !in.RolloutStrategy.Matches(a.strategy) || in.Recovery && !a.legacy {
 		return nil, conflict()
 	}

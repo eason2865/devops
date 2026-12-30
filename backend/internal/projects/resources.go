@@ -24,6 +24,7 @@ func registerInventory(m *http.ServeMux) {
 	api.Handle(m, "GET /api/projects/{id}/resources/{resource_id}/probe", resourceProbe)
 	api.Handle(m, "POST /api/projects/{id}/resources/{resource_id}/probe", resourceProbe)
 	api.Handle(m, "GET /api/projects/{id}/approvers", approvers)
+	api.Handle(m, "GET /api/projects/{id}/publishers", publishers)
 	api.Handle(m, "GET /api/projects/{id}/environments", environments)
 	api.Handle(m, "POST /api/projects/{id}/environments", environments)
 	api.Handle(m, "PATCH /api/projects/{id}/environments/{environment_id}", environments)
@@ -83,7 +84,7 @@ func inventoryAccess(r *http.Request, tx pgx.Tx, a api.Actor) (showProbes bool, 
 func inventoryResult(id string, err error) (any, error) {
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && pg.ConstraintName == "approval_conflict" {
-		return nil, api.Fail(409, "approval_conflict", "同一部署目标已有启用的环境，请先停用重复环境再配置指定审批")
+		return nil, api.Fail(409, "approval_conflict", "同一部署目标已有启用的环境，请先停用重复环境再设置发布或审批限制")
 	}
 	if errors.Is(err, pgx.ErrNoRows) || errors.As(err, &pg) && pg.Code == "23505" {
 		return nil, api.Fail(409, "resource_conflict", "名称或地址重复、版本已变更或已达上限")
@@ -189,7 +190,7 @@ func environments(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 		rows, err := tx.Query(ctx, `SELECT e.id::text,e.name,res.kind,res.address,e.version::text,e.enabled,e.resource_id::text AS resourceid,
  res.name AS resourcename,res.api_server AS server,res.ca_sha256 AS ca,e.target,coalesce(nullif(e.category,''),e.target) AS category,e.namespace,
  `+delivery.EnvironmentModeSQL+` AS deliverymode,e.approval_mode AS approvalmode,environment_approvers(e.approver_ids) AS approvers,
- e.approval_levels AS approvallevels
+ e.approval_levels AS approvallevels,environment_approvers(e.publisher_ids) AS publishers
  FROM project_environment e JOIN project_resource res ON res.id=e.resource_id AND res.project_id=e.project_id WHERE e.project_id=$1 ORDER BY e.id DESC`, project)
 		if err != nil {
 			return nil, err
@@ -200,6 +201,7 @@ func environments(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	var in struct {
 		edit
 		approvalInput
+		publisherInput
 		Resource  string  `json:"resource_id"`
 		Target    string  `json:"target"`
 		Category  *string `json:"category"`
@@ -238,15 +240,26 @@ func environments(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	var out string
+	ids, err := in.publisherInput.ids()
+	if err != nil {
+		return nil, err
+	}
+	finish := func(row pgx.Row) (any, error) {
+		var out string
+		var savedIDs []int64
+		err := row.Scan(&out, &savedIDs)
+		if err == nil && len(savedIDs) > 0 && (*in.Enabled || ids != nil) {
+			err = checkPublishers(ctx, tx, project, out, savedIDs)
+		}
+		return inventoryResult(out, err)
+	}
 	if id == "" {
 		if policy.mode == "" {
 			policy = environmentPolicy{mode: "project", ids: []int64{}, levels: []delivery.ApprovalLevel{}}
 		}
-		err := tx.QueryRow(ctx, `INSERT INTO project_environment(project_id,name,resource_id,target,namespace,enabled,category,approval_mode,approver_ids,approval_levels)
- SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10
- WHERE (SELECT count(*) FROM project_environment WHERE project_id=$1)<100 RETURNING id::text`, project, in.Name, in.Resource, in.Target, in.Namespace, *in.Enabled, category, policy.mode, policy.ids, policy.levels).Scan(&out)
-		return inventoryResult(out, err)
+		return finish(tx.QueryRow(ctx, `INSERT INTO project_environment(project_id,name,resource_id,target,namespace,enabled,category,approval_mode,approver_ids,approval_levels,publisher_ids)
+ SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,coalesce($11::bigint[],'{}')
+ WHERE (SELECT count(*) FROM project_environment WHERE project_id=$1)<100 RETURNING id::text,publisher_ids`, project, in.Name, in.Resource, in.Target, in.Namespace, *in.Enabled, category, policy.mode, policy.ids, policy.levels, ids))
 	}
 	var active bool
 	if err := tx.QueryRow(ctx, "SELECT enabled FROM project_environment WHERE project_id=$1 AND id=$2 FOR UPDATE", project, id).Scan(&active); err != nil {
@@ -258,9 +271,8 @@ func environments(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	if active {
 		return nil, api.Fail(409, "environment_used", "请先停用引用此环境的 CD 流水线")
 	}
-	err = tx.QueryRow(ctx, `UPDATE project_environment SET name=$3,enabled=$4,version=version+1,category=$9,
+	return finish(tx.QueryRow(ctx, `UPDATE project_environment SET name=$3,enabled=$4,version=version+1,category=$9,
  approval_mode=coalesce(nullif($10,''),approval_mode),approver_ids=coalesce($11,approver_ids),
- approval_levels=CASE WHEN $10='' THEN approval_levels ELSE $12::jsonb END
- WHERE project_id=$1 AND id=$2 AND version=$5 AND resource_id=$6 AND target=$7 AND namespace=$8 RETURNING id::text`, project, id, in.Name, *in.Enabled, in.Version, in.Resource, in.Target, in.Namespace, category, policy.mode, policy.ids, policy.levels).Scan(&out)
-	return inventoryResult(out, err)
+ approval_levels=CASE WHEN $10='' THEN approval_levels ELSE $12::jsonb END,publisher_ids=coalesce($13,publisher_ids)
+ WHERE project_id=$1 AND id=$2 AND version=$5 AND resource_id=$6 AND target=$7 AND namespace=$8 RETURNING id::text,publisher_ids`, project, id, in.Name, *in.Enabled, in.Version, in.Resource, in.Target, in.Namespace, category, policy.mode, policy.ids, policy.levels, ids))
 }

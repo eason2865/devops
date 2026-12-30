@@ -35,11 +35,16 @@ export interface Principal {
   id: string
   display_name: string
 }
+export function principalName(person: Principal) {
+  return person.display_name ? person.display_name + ' (#' + person.id + ')' : '#' + person.id
+}
+
 export interface User extends Principal {
   is_admin: boolean
 }
 export interface Project {
   id: string
+  explicit_member?: boolean
   settings_version: string
   builds_paused: boolean
   permissions: string[]

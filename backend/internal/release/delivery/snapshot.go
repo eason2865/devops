@@ -130,6 +130,17 @@ func Changed() error {
 	return api.Fail(409, "delivery_changed", "发布流水线或环境已变更，请重新申请")
 }
 
+// RequirePublisher checks the frozen directory against live project access.
+// Callers must still check the action's baseline project permission.
+func RequirePublisher(ctx context.Context, tx pgx.Tx, project, release string, actor int64) error {
+	err := tx.QueryRow(ctx, `SELECT require_release_publisher(project_id,id,$3)
+		FROM release_plan WHERE project_id=$1 AND id=$2`, project, release, actor).Scan(nil)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return api.Fail(404, "not_found", "未找到发布申请")
+	}
+	return AdmissionError(err)
+}
+
 func RequireWindow(ctx context.Context, tx pgx.Tx, project, id string) error {
 	err := tx.QueryRow(ctx, `SELECT deployment_instant(deploy_from,deploy_until)
 		FROM release_plan WHERE project_id=$1 AND id=$2`, project, id).Scan(nil)
@@ -144,13 +155,17 @@ func AdmissionError(err error) error {
 		}
 		switch pg.ConstraintName {
 		case "protected_target":
-			return api.Fail(409, "protected_target", "此发布通道已有指定审批环境，请选择命名的 CD 流水线")
+			return api.Fail(409, "protected_target", "此发布通道已有受限环境，请选择命名的 CD 流水线")
+		case "not_publisher":
+			return api.Fail(403, "not_publisher", "你不是该环境当前有权限的发布人")
+		case "publishers_unavailable":
+			return api.Fail(409, "publishers_unavailable", "环境发布人不可用，请检查名单及项目权限")
 		case "deployment_window_not_open":
 			return api.Fail(409, "deployment_window_not_open", "部署窗口尚未开启")
 		case "deployment_window_closed":
 			return api.Fail(409, "deployment_window_closed", "部署窗口已结束，请重新申请发布")
 		case "admission_required":
-			return api.Fail(409, "admission_required", "请使用在部署窗口内领取制品的账号上报")
+			return api.Fail(409, "admission_required", "请使用已领取本次预发布制品的账号上报")
 		}
 	}
 	return err

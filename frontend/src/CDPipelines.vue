@@ -1,8 +1,9 @@
 <script lang="ts">
 import type { HelmConfig, RolloutStrategy } from './rollout'
 import type { ApprovalPolicy } from './approval'
+import type { PublisherPolicy } from './publishers'
 
-export interface Destination extends ApprovalPolicy {
+export interface Destination extends ApprovalPolicy, PublisherPolicy {
   id: string
   name: string
   version: string
@@ -73,7 +74,7 @@ import Modal from './Modal.vue'
 import AdminList from './AdminList.vue'
 import CellText from './CellText.vue'
 
-interface Environment extends ApprovalPolicy {
+interface Environment extends ApprovalPolicy, PublisherPolicy {
   delivery_mode?: CDPipeline['delivery_mode']
   id: string
   name: string
@@ -531,6 +532,9 @@ onBeforeUnmount(reset)
                   }}<template v-if="e.delivery_mode"> · {{ modeName(e.delivery_mode) }}</template
                   ><template v-if="e.approval_mode && e.approval_mode !== 'project'">
                     · {{ approvalLabel(e.approval_mode) }}</template
+                  ><template v-if="e.publishers?.length">
+                    · {{ label('指定发布人|Designated publishers') }}
+                    {{ e.publishers.length }}</template
                   >{{ e.enabled ? '' : label('（已停用）| (disabled)') }}
                 </option>
               </select>
