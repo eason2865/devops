@@ -31,6 +31,12 @@ func (s RequestedStrategy) Matches(strategy string) bool {
 	return string(s) == strategy
 }
 
+// ApprovalLevel references the ordered, immutable reviewer directory on a release.
+type ApprovalLevel struct {
+	Mode        string   `json:"mode"`
+	ApproverIDs []string `json:"approver_ids"`
+}
+
 type Destination struct {
 	ID      string `json:"id"`
 	Name    string `json:"name"`

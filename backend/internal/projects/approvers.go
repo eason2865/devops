@@ -1,6 +1,7 @@
 package projects
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"devops/internal/api"
+	"devops/internal/release/delivery"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -39,51 +41,87 @@ func approvers(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 
 type environmentRow struct {
 	inventoryRow
-	ApprovalMode string     `json:"approval_mode"`
-	Approvers    []approver `json:"approvers"`
+	ApprovalMode   string                   `json:"approval_mode"`
+	Approvers      []approver               `json:"approvers"`
+	ApprovalLevels []delivery.ApprovalLevel `json:"approval_levels"`
 }
 
-// Omitting both fields in an older client must preserve the entire policy.
-// Reject partial or null input instead of clearing a protected environment.
+// Omitted policy fields preserve an existing environment. Explicit nulls,
+// incomplete policies and mixing flat and sequential lists are errors.
 type approvalInput struct {
-	Mode json.RawMessage `json:"approval_mode"`
-	IDs  json.RawMessage `json:"approver_ids"`
+	Mode   json.RawMessage `json:"approval_mode"`
+	IDs    json.RawMessage `json:"approver_ids"`
+	Levels json.RawMessage `json:"approval_levels"`
 }
 
-func (in approvalInput) resolve(ctx context.Context, tx pgx.Tx, project int64) (string, []int64, error) {
-	if in.Mode == nil && in.IDs == nil {
-		return "", nil, nil
+type environmentPolicy struct {
+	mode   string
+	ids    []int64
+	levels []delivery.ApprovalLevel
+}
+
+func (in approvalInput) policy() (environmentPolicy, error) {
+	var empty environmentPolicy
+	if in.Mode == nil && in.IDs == nil && in.Levels == nil {
+		return empty, nil
 	}
 	invalid := api.Fail(422, "invalid_approvers", "请检查审批方式并选择具有审批权限的项目成员")
-	var mode string
+	policy := environmentPolicy{levels: []delivery.ApprovalLevel{}}
+	if json.Unmarshal(in.Mode, &policy.mode) != nil {
+		return empty, invalid
+	}
 	var ids []string
-	if json.Unmarshal(in.Mode, &mode) != nil || json.Unmarshal(in.IDs, &ids) != nil || ids == nil ||
-		(mode != "project" && mode != "any" && mode != "all") || (mode == "project") != (len(ids) == 0) || len(ids) > 20 {
-		return "", nil, invalid
+	switch policy.mode {
+	case "project", "any", "all":
+		if in.Levels != nil || json.Unmarshal(in.IDs, &ids) != nil || ids == nil || (policy.mode == "project") != (len(ids) == 0) {
+			return empty, invalid
+		}
+	case "sequential":
+		d := json.NewDecoder(bytes.NewReader(in.Levels))
+		d.DisallowUnknownFields()
+		if in.IDs != nil || d.Decode(&policy.levels) != nil || len(policy.levels) < 2 || len(policy.levels) > 5 {
+			return empty, invalid
+		}
+		for _, level := range policy.levels {
+			if (level.Mode != "any" && level.Mode != "all") || len(level.ApproverIDs) == 0 {
+				return empty, invalid
+			}
+			ids = append(ids, level.ApproverIDs...)
+		}
+	default:
+		return empty, invalid
 	}
-	members := make([]int64, len(ids))
+	if len(ids) > 20 {
+		return empty, invalid
+	}
+	policy.ids = make([]int64, len(ids))
+	seen := make(map[int64]bool, len(ids))
 	for i, id := range ids {
-		members[i] = positive(id)
-		if members[i] == 0 {
-			return "", nil, invalid
+		n := positive(id)
+		if n == 0 || seen[n] {
+			return empty, invalid
+		}
+		seen[n] = true
+		policy.ids[i] = n
+	}
+	return policy, nil
+}
+
+func (in approvalInput) resolve(ctx context.Context, tx pgx.Tx, project int64) (environmentPolicy, error) {
+	policy, err := in.policy()
+	if err != nil || len(policy.ids) == 0 {
+		return policy, err
+	}
+	// Keep membership, account and role checks valid until the edit commits.
+	_, err = tx.Exec(ctx, "SELECT require_approvers($1,$2)", project, policy.ids)
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) {
+		if pg.ConstraintName == "approvers_unavailable" {
+			err = api.Fail(422, "invalid_approvers", "请检查审批方式并选择具有审批权限的项目成员")
+		}
+		if pg.Code == "55P03" {
+			err = api.Fail(409, "release_busy", "审批权限正在变更，请刷新后重试")
 		}
 	}
-	if len(members) > 0 {
-		// Hold membership, account and role locks until the environment is saved.
-		// The eligibility count also rejects repeated IDs.
-		_, err := tx.Exec(ctx, "SELECT require_approvers($1,$2)", project, members)
-		var pg *pgconn.PgError
-		if errors.As(err, &pg) {
-			if pg.ConstraintName == "approvers_unavailable" {
-				return "", nil, invalid
-			}
-			if pg.Code == "55P03" {
-				return "", nil, api.Fail(409, "release_busy", "审批权限正在变更，请刷新后重试")
-			}
-		}
-		if err != nil {
-			return "", nil, err
-		}
-	}
-	return mode, members, nil
+	return policy, err
 }

@@ -34,6 +34,12 @@ type approver struct {
 	Name string `json:"display_name"`
 }
 
+type approvalPolicy struct {
+	ApprovalMode   string                   `json:"approval_mode"`
+	Approvers      []approver               `json:"approvers"`
+	ApprovalLevels []delivery.ApprovalLevel `json:"approval_levels"`
+}
+
 type vote struct {
 	By       string `json:"reviewed_by"`
 	At       string `json:"reviewed_at"`
@@ -44,26 +50,25 @@ type vote struct {
 type plan struct {
 	quality.PipelineSnapshot
 	delivery.Snapshot
-	Ready          bool       `json:"cd_ready"`
-	ID             string     `json:"id"`
-	Run            string     `json:"run_id,omitempty"`
-	Digest         string     `json:"artifact_digest"`
-	Target         string     `json:"target"`
-	Image          string     `json:"image,omitempty"`
-	Reason         string     `json:"reason"`
-	Creator        string     `json:"created_by"`
-	Created        string     `json:"created_at"`
-	Status         string     `json:"status"`
-	Deadline       string     `json:"approval_deadline,omitempty"`
-	Closed         string     `json:"closed_at,omitempty"`
-	WithdrawReason string     `json:"withdraw_reason,omitempty"`
-	Reviewer       string     `json:"reviewed_by"`
-	Reviewed       string     `json:"reviewed_at"`
-	Note           string     `json:"review_note"`
-	ApprovalMode   string     `json:"approval_mode"`
-	Approvers      []approver `json:"approvers"`
-	Reviews        []vote     `json:"reviews"`
-	Check          string     `json:"check_status"`
+	approvalPolicy
+	Ready          bool   `json:"cd_ready"`
+	ID             string `json:"id"`
+	Run            string `json:"run_id,omitempty"`
+	Digest         string `json:"artifact_digest"`
+	Target         string `json:"target"`
+	Image          string `json:"image,omitempty"`
+	Reason         string `json:"reason"`
+	Creator        string `json:"created_by"`
+	Created        string `json:"created_at"`
+	Status         string `json:"status"`
+	Deadline       string `json:"approval_deadline,omitempty"`
+	Closed         string `json:"closed_at,omitempty"`
+	WithdrawReason string `json:"withdraw_reason,omitempty"`
+	Reviewer       string `json:"reviewed_by"`
+	Reviewed       string `json:"reviewed_at"`
+	Note           string `json:"review_note"`
+	Reviews        []vote `json:"reviews"`
+	Check          string `json:"check_status"`
 }
 
 const fields = `id::text,coalesce(run_id::text,''),artifact_digest,target,coalesce(image,''),reason,created_by::text,
@@ -73,7 +78,7 @@ const fields = `id::text,coalesce(run_id::text,''),artifact_digest,target,coales
     at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),''),
  coalesce(withdraw_reason,''),
  coalesce(reviewed_by::text,''),coalesce(to_char(reviewed_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),''),review_note,
- approval_mode,approvers,reviews,
+ approval_mode,approvers,approval_levels,reviews,
  CASE WHEN permit_id IS NOT NULL THEN
       CASE WHEN EXISTS(SELECT 1 FROM external_image_permit i WHERE i.id=release_plan.permit_id AND ` + delivery.PermitActive + `)
            THEN 'external' ELSE 'unavailable' END
@@ -88,7 +93,7 @@ const fields = `id::text,coalesce(run_id::text,''),artifact_digest,target,coales
 func scan(row pgx.Row) (plan, error) {
 	var p plan
 	err := row.Scan(&p.ID, &p.Run, &p.Digest, &p.Target, &p.Image, &p.Reason, &p.Creator, &p.Created, &p.Status, &p.Deadline, &p.Closed, &p.WithdrawReason,
-		&p.Reviewer, &p.Reviewed, &p.Note, &p.ApprovalMode, &p.Approvers, &p.Reviews,
+		&p.Reviewer, &p.Reviewed, &p.Note, &p.ApprovalMode, &p.Approvers, &p.ApprovalLevels, &p.Reviews,
 		&p.Check, &p.PipelineSnapshot, &p.Snapshot, &p.Ready)
 	if p.ApprovalMode == "project" && p.Reviewer != "" {
 		p.Reviews = []vote{{By: p.Reviewer, At: p.Reviewed, Decision: p.Status, Note: p.Note}}
@@ -105,7 +110,7 @@ func list(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 		filter = " AND created_by=$5"
 	case "inbox":
 		filter = ` AND created_by<>$5 AND status='pending' AND release_status(status,approval_deadline)='pending'
-            AND waiting_for_vote(project_id,approval_mode,approvers,reviews,$5)`
+            AND waiting_for_vote(project_id,approval_mode,approvers,reviews,$5,approval_levels)`
 		role = "release.approve"
 	case "history":
 		filter = " AND release_status(status,approval_deadline)<>'pending'"
@@ -272,6 +277,8 @@ func reviewError(err error) error {
 			return notDesignated()
 		case "already_voted":
 			return alreadyVoted()
+		case "inactive_approval_level":
+			return inactiveLevel()
 		}
 	}
 	return delivery.AdmissionError(err)
@@ -283,6 +290,10 @@ func notDesignated() error {
 
 func alreadyVoted() error {
 	return api.Fail(409, "already_voted", "你已审核此申请，请刷新")
+}
+
+func inactiveLevel() error {
+	return api.Fail(409, "inactive_approval_level", "当前审批级别不由你审核，请刷新后查看进度")
 }
 
 func review(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
@@ -306,14 +317,15 @@ func review(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	var creator int64
 	var run, permit *int64
 	var state, digest string
-	var unbound, designated, voted bool
+	var unbound, designated, voted, active bool
 	var strategy string
 	err := tx.QueryRow(r.Context(), `SELECT created_by,release_status(status,approval_deadline),run_id,permit_id,artifact_digest,target='production' AND image IS NULL,
         coalesce(rollout_strategy,''),
         approval_mode='project' OR approvers @> jsonb_build_array(jsonb_build_object('id',$3::bigint::text)),
-        reviews @> jsonb_build_array(jsonb_build_object('reviewed_by',$3::bigint::text))
+        reviews @> jsonb_build_array(jsonb_build_object('reviewed_by',$3::bigint::text)),
+        approval_mode<>'sequential' OR coalesce(active_approval_level(approval_levels,reviews)->'approver_ids' ? $3::bigint::text,false)
         FROM release_plan WHERE project_id=$1 AND id=$2 FOR UPDATE`, project, id, a.ID).
-		Scan(&creator, &state, &run, &permit, &digest, &unbound, &strategy, &designated, &voted)
+		Scan(&creator, &state, &run, &permit, &digest, &unbound, &strategy, &designated, &voted, &active)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, api.Fail(404, "not_found", "发布计划不存在或不可见")
 	}
@@ -331,6 +343,9 @@ func review(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	}
 	if voted {
 		return nil, alreadyVoted()
+	}
+	if !active {
+		return nil, inactiveLevel()
 	}
 	if in.RolloutStrategy != "" && (strategy == "" || in.Decision != "approved") {
 		return nil, api.Fail(422, "invalid_review", "仅批准生产发布时可确认发布策略")

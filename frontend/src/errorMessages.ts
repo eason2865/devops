@@ -46,6 +46,8 @@ export const errorMessages: Record<string, string> = {
   '指定审批人不可用，请检查环境审批设置及成员权限':
     'Designated approvers are unavailable. Check environment settings and member permissions.',
   你不是该申请的指定审批人: 'You are not a designated approver for this request.',
+  '当前审批级别不由你审核，请刷新后查看进度':
+    'You are not assigned to the current approval level. Refresh to see progress.',
   '你已审核此申请，请刷新': 'You have already reviewed this request. Refresh to see its status.',
   [protectedTarget]:
     'This channel has an environment with designated approvers. Choose a CD pipeline bound to the environment.',

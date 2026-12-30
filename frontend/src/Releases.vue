@@ -35,6 +35,9 @@ import {
   approvalBlock,
   approvalProgress,
   assigned,
+  isSequential,
+  levelLabel,
+  reviewLevels,
   type ApprovalPolicy,
   type Review,
 } from './approval'
@@ -133,6 +136,23 @@ const canReview = (item: Release) =>
   item.created_by !== props.me.id &&
   assigned(item, props.me.id) &&
   !voted(item)
+function reviewReason(item: Release) {
+  if (voted(item)) return text('你已审核此申请', 'You have already reviewed this request.')
+  if (isSequential(item)) {
+    const levels = reviewLevels(item)
+    if (!levels.length) return ''
+    const index = levels.findIndex((level) => level.approver_ids.includes(props.me.id))
+    if (index >= 0)
+      return (
+        levelLabel(index + 1) +
+        ' · ' +
+        (levels[index].passed
+          ? text('该级已完成审批。', 'This level has already been approved.')
+          : text('请等待前一级审批通过。', 'Wait for the previous level to approve.'))
+      )
+  }
+  return text('你不是该申请的指定审批人', 'You are not a designated approver for this request.')
+}
 const canWithdraw = (item: Release) =>
   canCreate.value && item.status === 'pending' && item.created_by === props.me.id
 const disclaimer = computed(() =>
@@ -166,7 +186,8 @@ const blockedChannels = computed(() => {
   // Older directories only expose policies via linked stages.
   for (const line of readyLines.value)
     for (const step of line.destinations ?? [])
-      if (step.approval_mode === 'any' || step.approval_mode === 'all') result.add(step.target)
+      if (isSequential(step) || (step.approval_mode && step.approval_mode !== 'project'))
+        result.add(step.target)
   return result
 })
 function defaultBlocked(item: Release) {
@@ -218,7 +239,7 @@ const ciStamp = (row: Release) =>
   pipelineName(row.pipeline_id, row.pipeline_name) + ' · v' + (row.pipeline_version || '0')
 const list = usePages<Release>(
   () => withSearch(scoped(path.value + '/releases?view=' + view.value), search.value),
-  undefined,
+  (item) => view.value !== 'inbox' || !isSequential(item) || canReview(item),
   'records',
 )
 // A pending search may settle just after a request or review dialog opens.
@@ -943,14 +964,7 @@ onBeforeUnmount(reset)
                   !canReview(item)
                 "
               >
-                {{
-                  voted(item)
-                    ? text('你已审核此申请', 'You have already reviewed this request.')
-                    : text(
-                        '你不是该申请的指定审批人',
-                        'You are not a designated approver for this request.',
-                      )
-                }}
+                {{ reviewReason(item) }}
               </small>
             </dd>
           </template>

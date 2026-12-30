@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DevOps Kubernetes API",
-    "version": "1.13.0",
+    "version": "1.14.0",
     "description": "通过 Kubernetes 的 web 服务访问控制台 API，默认使用 kubectl port-forward 转发至回环地址。独立集群使用 HTTPS 域名和 __Secure-devops 会话 Cookie。所有写请求使用 X-Requested-With，除会话登录和退出外，写请求都需提供幂等键。请求体最大 64 KiB。错误结构描述 Go API 响应，网关拦截请求时可能直接返回非 JSON 内容。"
   },
   "servers": [
@@ -1710,7 +1710,7 @@
           "Releases"
         ],
         "summary": "查询项目发布计划",
-        "description": "需要 release.view 权限。inbox 视图需要 release.approve 权限。按计划 ID 倒序，每页最多 20 条。check_status 为查询时该计划所固定制品的最新复检状态。无效视图或游标返回 400。inbox 仅含仍可审批的其他人申请。history 包含已批准、驳回、撤回和超时的申请。指定审批人时 inbox 排除未指定或已投票的账号。",
+        "description": "需要 release.view 权限。inbox 视图需要 release.approve 权限。按计划 ID 倒序，每页最多 20 条。check_status 为查询时该计划所固定制品的最新复检状态。无效视图或游标返回 400。inbox 仅含仍可审批的其他人申请。history 包含已批准、驳回、撤回和超时的申请。指定审批人时 inbox 排除未指定或已投票的账号。多级审批的 inbox 仅显示当前级仍需本人审核的申请。",
         "parameters": [
           {
             "$ref": "#/components/parameters/View"
@@ -1884,7 +1884,7 @@
           "Releases"
         ],
         "summary": "审批发布计划",
-        "description": "需要 release.approve 权限。不能审批本人提交的计划。仅可决定 pending 计划，已结束返回 409。批准时重验 CD 版本、环境、前序部署和构建质量或外部许可，驳回不受这些条件限制。审批不触发部署。未绑定镜像的历史生产申请只能驳回。批准滚动升级或 Helm 升级必须回传申请中的 rollout_strategy，缺失或不匹配返回 409 strategy_mismatch。驳回时省略该字段。申请已撤回或已过审批时限时返回 409 already_reviewed。指定模式下，未获指定返回 403 not_designated，待审批时重复投票返回 409 already_voted，名单资格不足返回 409 approvers_unavailable。会签的每次成功投票都返回 200，必须检查 status，pending 仍需其他人审批。启用指定审批后，同通道默认发布无法新建、批准、下载或开始部署，返回 409 protected_target。",
+        "description": "需要 release.approve 权限。不能审批本人提交的计划。仅可决定 pending 计划，已结束返回 409。批准时重验 CD 版本、环境、前序部署和构建质量或外部许可，驳回不受这些条件限制。审批不触发部署。未绑定镜像的历史生产申请只能驳回。批准滚动升级或 Helm 升级必须回传申请中的 rollout_strategy，缺失或不匹配返回 409 strategy_mismatch。驳回时省略该字段。申请已撤回或已过审批时限时返回 409 already_reviewed。指定模式下，未获指定返回 403 not_designated，待审批时重复投票返回 409 already_voted，名单资格不足返回 409 approvers_unavailable。多级审批时，非当前级的指定人投票返回 409 inactive_approval_level。会签和多级审批的每次成功投票都返回 200，必须检查 status，pending 仍需其他人审批。启用指定审批后，同通道默认发布无法新建、批准、下载或开始部署，返回 409 protected_target。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -6410,6 +6410,15 @@
                       "$ref": "#/components/schemas/Id"
                     },
                     "description": "project 使用空数组。any 或 all 指定 1 至 20 个不同的合格成员账号编号。"
+                  },
+                  "approval_levels": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/ApprovalLevel"
+                    },
+                    "maxItems": 5,
+                    "description": "从第一级到最后一级，2 至 5 级合计最多 20 人，不允许重复账号。",
+                    "minItems": 2
                   }
                 },
                 "required": [
@@ -6420,43 +6429,91 @@
                   "namespace"
                 ],
                 "additionalProperties": false,
-                "dependentRequired": {
-                  "approval_mode": [
-                    "approver_ids"
-                  ],
-                  "approver_ids": [
-                    "approval_mode"
-                  ]
-                },
-                "if": {
-                  "required": [
-                    "approval_mode"
-                  ],
-                  "properties": {
-                    "approval_mode": {
-                      "const": "project"
+                "oneOf": [
+                  {
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "approval_mode"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "approver_ids"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "approval_levels"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "required": [
+                      "approval_mode",
+                      "approval_levels"
+                    ],
+                    "properties": {
+                      "approval_mode": {
+                        "const": "sequential"
+                      }
+                    },
+                    "not": {
+                      "required": [
+                        "approver_ids"
+                      ]
+                    }
+                  },
+                  {
+                    "required": [
+                      "approval_mode",
+                      "approver_ids"
+                    ],
+                    "properties": {
+                      "approval_mode": {
+                        "enum": [
+                          "project",
+                          "any",
+                          "all"
+                        ]
+                      }
+                    },
+                    "not": {
+                      "required": [
+                        "approval_levels"
+                      ]
+                    },
+                    "if": {
+                      "properties": {
+                        "approval_mode": {
+                          "const": "project"
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "approver_ids": {
+                          "maxItems": 0
+                        }
+                      }
+                    },
+                    "else": {
+                      "properties": {
+                        "approver_ids": {
+                          "minItems": 1
+                        }
+                      }
                     }
                   }
-                },
-                "then": {
-                  "properties": {
-                    "approver_ids": {
-                      "maxItems": 0
-                    }
-                  }
-                },
-                "else": {
-                  "properties": {
-                    "approver_ids": {
-                      "minItems": 1
-                    }
-                  }
-                }
+                ]
               }
             }
           }
         },
-        "description": "生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。需要 project.manage。审批方式和人员须成对提交。省略时新建使用 project，编辑保留原配置。无效名单返回 422 invalid_approvers。同一项目、资源、通道和命名空间下，存在指定审批时不能同时启用两个环境，冲突返回 409 approval_conflict。"
+        "description": "生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。需要 project.manage。多级审批须同时传 approval_mode=sequential 和 approval_levels，不传顶层 approver_ids。其他审批方式传 approval_mode 和 approver_ids，不传 approval_levels。省略时新建使用 project，编辑保留原配置。无效名单返回 422 invalid_approvers。同一项目、资源、通道和命名空间下，存在指定审批时不能同时启用两个环境，冲突返回 409 approval_conflict。"
       }
     },
     "/api/projects/{id}/environments/{environment_id}": {
@@ -6594,6 +6651,15 @@
                       "$ref": "#/components/schemas/Id"
                     },
                     "description": "project 使用空数组。any 或 all 指定 1 至 20 个不同的合格成员账号编号。"
+                  },
+                  "approval_levels": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/ApprovalLevel"
+                    },
+                    "maxItems": 5,
+                    "description": "从第一级到最后一级，2 至 5 级合计最多 20 人，不允许重复账号。",
+                    "minItems": 2
                   }
                 },
                 "required": [
@@ -6605,43 +6671,91 @@
                   "version"
                 ],
                 "additionalProperties": false,
-                "dependentRequired": {
-                  "approval_mode": [
-                    "approver_ids"
-                  ],
-                  "approver_ids": [
-                    "approval_mode"
-                  ]
-                },
-                "if": {
-                  "required": [
-                    "approval_mode"
-                  ],
-                  "properties": {
-                    "approval_mode": {
-                      "const": "project"
+                "oneOf": [
+                  {
+                    "not": {
+                      "anyOf": [
+                        {
+                          "required": [
+                            "approval_mode"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "approver_ids"
+                          ]
+                        },
+                        {
+                          "required": [
+                            "approval_levels"
+                          ]
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "required": [
+                      "approval_mode",
+                      "approval_levels"
+                    ],
+                    "properties": {
+                      "approval_mode": {
+                        "const": "sequential"
+                      }
+                    },
+                    "not": {
+                      "required": [
+                        "approver_ids"
+                      ]
+                    }
+                  },
+                  {
+                    "required": [
+                      "approval_mode",
+                      "approver_ids"
+                    ],
+                    "properties": {
+                      "approval_mode": {
+                        "enum": [
+                          "project",
+                          "any",
+                          "all"
+                        ]
+                      }
+                    },
+                    "not": {
+                      "required": [
+                        "approval_levels"
+                      ]
+                    },
+                    "if": {
+                      "properties": {
+                        "approval_mode": {
+                          "const": "project"
+                        }
+                      }
+                    },
+                    "then": {
+                      "properties": {
+                        "approver_ids": {
+                          "maxItems": 0
+                        }
+                      }
+                    },
+                    "else": {
+                      "properties": {
+                        "approver_ids": {
+                          "minItems": 1
+                        }
+                      }
                     }
                   }
-                },
-                "then": {
-                  "properties": {
-                    "approver_ids": {
-                      "maxItems": 0
-                    }
-                  }
-                },
-                "else": {
-                  "properties": {
-                    "approver_ids": {
-                      "minItems": 1
-                    }
-                  }
-                }
+                ]
               }
             }
           }
         },
-        "description": "需要 project.manage。提交当前 version，资源、部署通道和命名空间不可变。须先停用所有引用此环境的 CD 流水线，包括将它作为前置环境的流水线。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。审批方式和人员须成对提交。省略时新建使用 project，编辑保留原配置。无效名单返回 422 invalid_approvers。同一项目、资源、通道和命名空间下，存在指定审批时不能同时启用两个环境，冲突返回 409 approval_conflict。"
+        "description": "需要 project.manage。提交当前 version，资源、部署通道和命名空间不可变。须先停用所有引用此环境的 CD 流水线，包括将它作为前置环境的流水线。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。多级审批须同时传 approval_mode=sequential 和 approval_levels，不传顶层 approver_ids。其他审批方式传 approval_mode 和 approver_ids，不传 approval_levels。省略时新建使用 project，编辑保留原配置。无效名单返回 422 invalid_approvers。同一项目、资源、通道和命名空间下，存在指定审批时不能同时启用两个环境，冲突返回 409 approval_conflict。"
       }
     },
     "/api/projects/{id}/resources/kubeconfig_key": {
@@ -9257,9 +9371,36 @@
         "enum": [
           "project",
           "any",
-          "all"
+          "all",
+          "sequential"
         ],
-        "description": "project 沿用项目审批权限，any 指定任一人批准，all 指定全部人批准。任一有效驳回立即结束。申请人均不能自审。"
+        "description": "project 由项目审批人决定，any 为或签，all 为会签，sequential 按 approval_levels 顺序逐级审批。当前级任一有效驳回立即终止申请，所有方式均禁止自审。"
+      },
+      "ApprovalLevel": {
+        "type": "object",
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "any",
+              "all"
+            ]
+          },
+          "approver_ids": {
+            "type": "array",
+            "uniqueItems": true,
+            "minItems": 1,
+            "maxItems": 19,
+            "items": {
+              "$ref": "#/components/schemas/Id"
+            }
+          }
+        },
+        "required": [
+          "mode",
+          "approver_ids"
+        ],
+        "additionalProperties": false
       },
       "ReleaseReview": {
         "type": "object",
@@ -9706,7 +9847,15 @@
             "items": {
               "$ref": "#/components/schemas/ReleaseReview"
             },
-            "description": "按投票顺序保留审批决定。会签期间 status 仍为 pending，最后一票通过或任一票驳回才写入顶层审批结果。旧幂等回执可能无此字段。"
+            "description": "按时间保留每次投票，按账号编号对应到唯一审批级。最后一级通过或当前级驳回才写入最终审批结果。历史回执可省略此字段。"
+          },
+          "approval_levels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApprovalLevel"
+            },
+            "maxItems": 5,
+            "description": "从第一级到最后一级，2 至 5 级合计最多 20 人，不允许重复账号。其他审批方式返回空数组或省略此字段。"
           }
         },
         "additionalProperties": false,
@@ -11388,6 +11537,14 @@
               "items": {
                 "$ref": "#/components/schemas/Approver"
               }
+            },
+            "approval_levels": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/ApprovalLevel"
+              },
+              "maxItems": 5,
+              "description": "从第一级到最后一级，2 至 5 级合计最多 20 人，不允许重复账号。其他审批方式返回空数组或省略此字段。"
             }
           },
           "additionalProperties": false
@@ -11957,6 +12114,14 @@
             "items": {
               "$ref": "#/components/schemas/Approver"
             }
+          },
+          "approval_levels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ApprovalLevel"
+            },
+            "maxItems": 5,
+            "description": "从第一级到最后一级，2 至 5 级合计最多 20 人，不允许重复账号。其他审批方式返回空数组或省略此字段。"
           }
         },
         "required": [

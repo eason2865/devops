@@ -72,7 +72,7 @@ WITH membership AS (
  FROM release_plan p JOIN membership m USING(project_id)
  WHERE p.status='pending' AND release_status(p.status,p.approval_deadline)='pending'
  AND p.created_by<>$1 AND 'release.approve'=ANY(m.grants) AND 'release.view'=ANY(m.grants)
- AND waiting_for_vote(p.project_id,p.approval_mode,p.approvers,p.reviews,$1)
+ AND waiting_for_vote(p.project_id,p.approval_mode,p.approvers,p.reviews,$1,p.approval_levels)
  UNION ALL
  SELECT 'review',p.id,p.project_id,release_status(p.status,p.approval_deadline),'',coalesce(p.reviewed_at,p.closed_at,p.approval_deadline)
  FROM release_plan p JOIN membership m USING(project_id)

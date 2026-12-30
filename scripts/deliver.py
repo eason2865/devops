@@ -126,6 +126,29 @@ class Refused(ValueError):
     """Preconditions or an unresolved operation prevented an attempted rollout."""
 
 
+def approvals_in_order(levels, roster, votes):
+    """Consume each vote exactly once, following the submitted level order."""
+    if not isinstance(levels, list) or not 2 <= len(levels) <= 5 or len(roster) > 20:
+        return False
+    remaining = roster.copy()
+    offset = 0
+    for level in levels:
+        if not isinstance(level, dict) or level.get('mode') not in ('any', 'all'):
+            return False
+        members = level.get('approver_ids')
+        if not isinstance(members, list) or not members:
+            return False
+        for member in members:
+            if not isinstance(member, str) or member not in remaining:
+                return False
+            remaining.remove(member)
+        end = offset + (len(members) if level['mode'] == 'all' else 1)
+        if end > len(votes) or any(v['reviewed_by'] not in members for v in votes[offset:end]):
+            return False
+        offset = end
+    return not remaining and offset == len(votes)
+
+
 def check_approvals(plan, environment):
     """Check the frozen votes against the bound environment before a new deployment."""
     mode = environment.get('approval_mode', 'project')
@@ -138,8 +161,13 @@ def check_approvals(plan, environment):
     voters = {vote['reviewed_by'] for vote in votes}
     if (not voters or len(voters) != len(votes) or plan['created_by'] in voters
             or roster != {p['id'] for p in plan.get('approvers', [])}
-            or not voters <= roster or any(vote['decision'] != 'approved' for vote in votes)
-            or not (mode == 'any' and len(voters) == 1 or mode == 'all' and voters == roster)):
+            or not voters <= roster or any(vote['decision'] != 'approved' for vote in votes)):
+        raise Refused('Missing or inconsistent designated approvals')
+    if mode == 'sequential':
+        levels = plan.get('approval_levels')
+        if levels != environment.get('approval_levels') or not approvals_in_order(levels, roster, votes):
+            raise Refused('Missing or out-of-order approval levels')
+    elif not (mode == 'any' and len(voters) == 1 or mode == 'all' and voters == roster):
         raise Refused('Missing or inconsistent designated approvals')
 
 

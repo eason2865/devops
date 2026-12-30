@@ -188,7 +188,8 @@ func environments(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	if r.Method == "GET" || r.Method == "HEAD" {
 		rows, err := tx.Query(ctx, `SELECT e.id::text,e.name,res.kind,res.address,e.version::text,e.enabled,e.resource_id::text AS resourceid,
  res.name AS resourcename,res.api_server AS server,res.ca_sha256 AS ca,e.target,coalesce(nullif(e.category,''),e.target) AS category,e.namespace,
- `+delivery.EnvironmentModeSQL+` AS deliverymode,e.approval_mode AS approvalmode,environment_approvers(e.approver_ids) AS approvers
+ `+delivery.EnvironmentModeSQL+` AS deliverymode,e.approval_mode AS approvalmode,environment_approvers(e.approver_ids) AS approvers,
+ e.approval_levels AS approvallevels
  FROM project_environment e JOIN project_resource res ON res.id=e.resource_id AND res.project_id=e.project_id WHERE e.project_id=$1 ORDER BY e.id DESC`, project)
 		if err != nil {
 			return nil, err
@@ -233,18 +234,18 @@ func environments(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	if kind == "vm" && in.Target == "production" && (id == "" || *in.Enabled) {
 		return nil, api.Fail(422, "unsupported_deployment", "生产通道仅支持 Kubernetes。VM 可用于非生产站点发布。")
 	}
-	mode, ids, err := in.approvalInput.resolve(ctx, tx, positive(project))
+	policy, err := in.approvalInput.resolve(ctx, tx, positive(project))
 	if err != nil {
 		return nil, err
 	}
 	var out string
 	if id == "" {
-		if mode == "" {
-			mode, ids = "project", []int64{}
+		if policy.mode == "" {
+			policy = environmentPolicy{mode: "project", ids: []int64{}, levels: []delivery.ApprovalLevel{}}
 		}
-		err := tx.QueryRow(ctx, `INSERT INTO project_environment(project_id,name,resource_id,target,namespace,enabled,category,approval_mode,approver_ids)
- SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9
- WHERE (SELECT count(*) FROM project_environment WHERE project_id=$1)<100 RETURNING id::text`, project, in.Name, in.Resource, in.Target, in.Namespace, *in.Enabled, category, mode, ids).Scan(&out)
+		err := tx.QueryRow(ctx, `INSERT INTO project_environment(project_id,name,resource_id,target,namespace,enabled,category,approval_mode,approver_ids,approval_levels)
+ SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10
+ WHERE (SELECT count(*) FROM project_environment WHERE project_id=$1)<100 RETURNING id::text`, project, in.Name, in.Resource, in.Target, in.Namespace, *in.Enabled, category, policy.mode, policy.ids, policy.levels).Scan(&out)
 		return inventoryResult(out, err)
 	}
 	var active bool
@@ -258,7 +259,8 @@ func environments(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 		return nil, api.Fail(409, "environment_used", "请先停用引用此环境的 CD 流水线")
 	}
 	err = tx.QueryRow(ctx, `UPDATE project_environment SET name=$3,enabled=$4,version=version+1,category=$9,
- approval_mode=coalesce(nullif($10,''),approval_mode),approver_ids=coalesce($11,approver_ids)
- WHERE project_id=$1 AND id=$2 AND version=$5 AND resource_id=$6 AND target=$7 AND namespace=$8 RETURNING id::text`, project, id, in.Name, *in.Enabled, in.Version, in.Resource, in.Target, in.Namespace, category, mode, ids).Scan(&out)
+ approval_mode=coalesce(nullif($10,''),approval_mode),approver_ids=coalesce($11,approver_ids),
+ approval_levels=CASE WHEN $10='' THEN approval_levels ELSE $12::jsonb END
+ WHERE project_id=$1 AND id=$2 AND version=$5 AND resource_id=$6 AND target=$7 AND namespace=$8 RETURNING id::text`, project, id, in.Name, *in.Enabled, in.Version, in.Resource, in.Target, in.Namespace, category, policy.mode, policy.ids, policy.levels).Scan(&out)
 	return inventoryResult(out, err)
 }

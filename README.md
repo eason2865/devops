@@ -91,7 +91,7 @@ Open **Quality reports → Coverage** to compare each task with the threshold sa
 
 For a production Kubernetes stage, choose **Rolling update** for one Deployment, **Canary** for two Deployments behind one Service, or [**Helm upgrade**](backend/api/README.md#helm-upgrades) for an existing release with one Deployment and one Service. An internal build needs a passing artifact check and a registered image. An external image needs a valid permit. Both paths pin an OCI digest and require a reviewer other than the requester.
 
-Choose [environment approvals](backend/api/README.md#environment-approvals) to require one or all designated reviewers. Each CD stage has its own policy. A rejection closes the request immediately.
+Choose [environment approvals](backend/api/README.md#environment-approvals) for each CD stage. You can also require [several levels of review](backend/api/README.md#sequential-approvals). For example, one tester must approve before both service owners can sign off. A rejection at the current level closes the request immediately.
 
 A publisher can set an [approval deadline](backend/api/README.md#approval-deadlines-and-withdrawal) or leave it open. To correct a pending request, go to **Approvals → Requests**, withdraw it with a reason and submit a new request. The history retains both records.
 
@@ -106,7 +106,7 @@ sequenceDiagram
     break Rejected, withdrawn or expired before final approval
         A-->>P: Close request and retain history
     end
-    loop Until the policy is satisfied
+    loop One approval level at a time
         R->>A: Confirm the strategy and approve
         A-->>R: Return pending or approved
     end
@@ -204,7 +204,7 @@ Administrators can create users and rotate sign-in credentials. Resetting a cred
 
 ## Release and upgrades
 
-Use an annotated tag for a reproducible source version. Release 1.13.0 requires migrations 001–050. Drain builds and apply the migrations and grants before upgrading the Worker and Job image. Production targets require Kubernetes. Reconfigure incompatible CD pipelines before resuming releases. Keep the API, console and operator scripts compatible with [environment approvals](backend/api/README.md#environment-approvals) when rolling back.
+Use an annotated tag for a reproducible source version. Release 1.14.0 requires migrations 001–051. Drain builds and apply the migrations and grants before upgrading the Worker and Job image. Production targets require Kubernetes. Reconfigure incompatible CD pipelines before resuming releases. Keep the API, console and operator scripts compatible with [environment approvals](backend/api/README.md#environment-approvals) when rolling back.
 
 Pause repository syncs and production releases during the upgrade. Update the console, all API replicas, worker, build Job toolchain, optional Git connector and production drivers together. Back up each operator’s production claim journal. Before upgrading, [rehearse a database restore](docs/operations.zh-CN.md#验证备份) and review the [migration notes](docs/migrations.zh-CN.md). On Docker Desktop, [back up delivery data](docs/operations.zh-CN.md#同时备份交付文件) with `python3 scripts/backup.py --include-delivery`. Back up secrets, images and external storage separately.
 
