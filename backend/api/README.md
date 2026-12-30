@@ -55,11 +55,11 @@ A release pins its stage, policy and roster. The requester cannot vote, even as 
 - `409 approval_conflict` means there is another enabled environment for that project, channel, resource and namespace. Disable the duplicate before enabling designated approval. Use one resource per physical destination. Restrict who can edit environments.
 - `409 protected_target` means an enabled environment with designated reviewers blocks default releases for the entire project channel. Read `data.protected_targets` on the CD pipeline list, including when no pipeline exists yet. Use a named CD pipeline and pin the trusted operator to the intended `environment_id`. A normal production claim is checked again on retry, including with the same operation ID. Recovery-only claims, rollbacks and reporting an earlier deployment remain available.
 
-Apply migrations through 051 and update every API replica, Worker, console and operator before enabling designated approvals. Existing environments and requests retain their original policies and votes. Older APIs cannot reconstruct individual votes or inboxes. Keep compatible binaries and scripts when rolling back, or reconcile new writes before restoring a verified earlier backup.
+Apply migrations through 052 and update every API replica, Worker, console and operator before enabling designated approvals. Existing environments and requests retain their original policies and votes. Older APIs cannot reconstruct individual votes or inboxes. Keep compatible binaries and scripts when rolling back, or reconcile new writes before restoring a verified earlier backup.
 
 ### Sequential approvals
 
-Use **Sequential approval** for ordered reviews of a single release request. CD stages still control which environment receives the build next. Upgrade all API replicas, Worker, operator scripts and the web console through migration 051, then reload open tabs before enabling this mode. Keep compatible software for as long as a sequential environment or release exists. Older consoles cannot display these policies reliably.
+Use **Sequential approval** for ordered reviews of a single release request. CD stages still control which environment receives the build next. Migration 051 introduced sequential approvals. Apply migrations through 052 and update all API replicas, Worker, operator scripts and the web console, then reload open tabs before enabling this mode. Keep compatible software for as long as a sequential environment or release exists. Older consoles cannot display these policies reliably.
 
 In the environment POST or PATCH body, send `approval_mode` and `approval_levels` together. Omit top-level `approver_ids`. Omit all three fields to keep an existing policy unchanged. To return to a single level, send its mode and flat IDs without `approval_levels`. For example, use the following fields to require one QA reviewer followed by both service owners.
 
@@ -78,9 +78,33 @@ In the environment POST or PATCH body, send `approval_mode` and `approval_levels
 - A successful vote can leave `status` at `pending`. The deadline applies to the whole request. If another vote advances the level, `409 inactive_approval_level` means the caller is no longer eligible for that step or their turn has yet to start. Refresh the inbox instead of retrying with a fresh key. For a lost response, retry the original idempotency key and request body.
 - Before each approval the API rechecks earlier approving accounts. Restore lost permissions if appropriate, or withdraw and resubmit with an updated roster. Before a new deployment the operator also checks the order and completeness of votes against the environment. Existing recovery paths remain available.
 
+## Deployment windows
+
+In **Release plans**, select **Set a deployment window** when creating a request. Enter both times in the displayed local time zone. The console sends UTC instants. The start is inclusive and the end is exclusive. These times apply to one request for one stage. They do not schedule a job or change the environment policy.
+
+For `POST /openapi/projects/{id}/releases`, omit both fields for unrestricted timing or include both with the usual release fields. For example, if the request is submitted on 10 June 2027, the following window admits staging downloads from 01:00 to just before 02:00 UTC on 11 June.
+
+```json
+{
+  "run_id": "35",
+  "target": "staging",
+  "reason": "Verify the release during the maintenance window",
+  "deploy_from": "2027-06-11T09:00:00+08:00",
+  "deploy_until": "2027-06-11T10:00:00+08:00"
+}
+```
+
+Use whole seconds and an explicit `Z` or `±hh:mm` offset. The start can be in the past if the window is still open. The end must be 1 minute to 720 hours after submission, and the window must be positive and at most 720 hours long. Invalid input returns `422 invalid_deployment_window`. Read both bounds back in UTC. The effective `approval_deadline` is the earlier of the requested approval timeout and the end of the window. Reviewers may approve before it opens. An approved request remains approved after it closes.
+
+The database clock controls admission, even for retries. Early attempts return `409 deployment_window_not_open`. Try again when the window opens. After `409 deployment_window_closed`, submit a new request for any new deployment. An existing deployment can finish, report or roll back after the window closes. Its other gates still apply.
+
+- **Staging** requires an authenticated `GET /openapi/projects/{id}/releases/{release_id}/download` during the window. The API records the release and publisher. A HEAD request or a build artifact download grants no admission. Use the same account to report success or the API returns `409 admission_required`. This record proves admission only. The trusted operator still verifies and applies the artifact.
+- **Production** checks each `POST /openapi/projects/{id}/releases/{release_id}/claim`, even with the original idempotency key. Allow time for the final claim after Helm preflight. Continue an existing operation with its original journal and operator identity.
+- **Upgrade** through migration 052 and install its grants. Drain all older API replicas and in-flight requests before accepting windows. An earlier API can still serve a staging ZIP outside the window. Do not roll back those replicas while windowed requests exist.
+
 ## Approval deadlines and withdrawal
 
-Add `"approval_timeout_minutes": 120` to `POST /openapi/projects/{id}/releases` for a two-hour window. Use a whole number from 1 to 43,200 or omit the field for no deadline. The API rejects null, zero and fractional values. The database clock determines `approval_deadline`. Each stage has its own request. The approval window does not extend an external image permit or limit the lifetime of a completed approval.
+Add `"approval_timeout_minutes": 120` to `POST /openapi/projects/{id}/releases` for a two-hour window. Use a whole number from 1 to 43,200 or omit it to use only the deployment window end, if any. The API rejects null, zero and fractional values. The database clock determines `approval_deadline`. Each stage has its own request. The approval window does not extend an external image permit or limit the lifetime of a completed approval.
 
 To withdraw a pending request, send `POST /openapi/projects/{id}/releases/{release_id}/withdraw` with a new `Idempotency-Key` and a JSON body such as `{"reason":"Incorrect image digest"}`. The reason must contain 1–500 characters after trimming. Only the requester with current `release.create` permission may withdraw. An administrator cannot withdraw on someone else's behalf. Check that the OpenAPI rules allow this method and path.
 
@@ -104,7 +128,7 @@ Send `POST /api/projects/{id}/runs` with the saved `template_ref`, `source_ref`,
 
 The response pins the chosen commits. A pending run with `runtime_sources` and an empty `sha` is waiting for the connector. Poll using the run ID. Search by branch or tag using `q`. If a ref moved, probe again and confirm a new selection. A failed fetch never falls back to the saved sources. One-off runs cannot be rerun, registered as deployment images or released. To promote a change, sync the reviewed refs to the binding and run a regular build.
 
-Before enabling this flow, drain builds and apply migrations through 051 with updated grants. Upgrade the Job image, Worker and Git connector, then all API replicas and the UI. Never leave an older Worker consuming this queue. Allow for source archives on the delivery volume. When enabled, stack bundle retention reserves separate slots for regular and one-off builds.
+Before enabling this flow, drain builds and apply migrations through 052 with updated grants. Upgrade the Job image, Worker and Git connector, then all API replicas and the UI. Never leave an older Worker consuming this queue. Allow for source archives on the delivery volume. When enabled, stack bundle retention reserves separate slots for regular and one-off builds.
 
 ## Pipelines and sources
 
@@ -146,7 +170,7 @@ Read `GET /openapi/projects/{id}/coverage_reports` with `checks.view`. Migration
 
 ### Upgrading report collection
 
-Drain builds and apply migrations through 051 with updated grants. Deploy matching Job and Worker images, then update all API replicas and the console. Verify both report types with a new run. Earlier runs keep their original results without backfilling. A database backup includes both report tables and the restore check prints their counts. Before reverting to a version without coverage support, remove coverage settings from active pipelines and drain builds. Avoid rerunning builds with a saved coverage gate on older versions.
+Drain builds and apply migrations through 052 with updated grants. Deploy matching Job and Worker images, then update all API replicas and the console. Verify both report types with a new run. Earlier runs keep their original results without backfilling. A database backup includes both report tables and the restore check prints their counts. Before reverting to a version without coverage support, remove coverage settings from active pipelines and drain builds. Avoid rerunning builds with a saved coverage gate on older versions.
 
 ### Select a pipeline and run it
 
@@ -263,7 +287,7 @@ The `delivery_mode` on an environment or CD pipeline describes the required arti
 
 The [operator probe](../../scripts/resource_probe.py) reads one registered cluster or Linux VM per invocation. The API never connects to an address supplied by a browser. Reports describe the operator's view of the target and do not authorize deployments.
 
-1. Apply migrations through 051 and their grants. Open **Resources → Clusters** or **Virtual machines**, expand a row and check its project, ID, address and current version. Members with `project.manage` or `deployments.view` see summaries and can request details. A member with only `release.view` sees the inventory without probe data.
+1. Apply migrations through 052 and their grants. Open **Resources → Clusters** or **Virtual machines**, expand a row and check its project, ID, address and current version. Members with `project.manage` or `deployments.view` see summaries and can request details. A member with only `release.view` sees the inventory without probe data.
 2. Allow GET and POST on the exact path, such as `/openapi/projects/1/resources/2/probe`. Both bearer operations require `project.manage`. Existing deny rules take precedence. Migration 048 adds no allow rule. Use an account with minimal project access. The token inherits the account's other grants. Rules are global. These operator endpoints are excluded from the MCP tool export.
 3. Create one private operator inventory outside the repository. The JSON, token and SSH files should be regular files owned by the operator with mode `0600`. Review changes before updating the local version. The probe refuses disabled or mismatched targets.
 
@@ -307,7 +331,7 @@ The collector uses the GET response's `server_time` as POST `observed_at`. Use a
 
 ### Production rollout strategy
 
-Apply migrations through 051 and upgrade all API replicas, Worker, console and operator scripts before enabling Helm upgrades. Pause production writes during the upgrade and reload open console tabs afterwards. Existing production records and the default pipeline use `canary`. Keep the original operator file unchanged for retries and rollbacks.
+Apply migrations through 052 and upgrade all API replicas, Worker, console and operator scripts before enabling Helm upgrades. Pause production writes during the upgrade and reload open console tabs afterwards. Existing production records and the default pipeline use `canary`. Keep the original operator file unchanged for retries and rollbacks.
 
 Set `rollout_strategy` on a named CD pipeline ending in Kubernetes production. Omitting it on create selects `canary`. When editing an existing production pipeline, omission preserves the strategy. A strategy change creates a new CD revision. Repeat earlier promotions or obtain a permit for that revision.
 

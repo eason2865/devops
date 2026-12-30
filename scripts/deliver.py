@@ -51,13 +51,20 @@ class Client:
                          json.dumps(data).encode() if data is not None else None, headers)
             with conn.getresponse() as res:
                 if res.status != expect:
-                    if res.status == 409 and path.endswith('/deployments'):
+                    if res.status == 409 and path.endswith(('/deployments', '/download', '/claim')):
                         try:
                             code = json.loads(res.read(8192))['error']['code']
                         except (ValueError, KeyError, TypeError):
                             code = None
-                        if code in ('check_required', 'check_failed', 'bundle_expired', 'delivery_changed',
-                                    'external_image_unavailable'):
+                        if code == 'deployment_window_not_open':
+                            raise Refused('Deployment window has not opened. Retry during the approved window.')
+                        if code == 'deployment_window_closed':
+                            raise Refused('Deployment window has closed. Submit a new request.')
+                        if code == 'admission_required':
+                            raise Refused('Use the same publisher who downloaded this release within its window.')
+                        if path.endswith('/deployments') and code in (
+                                'check_required', 'check_failed', 'bundle_expired', 'delivery_changed',
+                                'external_image_unavailable'):
                             raise GateRejected(code)
                     detail = f'{prefix}{path} HTTP {res.status}, expected {expect}, request {res.getheader("X-Request-ID")}'
                     if data is None and method in (None, 'GET') and res.status in (502, 503, 504):

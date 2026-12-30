@@ -180,14 +180,14 @@ func create(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING RETURNING `+fields,
 		project, id, a.run, a.digest, in.Action, in.Status, in.Target, in.Detail, actor.ID, key, a.permit)
 	if err != nil {
-		return nil, err
+		return nil, delivery.AdmissionError(err)
 	}
 	item, err := pgx.CollectOneRow(rows, scanRecord)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, api.Fail(409, "idempotency_conflict", "同一请求键的内容已改变")
 	}
 	if err != nil {
-		return nil, err
+		return nil, delivery.AdmissionError(err)
 	}
 	item.CreatedAt = item.CreatedAt.UTC()
 	return item, nil

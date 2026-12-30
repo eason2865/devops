@@ -300,6 +300,7 @@ def restore_database(directory, delivery):
             SELECT 'releases', count(*) FROM release_plan;
             SELECT 'deployments', count(*) FROM deployment_record;
             SELECT 'production_claims', count(*) FROM production_claim;
+            SELECT 'staging_admissions', count(*) FROM staging_admission;
             SELECT 'test_reports', count(*) FROM build_test_report;
             SELECT 'coverage_reports', count(*) FROM build_coverage_report;
             SELECT 'resource_probes', count(*) FROM resource_probe;

@@ -130,14 +130,27 @@ func Changed() error {
 	return api.Fail(409, "delivery_changed", "发布流水线或环境已变更，请重新申请")
 }
 
+func RequireWindow(ctx context.Context, tx pgx.Tx, project, id string) error {
+	err := tx.QueryRow(ctx, `SELECT deployment_instant(deploy_from,deploy_until)
+		FROM release_plan WHERE project_id=$1 AND id=$2`, project, id).Scan(nil)
+	return AdmissionError(err)
+}
+
 func AdmissionError(err error) error {
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) {
 		if pg.Code == "55P03" {
 			return api.Fail(409, "release_busy", "发布申请正在变更，请刷新后重试")
 		}
-		if pg.ConstraintName == "protected_target" {
+		switch pg.ConstraintName {
+		case "protected_target":
 			return api.Fail(409, "protected_target", "此发布通道已有指定审批环境，请选择命名的 CD 流水线")
+		case "deployment_window_not_open":
+			return api.Fail(409, "deployment_window_not_open", "部署窗口尚未开启")
+		case "deployment_window_closed":
+			return api.Fail(409, "deployment_window_closed", "部署窗口已结束，请重新申请发布")
+		case "admission_required":
+			return api.Fail(409, "admission_required", "请使用在部署窗口内领取制品的账号上报")
 		}
 	}
 	return err

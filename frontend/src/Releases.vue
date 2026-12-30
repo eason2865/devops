@@ -30,6 +30,13 @@ import { useRecordSearch } from './useSearchQuery'
 import Modal from './Modal.vue'
 import BuildSelector from './BuildSelector.vue'
 import ApprovalSummary from './ApprovalSummary.vue'
+import DeploymentWindow from './DeploymentWindow.vue'
+import {
+  admissionIssue,
+  utcOffset,
+  useDeploymentWindow,
+  type WindowBounds,
+} from './deploymentWindow'
 import { protectedTarget } from './errorMessages'
 import {
   approvalBlock,
@@ -47,7 +54,7 @@ const props = defineProps<{ project: Project; me: User; tool: string }>()
 type Target = 'staging' | 'production'
 type Decision = 'approved' | 'rejected'
 type CheckStatus = 'external' | 'passed' | 'unchecked' | 'failed' | 'unavailable'
-interface Release extends DeliverySnapshot, ApprovalPolicy {
+interface Release extends DeliverySnapshot, ApprovalPolicy, WindowBounds {
   reviews?: Review[]
   cd_ready: boolean
   id: string
@@ -279,6 +286,16 @@ const { items: runs, loading: runsLoading, error: runsError } = builds
 
 const modal = ref<'create' | 'review' | 'withdraw'>()
 const selected = ref<Release>()
+const {
+  enabled: limitDeployment,
+  from: deployFrom,
+  until: deployUntil,
+  now,
+  zone,
+  issue: windowIssue,
+  fields: windowFields,
+  sync: syncWindow,
+} = useDeploymentWindow(() => (selected.value ? [...items.value, selected.value] : items.value))
 const timeoutPreset = ref('')
 const timeoutCustom = ref('')
 const timeoutMinutes = computed(() => {
@@ -459,6 +476,7 @@ const ready = computed(() => {
   return (
     modal.value === 'create' &&
     !approvalHint.value &&
+    !windowIssue.value &&
     timeoutMinutes.value !== null &&
     canCreate.value &&
     (external.value || (canSeeBuilds.value && !!run.value && !runsLoading.value)) &&
@@ -481,6 +499,7 @@ function close() {
   selected.value = undefined
   decision.value = undefined
   timeoutPreset.value = timeoutCustom.value = ''
+  limitDeployment.value = false
   target.value = 'staging'
   runId.value = comment.value = formError.value = ''
 }
@@ -525,8 +544,14 @@ function refreshList(direction: PageTarget = 'refresh') {
     if (permits(props.project, 'release.view')) void choices.load('poll')
   }
 }
+const downloadIssue = computed(() => {
+  const item = items.value.find((row) => row.id === expanded.value)
+  return item ? admissionIssue(item, now.value) : ''
+})
 async function download(item: Release) {
+  syncWindow()
   if (
+    admissionIssue(item, now.value) ||
     item.cd_ready === false ||
     defaultBlocked(item) ||
     downloading.value ||
@@ -559,6 +584,7 @@ async function download(item: Release) {
   }
 }
 async function save() {
+  syncWindow()
   if (!ready.value) return
   const active = generation
   const item = selected.value
@@ -584,6 +610,7 @@ async function save() {
         ...confirmStrategy(target.value, chosen.value),
         ...(target.value === 'production' ? { image: chosenImage.value?.image } : {}),
         approval_timeout_minutes: timeoutMinutes.value,
+        ...windowFields.value,
         reason: comment.value.trim(),
       })
     } else if (modal.value === 'withdraw') {
@@ -868,6 +895,7 @@ onBeforeUnmount(reset)
               {{ text('审批截止', 'Due') }}
               <time :datetime="item.approval_deadline">{{ date(item.approval_deadline) }}</time>
             </small>
+            <DeploymentWindow :item :now :zone compact />
           </div>
           <div class="actions">
             <button
@@ -906,6 +934,7 @@ onBeforeUnmount(reset)
           <dt>{{ text('发布流水线', 'CD pipeline') }}</dt>
           <dd>
             {{ stamp(item) }}
+            <DeploymentWindow :item :now :zone />
             <small
               v-if="
                 defaultBlocked(item) && (item.status === 'pending' || item.status === 'approved')
@@ -1006,11 +1035,19 @@ onBeforeUnmount(reset)
           >
             <dt>{{ text('预发布制品', 'Staging ZIP') }}</dt>
             <dd>
-              <button type="button" :disabled="!!downloading || stale" @click="download(item)">
+              <button
+                type="button"
+                :disabled="!!downloading || stale || !!downloadIssue"
+                :aria-describedby="downloadIssue ? 'download-window' : undefined"
+                @click="download(item)"
+              >
                 {{
                   downloading === item.id ? text('正在下载…', 'Downloading…') : t('runs.download')
                 }}
               </button>
+              <small v-if="downloadIssue" id="download-window" role="status">
+                {{ downloadIssue }}
+              </small>
             </dd>
           </template>
         </dl>
@@ -1060,6 +1097,7 @@ onBeforeUnmount(reset)
           {{ text('审批截止', 'Approval deadline') }} ·
           {{ date(selected.approval_deadline) }}
         </span>
+        <DeploymentWindow v-if="selected" :item="selected" :now :zone />
         <template v-if="selected && modal === 'withdraw'">
           <span>CD · {{ stamp(selected) }} · {{ environment(selected.target) }}</span>
           <span v-if="selected.run_id">{{ text('构建', 'Build') }} #{{ selected.run_id }}</span>
@@ -1347,9 +1385,15 @@ onBeforeUnmount(reset)
           </template>
           <div class="approval-timeout">
             <label>
-              {{ text('审批时限', 'Approval window') }}
+              {{ text('审批时限', 'Approval timeout') }}
               <select v-searchable name="approval_timeout" v-model="timeoutPreset">
-                <option value="">{{ text('不限时', 'No deadline') }}</option>
+                <option value="">
+                  {{
+                    limitDeployment
+                      ? text('至窗口结束', 'Until window closes')
+                      : text('不限时', 'No deadline')
+                  }}
+                </option>
                 <option value="30">{{ text('30 分钟', '30 minutes') }}</option>
                 <option value="60">{{ text('1 小时', '1 hour') }}</option>
                 <option value="1440">{{ text('24 小时', '24 hours') }}</option>
@@ -1380,10 +1424,53 @@ onBeforeUnmount(reset)
                   )
                 : text(
                     '提交后开始计时，超时未审批的申请将自动过期。',
-                    'The window starts at submission. Pending requests expire when it ends.',
+                    'The timeout starts at submission. Pending requests expire when it ends.',
                   )
             }}
           </small>
+          <label class="deployment-toggle">
+            <input type="checkbox" name="deployment_window" v-model="limitDeployment" />
+            {{ text('限制部署窗口', 'Set a deployment window') }}
+          </label>
+          <div v-if="limitDeployment" class="deployment-times">
+            <small id="window-zone">{{ text('本地时间', 'Local time') }} · {{ zone }}</small>
+            <label>
+              {{ text('开始时间', 'Start') }}{{ deployFrom ? ' · ' + utcOffset(deployFrom) : '' }}
+              <input
+                type="datetime-local"
+                name="deploy_from"
+                v-model="deployFrom"
+                required
+                step="1"
+                aria-describedby="window-zone window-help"
+                :aria-invalid="!!windowIssue"
+              />
+            </label>
+            <label>
+              {{ text('结束时间（不含）', 'End (exclusive)')
+              }}{{ deployUntil ? ' · ' + utcOffset(deployUntil) : '' }}
+              <input
+                type="datetime-local"
+                name="deploy_until"
+                v-model="deployUntil"
+                required
+                step="1"
+                aria-describedby="window-zone window-help"
+                :aria-invalid="!!windowIssue"
+              />
+            </label>
+            <small v-if="windowIssue" id="window-help" role="alert" class="danger">{{
+              windowIssue
+            }}</small>
+            <small v-else id="window-help">
+              {{
+                text(
+                  '窗口最长 720 小时。可提前审批，最晚在窗口结束时截止。仅限窗口内领取预发布制品或开始生产部署，不会自动执行。',
+                  'Up to 720 hours. You can approve early. Reviews end when the window closes or earlier. Fetch staging artifacts or start production deployments manually within the window.',
+                )
+              }}
+            </small>
+          </div>
         </template>
         <label
           >{{
@@ -1411,7 +1498,7 @@ onBeforeUnmount(reset)
             'Withdrawal closes this request. Submit a new one to release later.',
           )
         }}</small>
-        <small v-else>{{ disclaimer }}</small>
+        <small v-else-if="!limitDeployment">{{ disclaimer }}</small>
       </fieldset>
       <div class="actions">
         <button type="button" :disabled="busy" @click="close">
@@ -1455,6 +1542,28 @@ onBeforeUnmount(reset)
 }
 .timestamps {
   display: grid;
+  min-width: 0;
+}
+.deployment-toggle {
+  display: flex;
+  align-items: center;
+}
+.deployment-times {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+  gap: 8px;
+  min-width: 0;
+}
+.deployment-times small {
+  grid-column: 1/-1;
+  overflow-wrap: anywhere;
+}
+.deployment-times label {
+  min-width: 0;
+}
+#download-window {
+  display: block;
+  margin-top: 4px;
 }
 .approval-timeout {
   display: grid;

@@ -62,6 +62,8 @@ type plan struct {
 	Created        string `json:"created_at"`
 	Status         string `json:"status"`
 	Deadline       string `json:"approval_deadline,omitempty"`
+	DeployFrom     string `json:"deploy_from,omitempty"`
+	DeployUntil    string `json:"deploy_until,omitempty"`
 	Closed         string `json:"closed_at,omitempty"`
 	WithdrawReason string `json:"withdraw_reason,omitempty"`
 	Reviewer       string `json:"reviewed_by"`
@@ -74,6 +76,8 @@ type plan struct {
 const fields = `id::text,coalesce(run_id::text,''),artifact_digest,target,coalesce(image,''),reason,created_by::text,
  to_char(created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),release_status(status,approval_deadline),
  coalesce(to_char(approval_deadline at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),''),
+ coalesce(to_char(deploy_from at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"'),''),
+ coalesce(to_char(deploy_until at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS"Z"'),''),
  coalesce(to_char((CASE WHEN release_status(status,approval_deadline)='expired' THEN approval_deadline ELSE closed_at END)
     at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),''),
  coalesce(withdraw_reason,''),
@@ -92,7 +96,8 @@ const fields = `id::text,coalesce(run_id::text,''),artifact_digest,target,coales
 
 func scan(row pgx.Row) (plan, error) {
 	var p plan
-	err := row.Scan(&p.ID, &p.Run, &p.Digest, &p.Target, &p.Image, &p.Reason, &p.Creator, &p.Created, &p.Status, &p.Deadline, &p.Closed, &p.WithdrawReason,
+	err := row.Scan(&p.ID, &p.Run, &p.Digest, &p.Target, &p.Image, &p.Reason, &p.Creator, &p.Created, &p.Status, &p.Deadline,
+		&p.DeployFrom, &p.DeployUntil, &p.Closed, &p.WithdrawReason,
 		&p.Reviewer, &p.Reviewed, &p.Note, &p.ApprovalMode, &p.Approvers, &p.ApprovalLevels, &p.Reviews,
 		&p.Check, &p.PipelineSnapshot, &p.Snapshot, &p.Ready)
 	if p.ApprovalMode == "project" && p.Reviewer != "" {
@@ -191,8 +196,14 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 		Image              *string                    `json:"image"`
 		Reason             string                     `json:"reason"`
 		Timeout            json.RawMessage            `json:"approval_timeout_minutes"`
+		DeployFrom         json.RawMessage            `json:"deploy_from"`
+		DeployUntil        json.RawMessage            `json:"deploy_until"`
 	}
 	if err := api.Decode(r, &in); err != nil {
+		return nil, err
+	}
+	from, until, err := parseWindow(in.DeployFrom, in.DeployUntil)
+	if err != nil {
 		return nil, err
 	}
 	var timeout *int
@@ -214,7 +225,6 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	}
 	var id *int64
 	var digest string
-	var err error
 	if !external {
 		run, _ := strconv.ParseInt(*in.Run, 10, 64)
 		id = &run
@@ -255,10 +265,11 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	// Let the partial unique indexes arbitrate concurrent submissions:
 	// named destinations use the environment ID, default ones the target.
 	p, err := scan(tx.QueryRow(r.Context(), `INSERT INTO release_plan(project_id,run_id,artifact_digest,target,reason,created_by,image,
- cd_id,cd_name,cd_version,environment_id,environment_name,environment_version,permit_id,cd_path,rollout_strategy,helm,created_at,approval_deadline)
+ cd_id,cd_name,cd_version,environment_id,environment_name,environment_version,permit_id,cd_path,rollout_strategy,helm,created_at,approval_deadline,deploy_from,deploy_until)
  VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'default')::bigint,$9,$10,NULLIF($11,'')::bigint,$12,$13,$14,COALESCE(NULLIF($15::jsonb,'null'),'[]'),NULLIF($16,''),$17,
- statement_timestamp(),statement_timestamp()+make_interval(mins=>$18::integer)) ON CONFLICT DO NOTHING RETURNING `+fields,
-		r.PathValue("id"), id, digest, in.Target, in.Reason, a.ID, in.Image, destination.CDID, destination.CDName, destination.CDVersion, destination.EnvironmentID, destination.EnvironmentName, destination.EnvironmentVersion, in.Permit, destination.Path, destination.RolloutStrategy, destination.Helm, timeout))
+ statement_timestamp(),least(statement_timestamp()+make_interval(mins=>$18::integer),$20::timestamptz),$19,$20)
+ ON CONFLICT DO NOTHING RETURNING `+fields,
+		r.PathValue("id"), id, digest, in.Target, in.Reason, a.ID, in.Image, destination.CDID, destination.CDName, destination.CDVersion, destination.EnvironmentID, destination.EnvironmentName, destination.EnvironmentVersion, in.Permit, destination.Path, destination.RolloutStrategy, destination.Helm, timeout, from, until))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, api.Fail(409, "duplicate_plan", "该制品在此环境已有待审批计划")
 	}
@@ -269,6 +280,8 @@ func reviewError(err error) error {
 	var dbErr *pgconn.PgError
 	if errors.As(err, &dbErr) {
 		switch dbErr.ConstraintName {
+		case "deployment_window":
+			return invalidWindow()
 		case "review_environment_changed":
 			return delivery.Changed()
 		case "approvers_unavailable":
@@ -379,12 +392,15 @@ func download(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 		return nil, err
 	}
 	project := r.PathValue("id")
+	release := r.PathValue("release_id")
 	var run int64
 	var digest string
+	var windowed bool
 	err := tx.QueryRow(r.Context(), `SELECT run_id,artifact_digest,
+		deployment_instant(deploy_from,deploy_until) IS NOT NULL,
 		CASE WHEN cd_id IS NULL THEN require_default_target(project_id,target) END FROM release_plan
-		WHERE project_id=$1 AND id=$2 AND status='approved' AND target='staging'`,
-		project, r.PathValue("release_id")).Scan(&run, &digest, nil)
+		WHERE project_id=$1 AND id=$2 AND status='approved' AND target='staging' FOR SHARE`,
+		project, release).Scan(&run, &digest, &windowed, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, api.Fail(404, "not_found", "未找到已批准的预发布制品")
 	}
@@ -394,10 +410,21 @@ func download(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	if _, err := quality.RequirePassed(r.Context(), tx, project, run, digest); err != nil {
 		return nil, err
 	}
-	if err := delivery.RequireCurrent(r.Context(), tx, project, r.PathValue("release_id")); err != nil {
+	if err := delivery.RequireCurrent(r.Context(), tx, project, release); err != nil {
 		return nil, err
 	}
 	var data api.Zip
 	err = tx.QueryRow(r.Context(), "SELECT artifact FROM build_run WHERE project_id=$1 AND id=$2", project, run).Scan(&data)
-	return data, err
+	if err != nil || !windowed {
+		return data, err
+	}
+	if r.Method == http.MethodGet {
+		_, err = tx.Exec(r.Context(), `INSERT INTO staging_admission(project_id,release_id,principal_id)
+			VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, project, release, a.ID)
+		if err != nil {
+			return nil, delivery.AdmissionError(err)
+		}
+	}
+	// A HEAD or repeated GET still requires a live window after lock waits.
+	return data, delivery.RequireWindow(r.Context(), tx, project, release)
 }

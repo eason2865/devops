@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DevOps Kubernetes API",
-    "version": "1.14.0",
+    "version": "1.15.0",
     "description": "通过 Kubernetes 的 web 服务访问控制台 API，默认使用 kubectl port-forward 转发至回环地址。独立集群使用 HTTPS 域名和 __Secure-devops 会话 Cookie。所有写请求使用 X-Requested-With，除会话登录和退出外，写请求都需提供幂等键。请求体最大 64 KiB。错误结构描述 Go API 响应，网关拦截请求时可能直接返回非 JSON 内容。"
   },
   "servers": [
@@ -1794,7 +1794,7 @@
           "Releases"
         ],
         "summary": "提交发布计划",
-        "description": "需要 release.create 权限。项目构建须成功且最新复检通过，未复检返回 409 check_required，未通过返回 409 check_failed。生产须指定本次构建登记的镜像或获准的外部镜像，预发布不能指定镜像。前置环境必须按顺序成功部署同一构建和同一 CD 版本。前序部署缺失、乱序、被回退或替换时返回 409 promotion_required。同一制品在同一环境已有待审批计划时返回 409 duplicate_plan。新计划为 pending，审批和部署分别进行。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。可设置审批时限，省略时不限时。已撤回或超时后可用新幂等键重新申请。重提时原申请被锁返回 409 release_busy，可稍后用本次幂等键和原请求体重试。申请固定当次环境的审批策略。指定名单已失效或无法满足禁止自审的要求时返回 409 approvers_unavailable。启用指定审批后，同通道默认发布无法新建、批准、下载或开始部署，返回 409 protected_target。",
+        "description": "需要 release.create 权限。项目构建须成功且最新复检通过，未复检返回 409 check_required，未通过返回 409 check_failed。生产须指定本次构建登记的镜像或获准的外部镜像，预发布不能指定镜像。前置环境必须按顺序成功部署同一构建和同一 CD 版本。前序部署缺失、乱序、被回退或替换时返回 409 promotion_required。同一制品在同一环境已有待审批计划时返回 409 duplicate_plan。新计划为 pending，审批和部署分别进行。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。可提前审批。可设置审批时限和一次性部署窗口，均省略时不限时。两个边界均须精确到秒并带时区。时间无效返回 422 invalid_deployment_window。已撤回或超时后可用新幂等键重新申请。重提时原申请被锁返回 409 release_busy，可稍后用本次幂等键和原请求体重试。申请固定当次环境的审批策略。指定名单已失效或无法满足禁止自审的要求时返回 409 approvers_unavailable。启用指定审批后，同通道默认发布无法新建、批准、下载或开始部署，返回 409 protected_target。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -2064,7 +2064,7 @@
           "Deployments"
         ],
         "summary": "占用生产发布计划",
-        "description": "需要 deployments.report 权限。在操作集群前持久化随机操作标识及目标指纹，再以审批镜像占用计划。同一账号、操作和指纹可重试，普通占用每次重验环境和质量门禁或外部许可，含原幂等键重放。已上报、其他操作占用或目标不符返回 409 deployment_claim_conflict。审批或镜像不匹配返回 404。占用成功不会直接部署。启用指定审批后，同通道默认发布无法新建、批准、下载或开始部署，返回 409 protected_target。",
+        "description": "需要 deployments.report 权限。在操作集群前持久化随机操作标识及目标指纹，再以审批镜像占用计划。同一账号、操作和指纹可重试，普通占用每次重验环境和质量门禁或外部许可，含原幂等键重放。已上报、其他操作占用或目标不符返回 409 deployment_claim_conflict。审批或镜像不匹配返回 404。占用成功不会直接部署。启用指定审批后，同通道默认发布无法新建、批准、下载或开始部署，返回 409 protected_target。指定部署窗口时，以数据库时钟验证每次准入。尚未开启或已结束分别返回 409 deployment_window_not_open 或 deployment_window_closed。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -2154,7 +2154,7 @@
           "Releases"
         ],
         "summary": "下载已批准的预发布制品",
-        "description": "需要 release.download 权限。仅返回已批准的 staging 申请关联的成功构建，制品摘要必须与申请一致。其他目标和未批准申请返回 404。未复检返回 409 check_required，最近一次未通过返回 409 check_failed。下载前写入审计，不表示已经部署。启用指定审批后，同通道默认发布无法新建、批准、下载或开始部署，返回 409 protected_target。",
+        "description": "需要 release.download 权限。仅返回已批准的 staging 申请关联的成功构建，制品摘要必须与申请一致。其他目标和未批准申请返回 404。未复检返回 409 check_required，最近一次未通过返回 409 check_failed。下载前写入审计，不表示已经部署。启用指定审批后，同通道默认发布无法新建、批准、下载或开始部署，返回 409 protected_target。指定部署窗口时，以数据库时钟验证每次准入。尚未开启或已结束分别返回 409 deployment_window_not_open 或 deployment_window_closed。有窗口时仅 GET 为当前账号记录准入。",
         "responses": {
           "200": {
             "description": "成功",
@@ -2461,7 +2461,7 @@
           "Deployments"
         ],
         "summary": "上报部署或回退结果",
-        "description": "需要 deployments.report 权限。预发布须匹配已审批的构建、摘要和模板。生产须匹配审批镜像，先占用发布计划，使用占用账号上报，幂等键为 {operation_id}-{action}-{status}。同一计划最多一次生产部署和一次回退。回退后不得补报部署成功。升级前已完成部署的历史回退沿用原操作人和操作标识。部署成功时重验环境和质量门禁或外部镜像许可。失败及回退不要求门禁仍然有效。同一项目的回执幂等键长期保留，原操作人可用相同内容重试。服务记录上报结果，不直接操作集群。",
+        "description": "需要 deployments.report 权限。预发布须匹配已审批的构建、摘要和模板。生产须匹配审批镜像，先占用发布计划，使用占用账号上报，幂等键为 {operation_id}-{action}-{status}。同一计划最多一次生产部署和一次回退。回退后不得补报部署成功。升级前已完成部署的历史回退沿用原操作人和操作标识。部署成功时重验环境和质量门禁或外部镜像许可。失败及回退不要求门禁仍然有效。同一项目的回执幂等键长期保留，原操作人可用相同内容重试。服务记录上报结果，不直接操作集群。有窗口的预发布成功回执需同一账号曾在窗口内领取制品，否则返回 409 admission_required。已有准入的回执及回退不受窗口截止限制。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -9489,7 +9489,19 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 43200,
-            "description": "自创建时起的审批时限，单位为分钟。省略时不限时，不能传 null。已批准的申请不受此时限影响。"
+            "description": "从创建起的审批时限（分钟）。若指定部署窗口，实际审批截止日不晚于窗口结束。两者均省略时不限时。"
+          },
+          "deploy_from": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$",
+            "description": "允许领取预发布制品或占用生产计划的起始时间（含）。必须与 deploy_until 同时提供。"
+          },
+          "deploy_until": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$",
+            "description": "部署窗口结束时间（不含），距提交至少 1 分钟且不超过 30 天。开始须早于结束，窗口最长 720 小时。已准入的操作可以在结束后上报或回退。"
           }
         },
         "additionalProperties": false,
@@ -9605,7 +9617,15 @@
               }
             }
           }
-        ]
+        ],
+        "dependentRequired": {
+          "deploy_from": [
+            "deploy_until"
+          ],
+          "deploy_until": [
+            "deploy_from"
+          ]
+        }
       },
       "ReviewRelease": {
         "type": "object",
@@ -9821,7 +9841,7 @@
           "approval_deadline": {
             "type": "string",
             "format": "date-time",
-            "description": "有审批时限时返回服务端计算的截止时间。"
+            "description": "审批时限和部署窗口结束时间取较早值。"
           },
           "closed_at": {
             "type": "string",
@@ -9856,6 +9876,18 @@
             },
             "maxItems": 5,
             "description": "从第一级到最后一级，2 至 5 级合计最多 20 人，不允许重复账号。其他审批方式返回空数组或省略此字段。"
+          },
+          "deploy_from": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "description": "允许领取预发布制品或占用生产计划的起始时间（含）。必须与 deploy_until 同时提供。"
+          },
+          "deploy_until": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "description": "部署窗口结束时间（不含），距提交至少 1 分钟且不超过 30 天。开始须早于结束，窗口最长 720 小时。已准入的操作可以在结束后上报或回退。"
           }
         },
         "additionalProperties": false,
@@ -10005,7 +10037,16 @@
               }
             }
           }
-        ]
+        ],
+        "dependentRequired": {
+          "deploy_from": [
+            "deploy_until",
+            "approval_deadline"
+          ],
+          "deploy_until": [
+            "deploy_from"
+          ]
+        }
       },
       "ReleasePage": {
         "type": "object",

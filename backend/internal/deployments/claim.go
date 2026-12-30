@@ -110,6 +110,13 @@ func claim(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 		if !same {
 			return nil, conflict()
 		}
+		// ON CONFLICT may wait after the BEFORE trigger. A matching replay
+		// still authorizes a new start, even with the same idempotency key.
+		if !in.Recovery {
+			if err := delivery.RequireWindow(ctx, tx, project, id); err != nil {
+				return nil, err
+			}
+		}
 	}
 	in.RolloutStrategy = delivery.RequestedStrategy(a.strategy)
 	return in.reservation, nil

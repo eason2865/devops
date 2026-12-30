@@ -60,6 +60,12 @@ export const errorMessages: Record<string, string> = {
   该制品在此环境已有待审批计划:
     'A pending request already exists for this artifact and destination.',
   发布视图无效: 'Invalid release view.',
+  '请检查部署窗口的起止时间、时区和有效范围':
+    'Check the deployment window start, end, time zone and allowed range.',
+  部署窗口尚未开启: 'The deployment window has not opened yet.',
+  '部署窗口已结束，请重新申请发布': 'The deployment window has closed. Submit a new release request.',
+  请使用在部署窗口内领取制品的账号上报:
+    'Report using the account that fetched the artifact during the deployment window.',
   '请检查构建、目标环境和发布理由': 'Check the build, target and reason.',
   未找到可发布的成功构建: 'The successful build could not be found.',
   构建视图无效: 'Invalid build view.',

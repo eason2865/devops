@@ -39,9 +39,9 @@ kubectl --context docker-desktop -n devops exec db-0 -- psql -X -U postgres -d d
 - 使用能在事务中执行的普通 SQL，禁止自行提交事务、执行 psql 元命令或使用 `CREATE INDEX CONCURRENTLY`。索引构建可能阻塞写入，先在相近规模的备份副本演练并确认时限与维护窗口。
 - 优先添加可选列、表或索引。在安装脚本的授权段列出角色所需的最小权限。若新程序依赖新增结构，同步更新安装脚本和[后端启动检查](../backend/internal/service/database.go)中的最低版本。先验证新旧镜像均可读写，再切换应用。
 
-## 升级到 051
+## 升级到 052
 
-当前 API 和 Worker 要求至少 051。升级前暂停新构建、仓库同步和发布，等待队列排空，使用原版本备份并验证数据库与交付文件。停用旧版写入入口，按本机或[外部集群](cluster.zh-CN.md)流程完成迁移。先准备新版 Job 工具链镜像，再更新 Worker、Git 连接器、全部 API 副本、前端和操作机。确认 Worker 引用新镜像后再恢复触发器和发布。
+当前 API 和 Worker 要求至少 052。升级前暂停新构建、仓库同步和发布，等待队列排空，使用原版本备份并验证数据库与交付文件。停用旧版写入入口，按本机或[外部集群](cluster.zh-CN.md)流程完成迁移。先准备新版 Job 工具链镜像，再更新 Worker、Git 连接器、全部 API 副本、前端和操作机。确认 Worker 引用新镜像后再恢复触发器和发布。
 
 - [039](../backend/migrations/039_pipeline_branches.sql) 为默认 CI、命名 CI 和运行快照增加 `stage_branches`。原有记录仍按阶段内每个任务独占一条分支执行。旧 Job 工具链无法执行含串联任务的分支。升级时不要让旧 Worker 领取新编排的任务。
 - [040](../backend/migrations/040_delivery_stages.sql) 为环境增加 `category`，已有环境以原部署通道为初始类型。命名 CD 新增有序的 `prerequisite_ids`，原环境保留为最终目标。已有 CD 默认没有前序环境。发布计划通过 `cd_path` 保存当次路径，旧计划保留原有单目标行为。数据库函数 `cd_can_promote` 逐级核对前序环境最近的成功操作。
@@ -56,6 +56,8 @@ kubectl --context docker-desktop -n devops exec db-0 -- psql -X -U postgres -d d
   - 回退前检查 `SELECT count(*) FROM release_plan WHERE approval_deadline IS NOT NULL OR status IN ('withdrawn','expired');`。有记录时应保留兼容 049 的 API 和前端，旧版可能显示错误待办或无法读取申请人消息。必须恢复旧应用时，先停止写入，核对备份后的审批与部署变化，再按下方流程从一致备份恢复。
 - [050](../backend/migrations/050_environment_reviews.sql) 增加[环境审批](operations.zh-CN.md#环境审批)名单、申请快照和逐票意见。原环境和已有申请沿用项目审批，历史审核人及意见保留。迁移会为多人审批的部署通知建索引，请预留维护时间。全部副本和操作机更新前不要启用指定审批。
   - 回退前分别查询 `SELECT count(*) FROM project_environment WHERE approval_mode <> 'project'` 和 `SELECT count(*) FROM release_plan WHERE approval_mode <> 'project'`。任一结果非零时，保留支持 050 的 API、前端和发布脚本。旧版无法准确区分待办与已投票记录，也无法验证全部审批意见。必须恢复旧应用时，暂停写入并核对审批和部署变化，从升级前已验证的备份整体恢复。
+- [052](../backend/migrations/052_deployment_windows.sql) 增加[部署窗口](operations.zh-CN.md#部署窗口)和预发布领取记录。旧申请两个边界均为空，执行方式不变。为 `devops_api` 追加 `staging_admission` 的 SELECT、INSERT 权限。先停止旧 API 接流并等待在途请求完成，再启用新功能。旧版下载接口仍可在窗口外返回 ZIP，数据库对成功回执的校验无法阻止旧版下载。
+  - 回退前运行 `SELECT count(*) FROM release_plan WHERE deploy_from IS NOT NULL`。结果非零时，保留支持 052 的 API、控制台及操作机。恢复备份时核对 `staging_admissions`、生产占用和部署记录，保留操作机原始回执。
 - [051](../backend/migrations/051_approval_levels.sql) 在环境和申请快照中加入有序的审批级别。旧策略的级别列表为空，已有的单级会签和投票继续有效。先升级所有 API 副本、Worker、前端及操作机脚本，让用户刷新已打开的控制台页面，最后再启用[多级审批](operations.zh-CN.md#多级审批)。旧页面不能识别新策略，旧版操作机无法验证分级结果。
   - 回退前分别执行 `SELECT count(*) FROM project_environment WHERE approval_mode='sequential'` 和 `SELECT count(*) FROM release_plan WHERE approval_mode='sequential'`。任一结果非零时，请保留兼容 051 的组件。不要将多级配置改写为单级来恢复旧版。必须回到旧版本时，先暂停写入，核对升级后的审批、部署与回执，再从升级前已校验的一致备份恢复。
 - [046](../backend/migrations/046_rollout_strategy.sql) 在 CD、发布计划和生产占用记录保存发布策略。历史生产记录填入 `canary`。升级时暂停生产申请和操作，先备份数据库及操作机占用文件。迁移后更新全部 API、Worker、控制台和生产驱动，再启用[滚动升级](production.zh-CN.md#上线准备)。旧驱动无法领取滚动计划。已存在滚动计划时请保留新版驱动和原配置用于恢复，禁止直接降级组件或把记录改为金丝雀。
