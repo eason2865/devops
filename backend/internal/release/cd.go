@@ -25,6 +25,7 @@ type cdPipeline struct {
 	EnvironmentName    string                 `json:"environment_name"`
 	EnvironmentVersion string                 `json:"environment_version"`
 	Target             string                 `json:"target"`
+	DeliveryMode       string                 `json:"delivery_mode"`
 	Ready              bool                   `json:"ready"`
 }
 
@@ -34,14 +35,15 @@ const cdFields = `SELECT (
       FROM unnest(array_append(c.prerequisite_ids,c.environment_id)) WITH ORDINALITY s(id,pos)
       JOIN project_environment d ON d.project_id=c.project_id AND d.id=s.id
     ),c.id::text,c.name,c.version::text,c.enabled,
-    c.environment_id::text,e.name,e.version::text,e.target,
-    c.enabled AND res.enabled AND e.enabled AND NOT EXISTS (
+    c.environment_id::text,e.name,e.version::text,e.target,policy.delivery_mode,
+    policy.delivery_mode<>'unsupported' AND c.enabled AND res.enabled AND e.enabled AND NOT EXISTS (
         SELECT 1 FROM unnest(c.prerequisite_ids) AS s(id)
         LEFT JOIN project_environment d ON d.project_id=c.project_id AND d.id=s.id
         LEFT JOIN project_resource r ON r.project_id=d.project_id AND r.id=d.resource_id
         WHERE d.enabled IS NOT TRUE OR r.enabled IS NOT TRUE OR d.target <> 'staging')
     FROM cd_pipeline c JOIN project_environment e ON e.project_id=c.project_id AND e.id=c.environment_id
     JOIN project_resource res ON res.project_id=e.project_id AND res.id=e.resource_id
+    CROSS JOIN LATERAL (` + delivery.PathModeSQL + `) policy
     WHERE c.project_id=$1`
 
 func positiveID(s string) bool {
@@ -121,15 +123,31 @@ func cdSave(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 		}
 	}
 	var count int
-	err := tx.QueryRow(ctx, `SELECT count(*) FROM project_environment e
+	var mode string
+	err := tx.QueryRow(ctx, `WITH c AS (SELECT $1::bigint AS project_id,$2::bigint AS environment_id,$3::bigint[] AS prerequisite_ids)
+ SELECT count(*),(SELECT delivery_mode FROM c CROSS JOIN LATERAL (`+delivery.PathModeSQL+`) policy) FROM project_environment e
  JOIN project_resource res ON res.project_id=e.project_id AND res.id=e.resource_id
  WHERE e.project_id=$1 AND (e.id=$2 OR (e.id=ANY($3::bigint[]) AND e.target='staging'))
- AND (NOT $4 OR (e.enabled AND res.enabled))`, project, in.Environment, prior, *in.Enabled).Scan(&count)
+ AND (NOT $4 OR (e.enabled AND res.enabled))`, project, in.Environment, prior, *in.Enabled).Scan(&count, &mode)
 	if err != nil {
 		return nil, err
 	}
 	if count != len(prior)+1 {
 		return nil, delivery.Changed()
+	}
+	if mode == "unsupported" {
+		// Allow disabling an old path so its environments can be retired.
+		var retiring bool
+		if !create && !*in.Enabled {
+			err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM cd_pipeline WHERE project_id=$1 AND id=$2
+				AND environment_id=$3 AND prerequisite_ids=$4 AND enabled)`, project, r.PathValue("cd_id"), in.Environment, prior).Scan(&retiring)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if !retiring {
+			return nil, unsupportedDeployment()
+		}
 	}
 	var id int64
 	if create {
@@ -161,6 +179,10 @@ func cdSave(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	return pgx.CollectOneRow(rows, pgx.RowToStructByPos[cdPipeline])
 }
 
+func unsupportedDeployment() error {
+	return api.Fail(422, "unsupported_deployment", "生产通道仅支持 Kubernetes。非生产阶段须使用同一类型的构建制品。")
+}
+
 // The artifact gate independently validates the build in this project.
 // Only the CD and environment determine the deployment destination.
 func resolveCD(r *http.Request, tx pgx.Tx, target, cd, version, environment, environmentVersion string, run *int64) (delivery.Snapshot, error) {
@@ -187,8 +209,22 @@ func resolveCD(r *http.Request, tx pgx.Tx, target, cd, version, environment, env
 	if err != nil {
 		return s, err
 	}
+	if line.DeliveryMode == "unsupported" {
+		return s, unsupportedDeployment()
+	}
 	if !line.Ready || (run == nil && len(line.Destinations) > 1) {
 		return s, delivery.Changed()
+	}
+	if line.DeliveryMode != "image" {
+		var compatible bool
+		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM build_run WHERE project_id=$1 AND id=$2 AND template_ref=$3)`,
+			project, run, "local-"+line.DeliveryMode+"@1").Scan(&compatible)
+		if err != nil {
+			return s, err
+		}
+		if !compatible {
+			return s, api.Fail(422, "unsupported_deployment", "构建制品与发布路径不兼容，请选择匹配的构建")
+		}
 	}
 	if environment == "" {
 		environment = line.EnvironmentID

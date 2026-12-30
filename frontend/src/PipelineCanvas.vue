@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, onBeforeUnmount, onMounted } from 'vue'
+import { computed, nextTick, ref, onBeforeUnmount, onMounted, watch } from 'vue'
 import {
   ArrowLeft,
   ArrowRight,
@@ -50,10 +50,31 @@ import PipelineTaskEditor from './PipelineTaskEditor.vue'
 import PipelineTasks from './PipelineTasks.vue'
 import PipelineMove from './PipelineMove.vue'
 import PipelineSources from './PipelineSources.vue'
-import Modal from './Modal.vue'
+import PipelineLeave from './PipelineLeave.vue'
+import { failures, issue, type SourceSelection } from './repositorySources'
+import { type PipelineDraft } from './pipelineDrafts'
 
-const props = defineProps<{ project: Project; pipeline: Pipeline }>()
-const emit = defineEmits<{ close: []; restart: []; saved: [] }>()
+const props = defineProps<{
+  project: Project
+  pipeline: Pipeline
+  draft?: PipelineDraft
+  stale?: boolean
+  canKeep?: boolean
+  requireSource?: boolean
+  copyName?: string
+}>()
+const emit = defineEmits<{
+  close: []
+  restart: []
+  saved: [syncing: boolean]
+  keep: [draft: PipelineDraft]
+  discard: []
+}>()
+const leave = ref<InstanceType<typeof PipelineLeave>>()
+const source = ref<SourceSelection>()
+const editingSource = ref(false)
+const waitingForSource = ref(!!props.pipeline.source_required)
+const restored = ref(false)
 const kind = props.pipeline.kind
 const aliases = ref<string[]>([])
 const original = branchesFor(props.pipeline)
@@ -68,6 +89,7 @@ const moving = ref('')
 const options = ref<Record<string, TaskOptions>>({})
 const dirty = computed(
   () =>
+    !!source.value ||
     JSON.stringify(options.value) !== JSON.stringify(props.pipeline.task_options || {}) ||
     name.value.trim() !== (props.pipeline.name || '') ||
     columns.value.length !== props.pipeline.groups.length ||
@@ -98,6 +120,8 @@ const invalid = computed(() =>
 )
 const valid = computed(
   () =>
+    !waitingForSource.value &&
+    (!props.requireSource || !!source.value) &&
     !invalid.value.length &&
     validBranches(kind, branches.value) &&
     (fixed ||
@@ -108,7 +132,6 @@ const valid = computed(
 )
 const busy = ref(false)
 const conflict = ref(false)
-const discarding = ref<'close' | 'restart'>()
 const error = ref('')
 const feedback = ref('')
 const target = ref<Position>()
@@ -152,6 +175,9 @@ onMounted(() => {
 const submit = mutation()
 let disposed = false
 function reset() {
+  if (restored.value) emit('discard')
+  restored.value = false
+  source.value = undefined
   closeTask()
   options.value = { ...props.pipeline.task_options }
   name.value = props.pipeline.name
@@ -163,11 +189,40 @@ function reset() {
   target.value = undefined
 }
 reset()
-function close(action: 'restart' | 'close' = 'close') {
-  if (editing.value && dirty.value) discarding.value = action
-  else exit(action)
+if (props.copyName) name.value = props.copyName
+if (props.draft && editing.value) {
+  const draft = structuredCloneDraft(props.draft)
+  name.value = draft.name
+  options.value = draft.options
+  columns.value = draft.columns
+  source.value = draft.source
+  restored.value = true
 }
-function exit(action: 'restart' | 'close') {
+watch(dirty, (modified) => {
+  if (!modified && restored.value) {
+    restored.value = false
+    emit('discard')
+  }
+})
+// A snapshot must not share mutable Vue proxies with the editor.
+function structuredCloneDraft(draft: PipelineDraft): PipelineDraft {
+  return JSON.parse(JSON.stringify(draft))
+}
+function keepDraft() {
+  emit(
+    'keep',
+    structuredCloneDraft({
+      original: props.pipeline,
+      name: name.value,
+      columns: columns.value,
+      options: options.value,
+      source: source.value,
+      copied: !!(props.copyName || props.draft?.copied),
+    }),
+  )
+}
+async function close(action: 'restart' | 'close' = 'close') {
+  if (!(await leave.value?.ask(action))) return
   if (action === 'restart') emit('restart')
   else emit('close')
 }
@@ -310,7 +365,7 @@ async function save() {
     : base + '/pipelines' + (creating ? '' : '/' + props.pipeline.id)
   const groups = branches.value.map((stage) => stage.flat())
   const body = {
-    ...(creating ? { kind } : {}),
+    ...(creating ? { kind, ...(source.value ? { source: source.value } : {}) } : {}),
     ...(branches.value.some((stage) => stage.some((lane) => lane.length > 1))
       ? { branches: branches.value }
       : {}),
@@ -335,7 +390,7 @@ async function save() {
   busy.value = true
   try {
     await submit(path, body, creating ? 'POST' : 'PATCH')
-    if (!disposed) emit('saved')
+    if (!disposed) emit('saved', !!source.value)
   } catch (e) {
     conflict.value =
       e instanceof ApiError &&
@@ -347,6 +402,8 @@ async function save() {
     else if (e instanceof ApiError && e.code === 'source_alias_missing')
       feedback.value =
         '任务引用的附加仓库不可用，请检查源码配置并重新选择仓库。|A referenced repository is unavailable. Check the sources and update the affected tasks.'
+    else if (e instanceof ApiError && e.code && Object.hasOwn(failures, e.code))
+      error.value = issue(e.code)
     else error.value = explain(e)
   } finally {
     busy.value = false
@@ -388,6 +445,50 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </div>
+    <PipelineLeave
+      ref="leave"
+      :dirty="editing && dirty"
+      :busy
+      :config-open="editingSource || (editing && !!activeTask)"
+      :can-keep="!!canKeep"
+      @keep="keepDraft"
+      @discard="$emit('discard')"
+    />
+    <p v-if="restored" class="draft-status" role="status">
+      {{
+        label(
+          '已恢复本标签页的草稿，保存编排后生效。|Draft restored in this tab. Save the pipeline to apply it.',
+        )
+      }}
+    </p>
+    <p v-else-if="stale" class="draft-status" role="status">
+      {{
+        label(
+          '流水线版本已更新，未套用旧版草稿。保存新修改将替换旧草稿。|The pipeline changed. The older draft was not applied. Saving new edits replaces it.',
+        )
+      }}
+    </p>
+    <p v-if="copyName || draft?.copied" class="draft-status">
+      {{
+        label(
+          '已复制阶段、任务和参数。请确认流水线名称和源码，原流水线的独立仓库绑定不会复制。|Stages, tasks and parameters copied. Check the name and source. Independent source bindings are not copied.',
+        )
+      }}
+    </p>
+    <p v-if="waitingForSource" role="status" class="draft-status">
+      {{
+        label(
+          '首次同步完成后才能保存和运行。请打开源码查看进度或重试。|Open Sources to check or retry the initial sync. Save and run become available after it succeeds.',
+        )
+      }}
+    </p>
+    <p v-else-if="requireSource && !source" role="status" class="draft-status">
+      {{
+        label(
+          '请点击源码选择独立仓库，再保存流水线。|Choose an independent repository in Sources before saving.',
+        )
+      }}
+    </p>
     <div class="card">
       <div class="config">
         <strong v-if="!editing || fixed">{{ pipelineName(pipeline.id, pipeline.name) }}</strong>
@@ -477,7 +578,15 @@ onBeforeUnmount(() => {
         :aria-label="label('流水线画布|Pipeline canvas')"
       >
         <div class="flow" :class="{ vertical }" @dragend="stop">
-          <PipelineSources :project :pipeline :vertical @aliases="aliases = $event" />
+          <PipelineSources
+            v-model:source="source"
+            :project
+            :pipeline
+            :vertical
+            @aliases="aliases = $event"
+            @editing="editingSource = $event"
+            @synced="waitingForSource = false"
+          />
           <template v-for="i in columns.length + 1" :key="i">
             <div
               class="slot"
@@ -714,7 +823,7 @@ onBeforeUnmount(() => {
     </p>
     <p v-if="feedback" class="error" role="alert">{{ label(feedback) }}</p>
     <p v-if="error" class="error" role="alert">{{ translateError(error) }}</p>
-    <button v-if="conflict" @click="$emit('close')">{{ label('重新加载列表|Reload list') }}</button>
+    <button v-if="conflict" @click="close()">{{ label('重新加载列表|Reload list') }}</button>
     <PipelineMove
       v-if="moving && editing"
       :task="moving"
@@ -743,25 +852,14 @@ onBeforeUnmount(() => {
       @close="target = undefined"
       @choose="choose"
     />
-    <Modal
-      v-if="discarding"
-      :title="label('放弃未保存的编排？|Discard unsaved changes?')"
-      :busy="false"
-      error=""
-      @close="discarding = undefined"
-    >
-      <div class="actions">
-        <button @click="discarding = undefined">{{ label('继续编辑|Keep editing') }}</button><button
-          class="destructive"
-          @click="exit(discarding)"
-        >
-          {{ label('放弃修改|Discard') }}
-        </button>
-      </div>
-    </Modal>
   </section>
 </template>
 <style scoped>
+.draft-status {
+  color: var(--muted);
+  font-size: 13px;
+  margin: 0 0 12px;
+}
 .pipeline-editor {
   min-width: 0;
 }

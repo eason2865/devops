@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RecordLink from './RecordLink.vue'
 import ListPager from './ListPager.vue'
 import type { PageTarget } from './useCursorPages'
 import CellText from './CellText.vue'
@@ -21,7 +22,8 @@ import {
 } from './api'
 import { locale, t, translateError } from './i18n'
 import { useChoicePages } from './useChoicePages'
-import { usePages } from './usePages'
+import { usePages, withSearch } from './usePages'
+import { useRecordSearch } from './useSearchQuery'
 import Modal from './Modal.vue'
 import BuildSelector from './BuildSelector.vue'
 
@@ -117,6 +119,7 @@ const disclaimer = computed(() =>
   ),
 )
 
+const { query, search } = useRecordSearch()
 const { pipelineId, filter, scoped, scopeBuilds, showRelease } = useDeliveryFilters()
 const choices = usePages<CDPipeline>(() => path.value + '/cd_pipelines')
 const { items: lines } = choices
@@ -163,8 +166,12 @@ const stamp = (row: Release) =>
     : '')
 const ciStamp = (row: Release) =>
   pipelineName(row.pipeline_id, row.pipeline_name) + ' · v' + (row.pipeline_version || '0')
-const list = usePages<Release>(() => scoped(path.value + '/releases?view=' + view.value))
-watch([pipelineId, filter], () => {
+const list = usePages<Release>(
+  () => withSearch(scoped(path.value + '/releases?view=' + view.value), search.value),
+  undefined,
+  'records',
+)
+watch([pipelineId, filter, search], () => {
   // Browser history may change the filter while a modal or download is in flight.
   resetActions()
   expanded.value = ''
@@ -173,9 +180,22 @@ watch([pipelineId, filter], () => {
   if (canList.value) void list.load()
 })
 const { items, loading, error, stale } = list
+const archiveMode = computed(() => {
+  const mode = chosen.value?.delivery_mode
+  return mode === 'site' || mode === 'stack' ? mode : ''
+})
 const builds = useChoicePages<Run & { check_status: CheckStatus }>(
-  () => scopeBuilds(path.value + '/runs?view=release'),
-  (r) => r.status === 'succeeded' && !!r.artifact_digest && r.check_status === 'passed',
+  () =>
+    scopeBuilds(
+      path.value +
+        '/runs?view=release' +
+        (archiveMode.value ? '&delivery_mode=' + archiveMode.value : ''),
+    ),
+  (r) =>
+    r.status === 'succeeded' &&
+    !!r.artifact_digest &&
+    r.check_status === 'passed' &&
+    (!archiveMode.value || r.template_ref === 'local-' + archiveMode.value + '@1'),
 )
 const { items: runs, loading: runsLoading, error: runsError } = builds
 
@@ -295,13 +315,18 @@ function open(item?: Release) {
   if (!item) {
     cdId.value = filter.value || 'default'
     changeLine()
-    if (canSeeBuilds.value) refreshBuilds()
   }
 }
 function changeLine() {
   stageId.value = stages.value[0]?.id ?? ''
   changeStage()
 }
+watch(
+  () => (modal.value === 'create' && canSeeBuilds.value ? archiveMode.value : undefined),
+  (mode) => {
+    if (mode !== undefined) refreshBuilds()
+  },
+)
 function changeStage() {
   target.value = destination.value?.target ?? chosen.value?.target ?? 'staging'
   source.value =
@@ -388,6 +413,11 @@ async function save() {
       formError.value = text(
         '请按顺序在前序环境成功部署同一构建后再申请。',
         'Deploy the same build to each earlier environment in order before requesting this stage.',
+      )
+    } else if (err instanceof ApiError && err.code === 'unsupported_deployment') {
+      formError.value = text(
+        '构建制品与发布目标不兼容，请检查流水线和目标环境。',
+        'The artifact is incompatible with the deployment target. Check the pipeline and environment.',
       )
     } else if (err instanceof ApiError && err.code === 'external_image_unavailable') {
       if (item) {
@@ -476,14 +506,6 @@ onBeforeUnmount(reset)
       <p>{{ disclaimer }}</p>
     </div>
     <div v-if="canList" class="actions">
-      <DeliveryFilters
-        :project
-        :lines
-        :snapshots="items"
-        :disabled="busy"
-        v-model:pipeline="pipelineId"
-        v-model:cd="filter"
-      />
       <button
         :aria-label="text('刷新申请', 'Refresh requests')"
         :disabled="loading || busy"
@@ -504,6 +526,16 @@ onBeforeUnmount(reset)
     }}
   </section>
   <template v-else>
+    <DeliveryFilters
+      v-model:search="query"
+      :placeholder="text('#申请号、环境、理由', '#Request ID, environment, reason')"
+      :project
+      :lines
+      :snapshots="items"
+      :disabled="busy"
+      v-model:pipeline="pipelineId"
+      v-model:cd="filter"
+    />
     <p v-if="choices.error.value" role="alert" class="error">
       {{ translateError(choices.error.value) }}
       <button @click="choices.load()">{{ t('shell.retry') }}</button>
@@ -539,12 +571,15 @@ onBeforeUnmount(reset)
       <ClipboardCheck />
       <h2>
         {{
-          view === 'inbox'
-            ? text('暂无待审批申请', 'No requests awaiting review')
-            : text('暂无发布申请', 'No release requests')
+          search
+            ? text('没有匹配的发布申请', 'No matching requests')
+            : view === 'inbox'
+              ? text('暂无待审批申请', 'No requests awaiting review')
+              : text('暂无发布申请', 'No release requests')
         }}
       </h2>
-      <p v-if="view === 'all' && !canCreate">
+      <button v-if="search" class="text" @click="query = ''">{{ t('projects.clear') }}</button>
+      <p v-else-if="view === 'all' && !canCreate">
         {{
           text(
             '有发布权限的成员可提交通过复检的构建，或通过命名生产 CD 申请发布已获许可的外部镜像。',
@@ -582,8 +617,9 @@ onBeforeUnmount(reset)
             :detail="item.image"
           />
           <span v-else class="secondary"
-            ><span class="mobile-label">{{ text('构建', 'Build') }} </span>#{{ item.run_id }}</span
-          >
+            ><span class="mobile-label">{{ text('构建', 'Build') }} </span
+            ><RecordLink :project :record="item.run_id"
+          /></span>
           <CellText
             class="reason"
             :text="item.reason"
@@ -844,6 +880,14 @@ onBeforeUnmount(reset)
             </select>
           </label>
           <template v-if="!external">
+            <small v-if="canSeeBuilds && archiveMode">{{
+              archiveMode === 'site'
+                ? text('此发布路径仅支持站点构建制品。', 'This path requires a site build.')
+                : text(
+                    '此发布路径仅支持 DevOps 服务构建制品。',
+                    'This path requires a DevOps stack build.',
+                  )
+            }}</small>
             <p v-if="!canSeeBuilds" role="alert" class="error">
               {{
                 text(

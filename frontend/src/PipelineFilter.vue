@@ -11,9 +11,12 @@ const props = defineProps<{
   project: Project
   snapshots?: Pick<Run, 'pipeline_id' | 'pipeline_name'>[]
   disabled?: boolean
+  placeholder?: string
 }>()
 const search = defineModel<string>('search')
-const hint = computed(() => label('构建号、来源、摘要|Build ID, source, digest'))
+const hint = computed(
+  () => props.placeholder || label('#构建号、来源、摘要|#Build ID, source, digest'),
+)
 const selected = defineModel<string>({ required: true })
 const { items, loading, error, load, reset } = usePages<Pipeline>(
   () => '/projects/' + props.project.id + '/pipelines',

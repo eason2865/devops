@@ -130,6 +130,9 @@ func options(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 			if err != nil {
 				return nil, err
 			}
+			if p.SourceRequired {
+				return map[string]any{"templates": []map[string]string{}, "sources": []map[string]string{}}, nil
+			}
 			src, err = src.withSources(r.Context(), tx, id, pid)
 			if err != nil {
 				return nil, err
@@ -198,6 +201,9 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	p, err := selectPipeline(r, tx, id, src.Template, in.Pipeline)
 	if err != nil {
 		return nil, err
+	}
+	if p.SourceRequired {
+		return nil, sourceRequired()
 	}
 	src, err = src.withSources(r.Context(), tx, id, p.ID)
 	if err != nil {
@@ -304,21 +310,18 @@ func list(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 			query += " AND pipeline_id=$" + strconv.Itoa(len(args))
 		}
 	}
-	q := values.Get("q")
-	if len(values["q"]) > 1 || !utf8.ValidString(q) || utf8.RuneCountInString(q) > 200 || strings.ContainsRune(q, 0) {
-		return nil, api.Fail(400, "invalid_query", "请检查构建搜索条件")
-	}
-	if words := strings.Fields(q); len(words) > 0 {
-		// Match literal substrings, including '%' and '_', across all eligible runs.
-		escape := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
-		for i, word := range words {
-			words[i] = "%" + escape.Replace(word) + "%"
+	if modes, ok := values["delivery_mode"]; ok {
+		if view != "release" || len(modes) != 1 || modes[0] != "site" && modes[0] != "stack" {
+			return nil, api.Fail(400, "invalid_query", "请检查发布制品类型")
 		}
-		args = append(args, words)
-		query += ` AND concat_ws(' ', '#' || id::text,
-			CASE WHEN pipeline_id IS NULL THEN 'Default pipeline 默认流水线' ELSE pipeline_name END,
-			source_ref, template_ref, sha, artifact_digest) ILIKE ALL($` + strconv.Itoa(len(args)) + `::text[])`
+		args = append(args, "local-"+modes[0]+"@1")
+		query += " AND template_ref=$" + strconv.Itoa(len(args))
 	}
+	search, err := api.RecordFilter(r, "build_run.id", "CASE WHEN pipeline_id IS NULL THEN 'Default pipeline 默认流水线' ELSE pipeline_name END, source_ref, template_ref, sha, artifact_digest, status", &args)
+	if err != nil {
+		return nil, err
+	}
+	query += search
 	rows, err := tx.Query(r.Context(), query+" ORDER BY build_run.created_at DESC,build_run.id DESC LIMIT $2", args...)
 	if err != nil {
 		return nil, err

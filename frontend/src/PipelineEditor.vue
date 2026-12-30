@@ -1,6 +1,10 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch, nextTick } from 'vue'
+import { routeLocationKey, routerKey } from 'vue-router'
+import { projectDrafts, type PipelineDraft } from './pipelineDrafts'
+import { useVisibleRefresh } from './useVisibleRefresh'
 import {
+  Copy,
   Archive,
   Package,
   FileCheck,
@@ -13,7 +17,7 @@ import {
   Search,
   Workflow,
 } from '@lucide/vue'
-import { explain, mutation, permits, type Project } from './api'
+import { explain, mutation, page, permits, type Project, type User } from './api'
 import { t, translateError } from './i18n'
 import { label } from './navigation'
 import { pipelineName, taskName, templateNames, type Pipeline } from './stages'
@@ -28,22 +32,35 @@ import PipelinePath from './PipelinePath.vue'
 import Modal from './Modal.vue'
 
 defineOptions({ inheritAttrs: false })
-const props = defineProps<{ project: Project }>()
+const props = defineProps<{ project: Project; me?: User }>()
+const drafts = projectDrafts(props.me?.id, props.project.id)
+const router = inject(routerKey, null)
+const route = inject(routeLocationKey, null)
 const path = '/projects/' + props.project.id
 const endpoint = path + '/pipelines'
 const canEdit = computed(() => permits(props.project, 'pipeline.edit'))
 const canRun = computed(
   () => permits(props.project, 'pipeline.run') && !props.project.builds_paused,
 )
-const archived = ref(false)
+const archived = ref(route?.query.archived === 'true')
+const canSelectSource = computed(() => permits(props.project, 'project.manage'))
+const canCreate = computed(
+  () =>
+    canEdit.value && !!source.value && (source.value.kind !== 'unbound' || canSelectSource.value),
+)
 const query = useSearchQuery()
-const pages = usePages<Pipeline>(() => endpoint + (archived.value ? '?archived=true' : ''))
+const pages = usePages<Pipeline>(
+  () => endpoint + (archived.value ? '?archived=true' : ''),
+  undefined,
+  'archived-pipelines',
+)
 const { items, loading, error, knownPages, load, pageNumber } = pages
 const source = computed(() => items.value.find((item) => item.id === 'default'))
 const visible = computed(() => {
-  const term = query.value.trim().toLowerCase()
-  if (!term) return items.value
-  return items.value.filter((item) =>
+  const term = archived.value ? '' : query.value.trim().toLowerCase()
+  const active = items.value.filter((item) => item.kind !== 'unbound')
+  if (!term) return active
+  return active.filter((item) =>
     [
       pipelineName(item.id, item.name),
       item.kind,
@@ -57,10 +74,51 @@ const {
   pageRows,
   pageNumber: activePage,
   pageCount,
-} = useLocalPages(() => visible.value, [query, archived])
+} = useLocalPages(() => visible.value, [query, archived], 20, 'pipelines')
 const editor = ref<Pipeline>()
+const copyName = ref('')
+function requiresSource(p: Pipeline) {
+  return source.value?.kind === 'unbound' || (p.kind !== 'archive' && source.value?.kind !== p.kind)
+}
+function canCopy(p: Pipeline) {
+  return (
+    canCreate.value &&
+    !p.archived &&
+    p.kind !== 'unbound' &&
+    (canSelectSource.value || !requiresSource(p))
+  )
+}
+function staleDraft(p: Pipeline) {
+  const stored = p.id && canEdit.value && !p.archived ? drafts.read(p.id) : undefined
+  if (stored && stored.original.version !== p.version) return stored
+}
+function draftFor(p: Pipeline) {
+  if (!canEdit.value || p.archived) return
+  const draft = drafts.read(p.id)
+  if (
+    draft?.original.version === p.version &&
+    draft.original.kind === p.kind &&
+    (!draft.source || canSelectSource.value)
+  )
+    return draft
+}
+const existingDraft = computed(() => editor.value && draftFor(editor.value))
+const newDraft = computed(() => {
+  const draft = drafts.read('')
+  return draft && canCopy(draft.original) && (!draft.source || canSelectSource.value)
+    ? draft
+    : undefined
+})
+const detailError = ref('')
+const selectedID = computed(() =>
+  route?.path === endpoint && typeof route.query.pipeline_id === 'string'
+    ? route.query.pipeline_id
+    : '',
+)
+let detailLoad: AbortController | undefined
 const starting = ref(false)
 const more = ref<Pipeline>()
+const older = computed(() => more.value && staleDraft(more.value))
 const retiring = ref<Pipeline>()
 const busy = ref(false)
 const formError = ref('')
@@ -70,16 +128,114 @@ let disposed = false
 function records(p: Pipeline, start = false) {
   return { path: path + '/runs', query: { pipeline_id: p.id, ...(start ? { start: '1' } : {}) } }
 }
+function link(item: Pipeline) {
+  return {
+    path: endpoint,
+    query: { ...route?.query, pipeline_id: item.id, archived: item.archived ? 'true' : undefined },
+  }
+}
+function inspect(item: Pipeline, event?: MouseEvent) {
+  if (event && (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)) return
+  event?.preventDefault()
+  if (router) void router.push(link(item))
+  else editor.value = item
+}
+async function showDetail() {
+  detailLoad?.abort()
+  detailError.value = ''
+  const id = selectedID.value
+  if (!id) return
+  let item = items.value.find((p) => p.id === id)
+  if (!item && (loading.value || error.value)) return
+  if (!item && archived.value && /^[1-9][0-9]{0,18}$/.test(id)) {
+    // Archive pages are ordered by ID, exclusive of their cursor. Shared
+    // links should resolve with a single request even for a late page.
+    detailLoad = new AbortController()
+    const { signal } = detailLoad
+    try {
+      const archivedPage = await page<Pipeline>(
+        endpoint + '?archived=true',
+        id === '1' ? '' : String(BigInt(id) - 1n),
+        signal,
+      )
+      if (signal.aborted) return
+      item = archivedPage.items.find((p) => p.id === id)
+    } catch (e) {
+      if (!signal.aborted) detailError.value = explain(e)
+      return
+    }
+  }
+  if (item && item.kind !== 'unbound') editor.value = item
+  else
+    detailError.value = label(
+      '流水线不存在、已归档或无权访问。|This pipeline is unavailable, archived or inaccessible.',
+    )
+}
 function reload() {
   pages.reset()
   void load()
 }
+watch([selectedID, () => route?.query.archived === 'true'], ([id], [previous]) => {
+  if (route?.path !== endpoint) return
+  detailLoad?.abort()
+  editor.value = undefined
+  copyName.value = ''
+  detailError.value = ''
+  if (archived.value !== (route.query.archived === 'true')) {
+    archived.value = route.query.archived === 'true'
+    reload()
+  } else if (!id && previous && !loading.value) void load('poll', true)
+})
+// Back/Forward may target a different page while a refresh is still in flight.
+// Only resolve the current URL and never replace an already open editor.
+watch(
+  [selectedID, loading],
+  ([id, reading]) => {
+    if (id && !reading && !editor.value) void showDetail()
+  },
+  { flush: 'post' },
+)
 function switchList() {
-  query.value = notice.value = ''
-  reload()
+  notice.value = ''
+  if (!router) query.value = ''
+  else
+    void router.replace({
+      path: endpoint,
+      query: { archived: archived.value ? 'true' : undefined },
+    })
+  void reload()
+}
+function create() {
+  if (newDraft.value) editor.value = newDraft.value.original
+  else starting.value = true
+}
+function duplicate(stored?: PipelineDraft) {
+  const from = stored?.original ?? more.value
+  if (!from || !canCopy(from)) return
+  more.value = undefined
+  if (newDraft.value) {
+    notice.value =
+      '请先保存或放弃新建草稿，再复制流水线。|Save or discard your new draft before copying another pipeline.'
+    return
+  }
+  const baseName = stored?.name || pipelineName(from.id, from.name)
+  let count = 0
+  do {
+    const suffix = label(' 副本| copy') + (++count > 1 ? ' ' + count : '')
+    copyName.value = [...baseName].slice(0, 64 - suffix.length).join('') + suffix
+  } while (items.value.some((p) => p.name === copyName.value))
+  const copy = { ...from, id: '', version: '0', source_required: false, name: '' }
+  if (stored) {
+    copy.branches = stored.columns.map((c) => c.branches)
+    copy.groups = copy.branches.map((stage) => stage.flat())
+    copy.group_names = stored.columns.map((c) => c.name)
+    copy.stages = copy.groups.flat()
+    copy.task_options = stored.options
+  }
+  editor.value = copy
 }
 function start(preset: PipelinePreset) {
-  if (!source.value || !canEdit.value || !preset.kind || !preset.branches) return
+  if (!canCreate.value || !preset.kind || !preset.branches) return
   const { kind, branches } = preset
   starting.value = false
   editor.value = {
@@ -96,20 +252,40 @@ function start(preset: PipelinePreset) {
 }
 function restart() {
   editor.value = undefined
+  copyName.value = ''
   starting.value = true
 }
-function saved() {
+async function leaveEditor(saved = false) {
   editor.value = undefined
-  query.value = ''
-  notice.value =
-    '已保存流水线。后续构建使用新配置。|Pipeline saved. New builds will use this configuration.'
-  reload()
+  detailError.value = ''
+  copyName.value = ''
+  if (router && selectedID.value) {
+    await nextTick()
+    const list = { path: endpoint, query: { ...route?.query, pipeline_id: undefined } }
+    if (router.options.history.state.back === router.resolve(list).fullPath) router.back()
+    else await router.replace(list)
+  } else if (saved) void reload()
+  else void load('poll', true)
+}
+function saved(syncing: boolean) {
+  if (editor.value) drafts.discard(editor.value.id)
+  notice.value = syncing
+    ? '已保存编排，源码同步成功后即可运行。|Pipeline saved. Run it once the source sync succeeds.'
+    : '已保存流水线。后续构建使用新配置。|Pipeline saved. New builds will use this configuration.'
+  if (!selectedID.value) query.value = ''
+  void leaveEditor(true)
 }
 function exit() {
-  editor.value = undefined
   notice.value = ''
-  void load('poll')
+  void leaveEditor()
 }
+useVisibleRefresh(
+  () =>
+    !editor.value && !archived.value && !loading.value && items.value.some((p) => p.source_required)
+      ? 15000
+      : 0,
+  () => void pages.poll(),
+)
 function confirmArchive() {
   formError.value = ''
   retiring.value = more.value
@@ -123,6 +299,7 @@ async function retire() {
   try {
     await submit(endpoint + '/' + p.id, { version: p.version, archived: true }, 'PATCH')
     if (disposed) return
+    drafts.discard(p.id)
     retiring.value = undefined
     notice.value = '已归档流水线，执行历史已保留。|Pipeline archived. Run history is preserved.'
     reload()
@@ -132,9 +309,10 @@ async function retire() {
     busy.value = false
   }
 }
-onMounted(reload)
+onMounted(() => void load())
 onBeforeUnmount(() => {
   disposed = true
+  detailLoad?.abort()
   pages.reset()
 })
 </script>
@@ -142,11 +320,25 @@ onBeforeUnmount(() => {
   <PipelineCanvas
     v-if="editor"
     :project
+    :key="editor.id"
     :pipeline="editor"
+    :draft="existingDraft"
+    :stale="!!staleDraft(editor)"
+    :can-keep="!!me?.id"
+    :require-source="!editor.id && requiresSource(editor)"
+    :copy-name="copyName"
+    @keep="drafts.keep"
+    @discard="drafts.discard(editor.id)"
     @close="exit"
     @restart="restart"
     @saved="saved"
   />
+  <section v-else-if="selectedID" class="card empty">
+    <p v-if="detailError || error" role="alert">{{ detailError || translateError(error) }}</p>
+    <p v-else role="status">{{ t('shell.loading') }}</p>
+    <button v-if="error || detailError" @click="reload">{{ t('shell.retry') }}</button>
+    <button @click="exit">{{ label('流水线列表|Pipelines') }}</button>
+  </section>
   <section v-else class="pipelines">
     <div class="bar">
       <h2>{{ label('CI 流水线|CI pipelines') }}</h2>
@@ -160,13 +352,15 @@ onBeforeUnmount(() => {
           <RefreshCw />
         </button>
         <button
-          v-if="canEdit && !archived"
+          v-if="canCreate && !archived"
           class="primary create-pipeline"
-          :disabled="loading || !source || source.kind === 'unbound'"
-          aria-haspopup="dialog"
-          @click="starting = true"
+          :disabled="loading"
+          :aria-haspopup="newDraft ? undefined : 'dialog'"
+          @click="create"
         >
-          <Plus />{{ label('新建流水线|New pipeline') }}
+          <Plus />{{
+            label(newDraft ? '继续新建草稿|Resume new draft' : '新建流水线|New pipeline')
+          }}
         </button>
       </div>
     </div>
@@ -191,7 +385,9 @@ onBeforeUnmount(() => {
     </div>
     <p v-if="notice" role="status" class="success">{{ label(notice) }}</p>
     <p v-if="error" class="error" role="alert">{{ translateError(error) }}</p>
-    <p v-else-if="source?.kind === 'unbound'" class="card empty">{{ t('runs.noOptions') }}</p>
+    <p v-else-if="source?.kind === 'unbound' && !visible.length && !canCreate" class="card empty">
+      {{ t('runs.noOptions') }}
+    </p>
     <AdminList
       v-else-if="visible.length"
       class="pipeline-list"
@@ -206,22 +402,30 @@ onBeforeUnmount(() => {
       <article v-for="item in archived ? visible : pageRows" :key="item.id" role="row">
         <div role="cell" class="line-name">
           <Workflow class="pipeline-symbol" />
-          <button
+          <a
             class="text pipeline-name"
+            :href="router?.resolve(link(item)).href"
             :title="pipelineName(item.id, item.name)"
-            @click="editor = item"
+            @click="inspect(item, $event)"
           >
             <span>{{ pipelineName(item.id, item.name) }}</span>
-          </button>
-          <small v-if="item.kind !== 'unbound'" class="template">{{
-            templateNames[item.kind]
+          </a>
+          <small v-if="item.kind !== 'unbound'" class="template"
+            >{{ templateNames[item.kind]
+            }}<template v-if="draftFor(item)"> · {{ label('草稿|Draft') }}</template
+            ><template v-else-if="staleDraft(item)">
+              · {{ label('旧版草稿|Older draft') }}</template
+            ></small
+          >
+          <small v-if="item.source_required" class="pending">{{
+            label('源码待同步 · 打开编排查看|Source pending · Open pipeline')
           }}</small>
         </div>
         <PipelinePath class="shape" role="cell" :pipeline="item" />
         <span role="cell" class="version">v{{ item.version }}</span>
         <div role="cell" class="actions">
           <RouterLink
-            v-if="canRun && !item.archived"
+            v-if="canRun && !item.archived && !item.source_required"
             class="run"
             :to="records(item, true)"
             :aria-label="label('运行|Run') + ' ' + pipelineName(item.id, item.name)"
@@ -237,7 +441,7 @@ onBeforeUnmount(() => {
           <button
             v-if="canEdit && !item.archived"
             class="text"
-            @click="editor = item"
+            @click="inspect(item)"
             :title="label('编辑|Edit')"
             :aria-label="label('编辑|Edit') + ' ' + pipelineName(item.id, item.name)"
           >
@@ -268,8 +472,8 @@ onBeforeUnmount(() => {
       :disabled="loading"
     />
     <PipelineStart
-      v-if="starting && canEdit && source && source.kind !== 'unbound'"
-      :ci-kind="source.kind"
+      v-if="starting && canCreate && source"
+      :ci-kind="source.kind === 'unbound' ? 'archive' : source.kind"
       @choose="start"
       @close="starting = false"
     />
@@ -281,6 +485,17 @@ onBeforeUnmount(() => {
       @close="more = undefined"
     >
       <div class="more-actions">
+        <button v-if="canCopy(more)" type="button" class="text copy-pipeline" @click="duplicate()">
+          <Copy />{{ label('复制流水线|Copy pipeline') }}
+        </button>
+        <button
+          v-if="older && canCopy(older.original)"
+          type="button"
+          class="text copy-older-draft"
+          @click="duplicate(older)"
+        >
+          <Copy />{{ label('用旧版草稿新建|Create from older draft') }}
+        </button>
         <RouterLink
           v-if="permits(project, 'pipeline.view')"
           :to="{ path: path + '/artifacts', query: { pipeline_id: more.id } }"
@@ -386,7 +601,15 @@ onBeforeUnmount(() => {
   font-size: 12px;
   color: var(--muted);
 }
+.line-name .pending {
+  grid-column: 2;
+  font-size: 12px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
 .pipeline-list .pipeline-name {
+  display: flex;
+  align-items: center;
   justify-content: flex-start;
   padding: 0;
   min-height: 24px;

@@ -89,6 +89,7 @@ export interface Pipeline {
   id: string
   name: string
   archived: boolean
+  source_required?: boolean
   kind: TemplateKind | 'unbound'
   version: string
   stages: string[]

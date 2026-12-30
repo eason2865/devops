@@ -153,7 +153,7 @@ func (s sourceBinding) bindFor(ctx context.Context, db *pgxpool.Pool, inheritedB
 		if inheritedBy != "" {
 			var allowed bool
 			err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM named_pipeline n WHERE n.project_id=$1 AND n.id=$2
-                AND n.kind IN ($3,'archive') AND NOT n.archived
+                AND n.kind IN ($3,'archive') AND NOT n.archived AND n.source_request IS NULL
                 AND NOT EXISTS(SELECT FROM pipeline_source s WHERE s.project_id=$1 AND s.pipeline_id=n.id))`,
 				s.Project, inheritedBy, s.Kind).Scan(&allowed)
 			if err != nil {

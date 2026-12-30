@@ -62,10 +62,15 @@ func list(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 		return nil, err
 	}
 	const size = 20
+	args := []any{r.PathValue("id"), before, size + 1, filter}
+	search, err := api.RecordFilter(r, "c.run_id", "c.id, b.pipeline_name,b.template_ref,b.source_ref,c.artifact_digest", &args)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(r.Context(), "SELECT "+fields+` FROM artifact_check c JOIN build_run b ON b.project_id=c.project_id AND b.id=c.run_id
         WHERE c.project_id=$1 AND ($2::bigint IS NULL OR c.id<$2)
             AND ($4='' OR coalesce(b.pipeline_id::text,'default')=$4)
-        ORDER BY c.id DESC LIMIT $3`, r.PathValue("id"), before, size+1, filter)
+        `+search+` ORDER BY c.id DESC LIMIT $3`, args...)
 	if err != nil {
 		return nil, err
 	}

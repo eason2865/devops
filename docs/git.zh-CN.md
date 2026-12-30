@@ -28,6 +28,29 @@ kubectl --context docker-desktop -n devops rollout status deployment/worker
 
 先在仓库页逐一测试连接，再从已探测的分支和标签中选择引用。同一组合中的仓库必须在同一项目中启用，主仓库与各附加仓库编号不能重复。命名流水线的构建类型必须与主仓库一致，通用归档流水线可以使用任意类型的主仓库，仍然只产出归档。附加仓库没有模板类型限制。工作区目录和别名规则与下节操作机绑定一致。
 
+新建 CI 时，拥有 `pipeline.view`、`pipeline.edit` 和 `project.manage` 的用户可在画布的「源码」节点选定主仓库及附加仓库，分别设置分支或标签。「应用到画布」只更新草稿。首次保存时 `POST /api/projects/{id}/pipelines` 可携带以下 `source` 对象，`version` 取自主仓库行，`ref` 和 `commit` 取自最近一次探测。以下为字段示例，请换成已确认的仓库和提交。
+
+```json
+{
+  "repository_id": "12",
+  "version": "4",
+  "ref": "refs/heads/main",
+  "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "extra_sources": [
+    {
+      "repository_id": "15",
+      "alias": "shared",
+      "ref": "refs/tags/v3.2.0",
+      "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    }
+  ]
+}
+```
+
+- `source` 仅限控制台新建时提交，PAT 不能绑定仓库。省略 `source` 表示继承项目来源，需要项目已有源码。省略 `extra_sources` 表示只选主仓库。
+- `201` 表示编排和同步请求在同一事务中保存成功，若校验或入队失败则都不保存。首次独立绑定前 `source_required` 为 `true`，构建选项为空，运行与编辑编排会返回 `409 source_required`。此期间不会回退到项目默认来源。
+- 打开该 CI 的「源码」节点查看进度。`GET /api/projects/{id}/repositories?pipeline_id={pipeline_id}` 在首次绑定完成前返回 `source_required` 和 `source_pending`。项目管理者还能查看 `source_request` 和 `source_error`。若同步失败，请按提示修复，例如重新探测已移动的分支，核对各仓库版本并点击「重新同步」。该操作使用下方同步接口，无须重新创建 CI。
+
 控制台使用 `GET /api/projects/{id}/repositories?summary=true` 轮询仓库状态和引用数量。用 `?repository_id=仓库编号` 加载单个仓库的分支和标签，版本与列表不一致时须刷新再确认。请求追加 `pipeline_id` 后，响应中的 `binding` 返回该流水线的独立绑定，含主仓库编号、引用、提交、附加仓库清单和 `archive_sha`。未独立绑定时返回 `null`。省略流水线编号或传 `default` 时读取项目默认远程绑定，操作机绑定不关联远程仓库编号。列表行的 `active`、`ref` 和 `commit` 始终表示项目默认主仓库。
 
 同步窗口打开时保存同一目标的 `data.binding_sha`，提交时用双引号包围后放入 `If-Match` 请求头。项目默认目标包含操作机绑定的摘要。命名流水线只检查自己的独立绑定，继承项目源码时发送 `If-Match: ""`。若其他人已切换绑定，服务返回 `409 source_changed`，请重新打开窗口确认。旧客户端可省略此请求头，此时只检查仓库版本及入队后的绑定变化。

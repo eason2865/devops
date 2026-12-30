@@ -11,7 +11,7 @@ import (
 
 type externalKey struct{}
 
-func isExternal(r *http.Request) bool { return r.Context().Value(externalKey{}) != nil }
+func IsExternal(r *http.Request) bool { return r.Context().Value(externalKey{}) != nil }
 
 // The public transport shares business handlers and permission checks with
 // the console. Never route tokens to bootstrap, session or management handlers.

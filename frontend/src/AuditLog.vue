@@ -1,6 +1,7 @@
 <script setup lang="ts">
+import { useListValue } from './useListState'
 import ListPager from './ListPager.vue'
-import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
+import { computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { RefreshCw, Search } from '@lucide/vue'
 import { locale, t, translateError } from './i18n'
 import { label } from './navigation'
@@ -24,11 +25,11 @@ const columns = [
   '状态码|Status',
   '请求编号|Request ID',
 ]
-const query = ref(''),
-  status = ref(''),
-  method = ref(''),
-  days = ref('')
-const anchor = ref(Date.now())
+const query = useListValue<string>('query', ''),
+  status = useListValue<string>('status', ''),
+  method = useListValue<string>('method', ''),
+  days = useListValue<string>('days', '')
+const anchor = useListValue<number>('anchor', Date.now())
 watch(
   days,
   () => {

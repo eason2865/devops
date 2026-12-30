@@ -6,6 +6,7 @@ export interface Destination {
   target: 'staging' | 'production'
 }
 export interface CDPipeline {
+  delivery_mode?: 'site' | 'stack' | 'image' | 'unsupported'
   destinations?: Destination[]
   id: string
   name: string
@@ -62,6 +63,7 @@ import AdminList from './AdminList.vue'
 import CellText from './CellText.vue'
 
 interface Environment {
+  delivery_mode?: CDPipeline['delivery_mode']
   id: string
   name: string
   enabled: boolean
@@ -118,6 +120,7 @@ function available(i: number) {
     (e) =>
       e.id === entry.id ||
       (e.enabled &&
+        e.delivery_mode !== 'unsupported' &&
         !(entry.target && entry.target !== e.target) &&
         (e.target !== 'production' || i === steps.value.length - 1) &&
         !steps.value.some((s) => s.id === e.id)),
@@ -150,13 +153,44 @@ const formError = ref('')
 const saved = ref(false)
 let generation = 0
 let submit = mutation()
-const enabledTargets = computed(() => targets.items.value.filter((x) => x.enabled))
+const enabledTargets = computed(() =>
+  targets.items.value.filter((x) => x.enabled && x.delivery_mode !== 'unsupported'),
+)
+function modeName(mode: CDPipeline['delivery_mode']) {
+  switch (mode) {
+    case 'unsupported':
+      return label('目标不兼容|Incompatible target')
+    case 'site':
+      return label('站点制品|Site archive')
+    case 'stack':
+      return label('DevOps 服务制品|DevOps stack')
+    case 'image':
+      return label('生产镜像|Production image')
+    default:
+      return ''
+  }
+}
+const incompatibility = computed(() => {
+  const modes = new Set(
+    steps.value.map((step) => targets.items.value.find((e) => e.id === step.id)?.delivery_mode),
+  )
+  if (modes.has('unsupported'))
+    return label(
+      '生产通道仅支持 Kubernetes，请更换目标环境或停用原流水线。|Production requires Kubernetes. Change the destination or disable the old pipeline.',
+    )
+  if (modes.has('site') && modes.has('stack'))
+    return label(
+      '站点制品和 DevOps 服务制品无法使用同一构建，请调整非生产环境。|Site and DevOps stack deployments need different builds. Choose compatible non-production environments.',
+    )
+  return ''
+})
 const { error: choicesError, loading: waiting } = targets
 const valid = computed(() => {
   const d = draft.value
   return (
     !!d &&
     !!d.name.trim() &&
+    !incompatibility.value &&
     !!steps.value.length &&
     steps.value.every(
       (step, index) =>
@@ -234,11 +268,15 @@ async function save(toggle?: CDPipeline) {
         ? label('名称已存在，请更换名称。|Choose another name.')
         : e instanceof ApiError && e.code === 'cd_limit'
           ? label('每项目最多 64 条发布流水线。|A project can have up to 64 CD pipelines.')
-          : e instanceof ApiError && e.status === 409
+          : e instanceof ApiError && e.code === 'unsupported_deployment'
             ? label(
-                '配置已变化或不可用，请重新选择。|The configuration changed or is unavailable. Review your selection.',
+                '目标或制品不兼容，请检查各阶段环境。|Incompatible target or artifact. Check the environments in this pipeline.',
               )
-            : explain(e)
+            : e instanceof ApiError && e.status === 409
+              ? label(
+                  '配置已变化或不可用，请重新选择。|The configuration changed or is unavailable. Review your selection.',
+                )
+              : explain(e)
     if (toggle) {
       error.value = message
       return
@@ -327,7 +365,10 @@ onBeforeUnmount(reset)
         <CellText :text="itinerary(item)" /><small
           ><template v-if="(item.destinations?.length ?? 0) > 1"
             >{{ item.destinations?.length }} {{ label('个阶段|stages') }} · </template
-          >{{ environment(item.target) }} · v{{ item.environment_version }}</small
+          >{{ environment(item.target) }} · v{{ item.environment_version
+          }}<template v-if="item.delivery_mode">
+            · {{ modeName(item.delivery_mode) }}</template
+          ></small
         >
       </div>
       <span role="cell" class="state"
@@ -368,7 +409,7 @@ onBeforeUnmount(reset)
           <Pencil />
         </button>
         <button
-          v-if="canEdit"
+          v-if="canEdit && (item.enabled || item.delivery_mode !== 'unsupported')"
           class="text"
           :disabled="busy"
           :aria-label="
@@ -432,7 +473,8 @@ onBeforeUnmount(reset)
                 </option>
                 <option v-for="e in available(i)" :key="e.id" :value="e.id">
                   {{ e.name }} · {{ environment(e.target)
-                  }}{{ e.enabled ? '' : label('（已停用）| (disabled)') }}
+                  }}<template v-if="e.delivery_mode"> · {{ modeName(e.delivery_mode) }}</template
+                  >{{ e.enabled ? '' : label('（已停用）| (disabled)') }}
                 </option>
               </select>
             </label>
@@ -467,8 +509,9 @@ onBeforeUnmount(reset)
             </div>
           </li>
         </ol>
+        <small v-if="incompatibility" class="error" role="alert">{{ incompatibility }}</small>
         <small
-          v-if="
+          v-else-if="
             steps.some(
               (s, i) =>
                 !available(i).length || (!!s.id && !enabledTargets.some((e) => e.id === s.id)),

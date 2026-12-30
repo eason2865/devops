@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useListValue } from './useListState'
 import ListPager from './ListPager.vue'
 import { useCursorPages } from './useCursorPages'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
@@ -70,13 +71,15 @@ function target(n: Notice) {
     deployment: 'deployments',
     announcement: 'home',
   }
-  return '/projects/' + n.project_id + '/' + routes[n.category]
+  const base = '/projects/' + n.project_id + '/' + routes[n.category]
+  if (n.category === 'announcement') return base
+  return base + '?q=%23' + n.id + (n.category === 'build' ? '&inspect=' + n.id : '')
 }
 const heading = '消息中心|Message center'
-const category = ref<keyof typeof categories>('all')
-const search = ref('')
+const category = useListValue<keyof typeof categories>('category', 'all')
+const search = useListValue<string>('search', '')
 const page = ref<Page>()
-const history = useCursorPages()
+const history = useCursorPages('records')
 const selected = ref<Notice>()
 const composing = ref(false)
 const confirm = ref(false)

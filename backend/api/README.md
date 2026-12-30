@@ -40,6 +40,14 @@ Before mutating a production target, persist a random operation ID and reserve t
 
 The examples below use the external API prefix for pipeline operations. Use the console prefix `/api/` with a browser session for repository administration.
 
+### Find a delivery record
+
+Pass `q=%2319` to match ID 19 exactly across pages. The ID refers to the build for `runs` (including `view=artifacts`) and `checks`, the release request for `releases`, and the deployment record for `deployments`. Combine it with whitespace-separated literal terms, pipeline filters and a cursor. The server matches all terms case-insensitively. The query accepts up to 200 characters.
+
+For deployments, `environment_id` matches a release environment across its historical versions. The environment ID is scoped to the project.
+
+Run logs default to a 16 KiB tail for each task in the current attempt. When `extended` is true, request `GET /openapi/projects/{id}/runs/{run_id}/logs?view=retained` for up to 128 KiB per task. Check `truncated` for omitted earlier output and `complete` for final upload status. Existing logs keep their original limits.
+
 ### Select a pipeline and run it
 
 1. Read `GET /openapi/projects/{id}/pipelines`. The active directory includes the default and up to 96 named pipelines, with a limit of 32 per template type. The directory shows compatible pipelines, archive pipelines and pipelines with independent source bindings. Use `archived=true` to list archived pipelines across types in pages of 32, using `next_cursor` for the next request.
@@ -98,6 +106,8 @@ Archive CI reports include `format: binary`. Check `digest_ok` and `archive_ok` 
 
 These operations require a browser session. The MCP export excludes repository management and source removal. Console writes require `X-Requested-With: fetch` and a unique `Idempotency-Key`.
 
+- To pin repositories while creating a pipeline, include `source` in `POST /api/projects/{id}/pipelines`. It takes `repository_id`, `version`, `ref`, `commit` and optional `extra_sources` from the probed repositories. This requires `project.manage` in addition to pipeline view and edit permissions. The console queues the initial sync in the same transaction. PATs cannot set `source`.
+- While `source_required` is true, build options are empty. Running or editing the pipeline returns `409 source_required`. The repositories response includes `source_pending`. Project managers can inspect `source_request` and `source_error`, probe and retry the sync. There is no fallback to the project snapshot.
 - Read `GET /api/projects/{id}/repositories?pipeline_id=7` to find the explicit remote `binding`. A null binding indicates there is no explicit remote binding for that target. The `active` flag on each row always refers to the default primary repository. Keep the top-level `data.binding_sha` from this lookup for the sync precondition. For the default target this includes an operator-managed snapshot. For an inheriting pipeline it is empty.
 - Probe each enabled repository, then submit `POST /api/projects/{id}/repositories/{repository_id}/sync` with the primary repository's `version`, `ref`, `commit`, the target `pipeline_id` and a complete `extra_sources` list. Send the original `binding_sha` in double quotes in `If-Match`, using `If-Match: ""` when no explicit binding exists. A concurrent replacement returns `409 source_changed`. Older clients may omit this header and will only detect target changes after enqueueing. Each of up to eight entries contains `repository_id`, `alias`, `ref` and `commit`. All repository IDs and aliases must be unique. Pass `[]` to remove all auxiliary repositories. An existing multi-repository binding requires an explicit list. A 202 response queues the request. Check the primary row's `state` and `error`. The old binding stays in effect until the new snapshot is published.
 - Restore inheritance with `DELETE /api/projects/{id}/pipelines/{pipeline_id}/source`. Send the current `binding.archive_sha` in a quoted header such as `If-Match: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`. A successful request returns 204. On `409 source_busy`, wait for the affected build or sync to finish. On `409 source_changed`, refresh the binding before retrying. The default source must support the current pipeline type and its task aliases.
@@ -118,6 +128,8 @@ Use `POST /openapi/projects/{id}/cd_pipelines` to define an ordered path. For ex
 ```
 
 The final `environment_id` is required. Up to 99 distinct staging environments may precede it. The final ID cannot also be a prerequisite. Omit `prerequisite_ids` to create a single-environment pipeline. For `PATCH /openapi/projects/{id}/cd_pipelines/{cd_id}`, include the current `version`. Omitting the list preserves existing prerequisites. Sending `[]` clears them. A new CD version requires fresh deployment evidence.
+
+The `delivery_mode` on an environment or CD pipeline describes the required artifact. For a `stack` or `site` path, filter eligible builds with `runs?view=release&delivery_mode=site` or `delivery_mode=stack`. Production-only paths use `image`. An `unsupported` path is unavailable. Production requires Kubernetes and all non-production stages must accept the same artifact type. Incompatible configurations return `422 unsupported_deployment`. These checks do not test connectivity.
 
 ### Promote a build
 

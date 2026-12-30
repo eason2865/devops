@@ -1,3 +1,4 @@
+import { useListValue } from './useListState'
 import { computed, ref, watch, type WatchSource } from 'vue'
 
 // For bounded collections fetched in full. API cursors stay with usePages.
@@ -5,10 +6,11 @@ export function useLocalPages<T>(
   source: () => readonly T[],
   filters: WatchSource[] = [],
   pageSize = 20,
+  key?: string,
 ) {
   const size = Number.isSafeInteger(pageSize) && pageSize > 0 ? pageSize : 20
   const items = computed(source)
-  const current = ref(1)
+  const current = key ? useListValue<number>(key, 1) : ref(1)
   const pageCount = computed(() => Math.max(1, Math.ceil(items.value.length / size)))
   const pageNumber = computed({
     get: () => Math.min(current.value, pageCount.value),

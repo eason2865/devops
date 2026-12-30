@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RecordLink from './RecordLink.vue'
 import ListPager from './ListPager.vue'
 import { pipelineName } from './stages'
 import { usePipelineFilter } from './usePipelineFilter'
@@ -10,7 +11,8 @@ import { CircleCheck, CircleX, Download, FileCheck, Play, RefreshCw } from '@luc
 import { explain, mutation, type Project, type Run } from './api'
 import { locale, t, translateError } from './i18n'
 import { useChoicePages } from './useChoicePages'
-import { usePages } from './usePages'
+import { usePages, withSearch } from './usePages'
+import { useRecordSearch } from './useSearchQuery'
 import Modal from './Modal.vue'
 import BuildSelector from './BuildSelector.vue'
 
@@ -67,8 +69,13 @@ const date = (value: string) =>
 const json = (row: Check) =>
   'data:application/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(row, null, 2))
 
+const { query, search } = useRecordSearch()
 const { pipelineId, scoped } = usePipelineFilter()
-const checks = usePages<Check>(() => scoped(path.value + '/checks'))
+const checks = usePages<Check>(
+  () => withSearch(scoped(path.value + '/checks'), search.value),
+  undefined,
+  'records',
+)
 const { items: rows, loading, error } = checks
 const builds = useChoicePages<Run>(
   () => scoped(path.value + '/runs?view=artifacts'),
@@ -124,7 +131,7 @@ function reset() {
   submit = mutation()
 }
 watch(
-  [path, canRun, pipelineId, () => props.project.permissions.join()],
+  [path, canRun, pipelineId, search, () => props.project.permissions.join()],
   () => {
     reset()
     void checks.load()
@@ -162,7 +169,13 @@ onBeforeUnmount(reset)
       </button>
     </div>
   </div>
-  <PipelineFilter :project :snapshots="rows" v-model="pipelineId" :disabled="busy" />
+  <PipelineFilter
+    v-model:search="query"
+    :project
+    :snapshots="rows"
+    v-model="pipelineId"
+    :disabled="busy"
+  />
   <p v-if="!canRun" class="read-only">
     {{
       text(
@@ -185,8 +198,15 @@ onBeforeUnmount(reset)
   <p v-else-if="loading" role="status">{{ t('runs.loading') }}</p>
   <section v-else-if="!rows.length" class="card empty" role="status">
     <FileCheck />
-    <h2>{{ text('暂无复检记录', 'No checks yet') }}</h2>
-    <p v-if="canRun">
+    <h2>
+      {{
+        search
+          ? text('没有匹配的复检记录', 'No matching checks')
+          : text('暂无复检记录', 'No checks yet')
+      }}
+    </h2>
+    <button v-if="search" class="text" @click="query = ''">{{ t('projects.clear') }}</button>
+    <p v-else-if="canRun">
       {{
         text('选择成功构建，开始第一次复检。', 'Choose a successful build to run the first check.')
       }}
@@ -207,7 +227,9 @@ onBeforeUnmount(reset)
       </span>
       <strong :id="'check-' + row.id"
         ><span class="mobile-label">{{ text('复检', 'Check') }} </span>#{{ row.id }} /
-        <span class="mobile-label">{{ text('构建', 'Build') }} </span>#{{ row.run_id }}
+        <span class="mobile-label">{{ text('构建', 'Build') }} </span><RecordLink
+          :project
+          :record="row.run_id" />
         <CellText
           class="check-line"
           :text="

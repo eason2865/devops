@@ -172,7 +172,7 @@ func authenticate(r *http.Request, tx pgx.Tx, cookieName string) (Actor, error) 
 	var a Actor
 	ctx := r.Context()
 	auth := r.Header.Values("Authorization")
-	if !isExternal(r) {
+	if !IsExternal(r) {
 		if len(auth) > 0 {
 			return Actor{}, Fail(401, "invalid_token", "登录令牌无效")
 		}

@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"slices"
-	"strings"
 	"time"
 
 	"devops/internal/api"
@@ -183,7 +182,7 @@ func (c *controller) fetchRepository(ctx context.Context, connector string, w re
 			return bad
 		}
 		for _, v := range refs {
-			if !gitCommit.MatchString(v.Commit) || len(v.Ref) > 240 || strings.ContainsAny(v.Ref, "\r\n\x00") || (!strings.HasPrefix(v.Ref, "refs/heads/") && !strings.HasPrefix(v.Ref, "refs/tags/")) {
+			if !v.valid() {
 				return bad
 			}
 		}

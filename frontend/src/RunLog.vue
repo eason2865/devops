@@ -1,5 +1,15 @@
 <script setup lang="ts">
-import { ArrowDownToLine, RefreshCw, WrapText } from '@lucide/vue'
+import {
+  ArrowDownToLine,
+  ChevronDown,
+  ChevronUp,
+  Download,
+  Maximize2,
+  Minimize2,
+  RefreshCw,
+  Search,
+  WrapText,
+} from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError, explain, request, type Run } from './api'
 import { locale, t, translateError } from './i18n'
@@ -11,6 +21,7 @@ interface StageLog {
   stage: string
   content: string
   truncated: boolean
+  extended?: boolean
   complete: boolean
   updated_at: string
 }
@@ -27,7 +38,12 @@ const props = defineProps<{
   taskOptions?: Run['task_options']
 }>()
 
+const fullscreen = defineModel<boolean>('fullscreen', { default: false })
+const toggleLabel = computed(() =>
+  label(fullscreen.value ? '还原窗口|Restore window' : '全屏|Full screen'),
+)
 const log = ref<RunLogs>()
+const retained = ref(false)
 const choice = ref(props.initialStage || '')
 const stage = computed(() => props.fixedStage ?? choice.value)
 const loading = ref(false)
@@ -53,7 +69,8 @@ const text = computed(() =>
   selected.value
     .map((item) => {
       const notes = props.fixedStage ? [] : [taskName(item.stage, props.taskOptions)]
-      if (item.truncated) notes.push(label('仅显示末尾 16 KiB|Last 16 KiB only'))
+      if (item.extended) notes.push(label('仅显示日志末尾|Showing log tail'))
+      else if (item.truncated) notes.push(label('早期输出已截断|Earlier output was truncated'))
       if (!item.complete)
         notes.push(active.value ? label('实时片段|Live snapshot') : label('未完整回传|Partial log'))
       return (
@@ -63,6 +80,83 @@ const text = computed(() =>
     })
     .join('\n\n'),
 )
+const hasMore = computed(() => selected.value.some((item) => item.extended))
+const keyword = ref('')
+const current = ref(0)
+const matches = computed(() => {
+  if (!keyword.value || !text.value) return []
+  // Literal matching preserves offsets even when Unicode case folding changes length.
+  const pattern = new RegExp(keyword.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'giu')
+  const positions: number[] = []
+  while (pattern.test(text.value)) positions.push(pattern.lastIndex - keyword.value.length)
+  return positions
+})
+// With very frequent matches, mark just the active hit to bound the DOM.
+// All hits remain navigable, and the underlying log stays plain text.
+const frequent = computed(() => matches.value.length > 500)
+const chunks = computed(() => {
+  const hits = matches.value
+  const parts: { plain: string; hit?: string; index?: number }[] = []
+  const first = frequent.value ? current.value : 0
+  const end = frequent.value ? first + 1 : hits.length
+  let start = 0
+  for (let index = first; index < end; index++) {
+    const offset = hits[index]
+    parts.push({
+      plain: text.value.slice(start, offset),
+      hit: text.value.slice(offset, offset + keyword.value.length),
+      index,
+    })
+    start = offset + keyword.value.length
+  }
+  parts.push({ plain: text.value.slice(start) })
+  return parts
+})
+async function reveal() {
+  await nextTick()
+  const el = pane.value
+  const hit = el?.querySelector('mark.current')
+  if (!el || !hit) return
+  // Scroll the log pane only, leaving the input and page focus untouched.
+  const box = el.getBoundingClientRect()
+  const match = hit.getBoundingClientRect()
+  el.scrollTop += match.top - box.top - (el.clientHeight - match.height) / 2
+  if (!wrap.value) el.scrollLeft += match.left - box.left - (el.clientWidth - match.width) / 2
+}
+function move(step: number) {
+  const count = matches.value.length
+  if (!count) return
+  current.value = (current.value + step + count) % count
+  void reveal()
+}
+function clear(event: KeyboardEvent) {
+  if (!keyword.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  keyword.value = ''
+}
+watch([keyword, stage], () => {
+  current.value = 0
+  if (keyword.value) void reveal()
+})
+watch(matches, (hits, old) => {
+  current.value = Math.max(0, Math.min(current.value, hits.length - 1))
+  if (!old.length && hits.length) void reveal()
+})
+watch([wrap, fullscreen], () => {
+  if (keyword.value) void reveal()
+})
+function download() {
+  if (!text.value) return
+  const link = document.createElement('a')
+  link.href = URL.createObjectURL(new Blob([text.value], { type: 'text/plain;charset=utf-8' }))
+  link.download = ('run-' + props.runId + (stage.value ? '-' + stage.value : '') + '.log').replace(
+    /[^a-zA-Z0-9_.-]/g,
+    '_',
+  )
+  link.click()
+  window.setTimeout(() => URL.revokeObjectURL(link.href), 1000)
+}
 const empty = computed(() => {
   if (!log.value) return t('runs.loading')
   if (log.value.status === 'pending')
@@ -88,7 +182,8 @@ async function load() {
   window.clearTimeout(timer)
   loading.value = true
   try {
-    const result = await request<RunLogs>(props.path + '/runs/' + props.runId + '/logs', {
+    const suffix = retained.value ? '?view=retained' : ''
+    const result = await request<RunLogs>(props.path + '/runs/' + props.runId + '/logs' + suffix, {
       signal: controller.signal,
     })
     if (controller.signal.aborted) return
@@ -97,9 +192,9 @@ async function load() {
     log.value = result
     retryDelay.value = 0
     error.value = ''
-    if (follow && (el || active.value)) {
+    if (!keyword.value && follow && (el || active.value)) {
       await nextTick()
-      bottom()
+      if (!keyword.value) bottom()
     }
   } catch (e) {
     if (controller.signal.aborted) return
@@ -113,6 +208,11 @@ async function load() {
       timer = window.setTimeout(load, delay * 1000)
     }
   }
+}
+async function expand() {
+  retained.value = true
+  await load()
+  if (keyword.value) void reveal()
 }
 function visibilityChanged() {
   window.clearTimeout(timer)
@@ -137,7 +237,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div :class="{ inline: fixedStage }">
+  <div :class="{ inline: fixedStage, fullscreen }">
     <div class="toolbar">
       <strong v-if="fixedStage">{{ label('节点日志|Task log') }}</strong>
       <select
@@ -155,6 +255,41 @@ onBeforeUnmount(() => {
           {{ taskName(item.stage, props.taskOptions) }}
         </option>
       </select>
+      <div class="log-search">
+        <label>
+          <Search />
+          <input
+            type="search"
+            v-model="keyword"
+            maxlength="256"
+            :aria-label="label('搜索已加载日志|Search loaded logs')"
+            :placeholder="label('搜索日志|Search logs')"
+            @keydown.enter.prevent="move($event.shiftKey ? -1 : 1)"
+            @keydown.esc="clear"
+          />
+        </label>
+        <output v-if="keyword" aria-live="polite">{{
+          matches.length ? current + 1 + ' / ' + matches.length : label('无匹配|No matches')
+        }}</output>
+        <button
+          type="button"
+          :disabled="!matches.length"
+          :aria-label="label('上一条匹配|Previous match')"
+          :title="label('上一条匹配|Previous match') + ' (Shift + Enter)'"
+          @click="move(-1)"
+        >
+          <ChevronUp />
+        </button>
+        <button
+          type="button"
+          :disabled="!matches.length"
+          :aria-label="label('下一条匹配|Next match')"
+          :title="label('下一条匹配|Next match') + ' (Enter)'"
+          @click="move(1)"
+        >
+          <ChevronDown />
+        </button>
+      </div>
       <div class="actions">
         <button
           :aria-pressed="wrap"
@@ -173,6 +308,15 @@ onBeforeUnmount(() => {
           <ArrowDownToLine />
         </button>
         <button
+          type="button"
+          :disabled="!text"
+          :title="label('下载已加载日志|Download loaded logs')"
+          :aria-label="label('下载已加载日志|Download loaded logs')"
+          @click="download"
+        >
+          <Download />
+        </button>
+        <button
           :disabled="loading"
           :title="t('runs.refresh')"
           :aria-label="t('runs.refresh')"
@@ -180,7 +324,30 @@ onBeforeUnmount(() => {
         >
           <RefreshCw />
         </button>
+        <button
+          v-if="!fixedStage"
+          type="button"
+          :title="toggleLabel"
+          :aria-label="toggleLabel"
+          @click="fullscreen = !fullscreen"
+        >
+          <Minimize2 v-if="fullscreen" /><Maximize2 v-else />
+        </button>
       </div>
+    </div>
+    <div v-if="hasMore || frequent" class="log-note">
+      <button
+        type="button"
+        v-if="hasMore"
+        class="text"
+        :disabled="loading || paused"
+        @click="expand"
+      >
+        {{ label(loading && retained ? '正在加载…|Loading…' : '加载更多日志|Load retained logs') }}
+      </button>
+      <span v-if="frequent">{{
+        label('匹配较多，仅高亮当前项|Many matches. Highlighting the current match only.')
+      }}</span>
     </div>
     <p v-if="error" class="error" role="alert">
       {{ translateError(error) }}
@@ -194,7 +361,7 @@ onBeforeUnmount(() => {
       :class="{ wrap }"
       tabindex="0"
       :aria-label="label('日志内容|Log output')"
-      >{{ text }}</pre>
+    ><template v-for="part in chunks" :key="part.index ?? 'tail'">{{ part.plain }}<mark v-if="part.hit" :class="{current:part.index===current}">{{part.hit}}</mark></template></pre>
     <p v-else-if="!error" class="empty" role="status">{{ empty }}</p>
     <div v-if="log" class="meta">
       <span v-if="!fixedStage" class="badge" :class="log.status">{{
@@ -208,6 +375,72 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.fullscreen {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.fullscreen pre {
+  flex: 1;
+  min-height: 140px;
+  height: auto;
+}
+.log-search,
+.log-search label,
+.log-note {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.log-search {
+  flex: 1 1 245px;
+}
+.log-search label {
+  flex: 1;
+  position: relative;
+}
+.log-search input {
+  width: 100%;
+  min-width: 0;
+  padding-inline-start: 32px;
+}
+.log-search label svg {
+  position: absolute;
+  left: 10px;
+  pointer-events: none;
+  color: var(--muted);
+}
+.log-search output,
+.log-note {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.log-search output {
+  white-space: nowrap;
+}
+.log-note {
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.log-search button {
+  padding: 6px;
+  flex: none;
+}
+mark {
+  color: #0a1926;
+  background: #97e7ff;
+}
+mark.current {
+  background: #ffca68;
+  outline: 1px solid #ffca68;
+}
+.inline .log-search {
+  order: 1;
+  flex-basis: 100%;
+}
 .toolbar,
 .meta {
   display: flex;

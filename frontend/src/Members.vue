@@ -23,7 +23,7 @@ defineOptions({ inheritAttrs: false })
 const props = defineProps<{ project: Project; me: User }>()
 const path = '/projects/' + props.project.id
 const rows = ref<Member[]>([])
-const history = useCursorPages()
+const history = useCursorPages('records')
 const { pageNumber, knownPages, next } = history
 const manage = computed(() => permits(props.project, 'members.manage'))
 const custom = ref<Record<string, string>>({})

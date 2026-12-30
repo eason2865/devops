@@ -13,9 +13,13 @@ export function withSearch(path: string, query: string) {
 }
 
 // Clear old rows and abort stale requests before changing page or project.
-export function usePages<T>(url: () => string, include: (row: T) => boolean = () => true) {
+export function usePages<T>(
+  url: () => string,
+  include: (row: T) => boolean = () => true,
+  key?: string,
+) {
   const items = shallowRef<T[]>([])
-  const history = useCursorPages()
+  const history = useCursorPages(key)
   const loading = ref(false)
   const error = ref('')
   const stale = ref(false)

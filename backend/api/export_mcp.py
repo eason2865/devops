@@ -100,7 +100,10 @@ def export(doc, port=18180, *, https_host=None):
             target[method] = op
         paths["/openapi/" + path.removeprefix("/api/")] = target
 
-    components = dependencies(doc["components"], paths)
+    # Repository binding requires a console session, including during creation.
+    source = copy.deepcopy(doc["components"])
+    source["schemas"]["CreatePipeline"]["properties"].pop("source")
+    components = dependencies(source, paths)
     bearer = copy.deepcopy(doc["components"]["securitySchemes"]["personalToken"])
     components["securitySchemes"] = {"PersonalToken": bearer}
     components["responses"]["Error401"]["description"] = "缺少有效的个人令牌，或令牌已过期、已撤销、所属账号已停用。"

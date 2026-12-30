@@ -13,6 +13,10 @@ A project can have multiple CI and CD pipelines. **CI defines the build, CD orde
 | Troubleshoot | Check 24-hour build results and queue depth, inspect Pods by service or node, and review warning events |
 | Manage access | Assign project roles, configure variables, manage personal access tokens and OpenAPI rules, and search the audit log |
 
+When creating or copying a pipeline, inherit the project sources or pin one primary repository and up to eight additional repositories. A new independent pipeline can run after its first successful sync. You can keep a draft when leaving the editor in the same tab. Refreshing, closing the tab or signing out clears it.
+
+Search for `#19` in runs, artifacts or checks to find build 19 exactly. The same syntax matches the request ID in releases and the deployment ID in deployments. Select a linked build number to inspect its task parameters and logs.
+
 ## Architecture
 
 The default installation runs in the `devops` Kubernetes namespace. Browsers and API clients reach the API through Nginx. Builds run inside the cluster. A trusted operator host initiates deployments.
@@ -169,7 +173,7 @@ Administrators can create users and rotate sign-in credentials. Resetting a cred
 
 ## Release and upgrades
 
-Use an annotated tag for a reproducible source version. Release 1.4.0 requires migrations 001–040. Migration 039 stores CI branches and their run snapshots. Migration 040 adds environment categories, ordered CD stages and release path snapshots. Existing single-environment pipelines keep working.
+Use an annotated tag for a reproducible source version. Release 1.4.1 requires migrations 001–042. Migration 039 stores CI branches and their run snapshots. Migration 040 adds environment categories, ordered CD stages and release path snapshots. Migration 041 records initial source requests for named pipelines. Migration 042 retains longer task logs for on-demand retrieval. Production requires Kubernetes. Reconfigure any incompatible CD pipelines before releasing.
 
 Pause repository syncs and production releases during the upgrade. Update the console, all API replicas, worker, build Job toolchain, optional Git connector and production drivers together. Back up each operator’s production claim journal. Before upgrading, [rehearse a database restore](docs/operations.zh-CN.md#验证备份) and review the [migration notes](docs/migrations.zh-CN.md). On Docker Desktop, [back up delivery data](docs/operations.zh-CN.md#同时备份交付文件) with `python3 scripts/backup.py --include-delivery`. Back up secrets, images and external storage separately.
 

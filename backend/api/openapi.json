@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DevOps Kubernetes API",
-    "version": "1.4.0",
+    "version": "1.4.1",
     "description": "通过 Kubernetes 的 web 服务访问控制台 API，默认使用 kubectl port-forward 转发至回环地址。独立集群使用 HTTPS 域名和 __Secure-devops 会话 Cookie。所有写请求使用 X-Requested-With，除会话登录和退出外，写请求都需提供幂等键。请求体最大 64 KiB。错误结构描述 Go API 响应，网关拦截请求时可能直接返回非 JSON 内容。"
   },
   "servers": [
@@ -1063,7 +1063,7 @@
           {
             "name": "q",
             "in": "query",
-            "description": "跨页搜索构建编号、CI 流水线名称、源码引用、模板引用、源码与制品摘要。按空白分词，所有词都须匹配，忽略大小写，按字面匹配子串。",
+            "description": "以 # 加十进制数字精确定位构建号。可搜索流水线、来源、模板、摘要和状态。按空白分词并同时匹配。普通词按字面匹配子串，忽略大小写。示例 q=%231。",
             "schema": {
               "type": "string",
               "maxLength": 200
@@ -1081,6 +1081,18 @@
             "schema": {
               "$ref": "#/components/schemas/PipelineId"
             }
+          },
+          {
+            "name": "delivery_mode",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "stack",
+                "site"
+              ]
+            },
+            "description": "仅适用于 view=release，按命名 CD 的制品类型筛选。"
           }
         ],
         "responses": {
@@ -1225,7 +1237,7 @@
           "Builds"
         ],
         "summary": "查询一次构建的阶段日志",
-        "description": "需要 pipeline.view 权限。返回当前运行尝试已收到的各阶段纯文本末尾片段，每阶段最多 16 KiB，按执行顺序排列。运行中可按约 3 秒间隔刷新。尚未收到日志及未采集历史运行返回空数组。日志可能包含项目敏感信息。",
+        "description": "需要 pipeline.view 权限。返回当前运行尝试已收到的各阶段纯文本末尾片段，默认每阶段最多 16 KiB，按执行顺序排列。运行中可按约 3 秒间隔刷新。尚未收到日志及未采集历史运行返回空数组。已完成回传的任务可用 view=retained 读取扩展日志，单个任务最多 128 KiB，历史记录不会补采。日志可能包含项目敏感信息。",
         "responses": {
           "200": {
             "description": "成功",
@@ -1270,7 +1282,20 @@
           "500": {
             "$ref": "#/components/responses/Error500"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "view",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "retained"
+              ]
+            },
+            "description": "显式读取包括可用扩展片段的阶段日志。"
+          }
+        ]
       }
     },
     "/api/projects/{id}/runs/{run_id}/cancel": {
@@ -1706,6 +1731,15 @@
               "$ref": "#/components/schemas/PipelineId"
             },
             "in": "query"
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "description": "以 # 加十进制数字精确定位发布申请号。可搜索 CD、环境、构建编号、状态、目标、事由、审批意见、镜像和摘要。按空白分词并同时匹配。普通词按字面匹配子串，忽略大小写。示例 q=%231。"
           }
         ],
         "responses": {
@@ -1760,7 +1794,7 @@
           "Releases"
         ],
         "summary": "提交发布计划",
-        "description": "需要 release.create 权限。项目构建须成功且最新复检通过，未复检返回 409 check_required，未通过返回 409 check_failed。生产须指定本次构建登记的镜像或获准的外部镜像，预发布不能指定镜像。前置环境必须按顺序成功部署同一构建和同一 CD 版本。前序部署缺失、乱序、被回退或替换时返回 409 promotion_required。同一制品在同一环境已有待审批计划时返回 409 duplicate_plan。新计划为 pending，审批和部署分别进行。",
+        "description": "需要 release.create 权限。项目构建须成功且最新复检通过，未复检返回 409 check_required，未通过返回 409 check_failed。生产须指定本次构建登记的镜像或获准的外部镜像，预发布不能指定镜像。前置环境必须按顺序成功部署同一构建和同一 CD 版本。前序部署缺失、乱序、被回退或替换时返回 409 promotion_required。同一制品在同一环境已有待审批计划时返回 409 duplicate_plan。新计划为 pending，审批和部署分别进行。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -2098,6 +2132,15 @@
               "$ref": "#/components/schemas/PipelineId"
             },
             "in": "query"
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "description": "以 # 加十进制数字精确定位构建号。可搜索复检编号、流水线、来源、模板和摘要。按空白分词并同时匹配。普通词按字面匹配子串，忽略大小写。示例 q=%231。"
           }
         ],
         "responses": {
@@ -2257,6 +2300,23 @@
               "$ref": "#/components/schemas/PipelineId"
             },
             "in": "query"
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "description": "以 # 加十进制数字精确定位部署记录号。可搜索申请编号、构建编号、状态、目标、动作、详情和摘要。按空白分词并同时匹配。普通词按字面匹配子串，忽略大小写。示例 q=%231。"
+          },
+          {
+            "name": "environment_id",
+            "in": "query",
+            "description": "按发布申请的环境编号精确筛选，包含该环境所有历史版本。",
+            "schema": {
+              "$ref": "#/components/schemas/Id"
+            }
           }
         ],
         "responses": {
@@ -4895,7 +4955,7 @@
           "Builds"
         ],
         "summary": "创建命名流水线",
-        "description": "需要 pipeline.view 和 pipeline.edit。已绑定项目可创建与项目同类型的流水线或 archive 流水线。每个项目的每种模板最多 32 条活跃命名流水线，超限返回 409 pipeline_limit。同类型活跃名称重复返回 409 pipeline_name_taken。任务引用的附加仓库不存在时返回 409 source_alias_missing。合并项目变量与任务参数后每个任务超过 16 项或任务配置合计超过 64 KiB 时返回 409 variables_conflict。",
+        "description": "需要 pipeline.view 和 pipeline.edit。默认使用项目源码。每个项目的每种模板最多 32 条活跃命名流水线，超限返回 409 pipeline_limit。同类型活跃名称重复返回 409 pipeline_name_taken。任务引用的附加仓库不存在时返回 409 source_alias_missing。合并项目变量与任务参数后每个任务超过 16 项或任务配置合计超过 64 KiB 时返回 409 variables_conflict。",
         "responses": {
           "400": {
             "$ref": "#/components/responses/Error400"
@@ -5206,7 +5266,7 @@
           "Builds"
         ],
         "summary": "创建发布流水线",
-        "description": "需要 pipeline.edit 和 release.view。可按顺序配置本项目的多个环境，独立选择发布时的构建。每个项目最多 64 条。",
+        "description": "需要 pipeline.edit 和 release.view。可按顺序配置本项目的多个环境，独立选择发布时的构建。每个项目最多 64 条。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。",
         "responses": {
           "400": {
             "$ref": "#/components/responses/Error400"
@@ -5301,7 +5361,7 @@
           "Builds"
         ],
         "summary": "修改或停用发布流水线",
-        "description": "需要 pipeline.edit 和 release.view。提交当前 version。更新会产生新版本，旧审批和旧版本的前序部署不能用于新版本。仍可回退和上报失败。",
+        "description": "需要 pipeline.edit 和 release.view。提交当前 version。更新会产生新版本，旧审批和旧版本的前序部署不能用于新版本。仍可回退和上报失败。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。",
         "responses": {
           "200": {
             "description": "成功",
@@ -6023,7 +6083,8 @@
               }
             }
           }
-        }
+        },
+        "description": "生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。"
       }
     },
     "/api/projects/{id}/environments/{environment_id}": {
@@ -6164,7 +6225,7 @@
             }
           }
         },
-        "description": "需要 project.manage。提交当前 version，资源、部署通道和命名空间不可变。须先停用所有引用此环境的 CD 流水线，包括将它作为前置环境的流水线。"
+        "description": "需要 project.manage。提交当前 version，资源、部署通道和命名空间不可变。须先停用所有引用此环境的 CD 流水线，包括将它作为前置环境的流水线。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。"
       }
     },
     "/api/projects/{id}/resources/kubeconfig_key": {
@@ -6368,6 +6429,18 @@
                           "type": "string",
                           "pattern": "^([0-9a-f]{64})?$",
                           "description": "同步目标的当前摘要。项目默认目标包括操作机绑定。命名流水线只返回独立绑定摘要，未独立绑定时为空字符串。"
+                        },
+                        "source_request": {
+                          "$ref": "#/components/schemas/InitialPipelineSource"
+                        },
+                        "source_required": {
+                          "type": "boolean"
+                        },
+                        "source_pending": {
+                          "type": "boolean"
+                        },
+                        "source_error": {
+                          "type": "string"
                         }
                       },
                       "required": [
@@ -6429,7 +6502,7 @@
             "description": "指定要读取的同步目标，省略或传 default 表示项目默认绑定。仅影响 binding 和 binding_sha。"
           }
         ],
-        "description": "需要 project.manage 或 pipeline.view。items 返回仓库目录，binding 返回所选目标已发布的远程绑定。项目由操作机绑定、没有远程绑定或命名流水线继承默认源码时，binding 为 null。读取有效构建输入请使用 build_options。重复或非法查询参数返回 400 invalid_query。"
+        "description": "需要 project.manage 或 pipeline.view。items 返回仓库目录，binding 返回所选目标已发布的远程绑定。项目由操作机绑定、没有远程绑定或命名流水线继承默认源码时，binding 为 null。读取有效构建输入请使用 build_options。重复或非法查询参数返回 400 invalid_query。独立绑定未就绪时返回 source_required 和 source_pending。有 project.manage 权限时还会返回 source_request 和 source_error。可重新探测后通过同步接口重试。"
       },
       "post": {
         "operationId": "createRepository",
@@ -7977,7 +8050,8 @@
                 "content",
                 "truncated",
                 "complete",
-                "updated_at"
+                "updated_at",
+                "extended"
               ],
               "properties": {
                 "stage": {
@@ -7985,8 +8059,8 @@
                 },
                 "content": {
                   "type": "string",
-                  "maxLength": 16384,
-                  "description": "经控制字符处理的日志片段，按 UTF-8 编码限制在 16384 字节内。"
+                  "maxLength": 131072,
+                  "description": "经处理的日志片段，默认最多 16384 字节，扩展视图每个任务最多 131072 字节。"
                 },
                 "truncated": {
                   "type": "boolean",
@@ -7999,6 +8073,10 @@
                 "updated_at": {
                   "type": "string",
                   "format": "date-time"
+                },
+                "extended": {
+                  "type": "boolean",
+                  "description": "当前片段之前仍有可通过 view=retained 读取的日志。"
                 }
               },
               "additionalProperties": false
@@ -9726,6 +9804,10 @@
           },
           "task_options": {
             "$ref": "#/components/schemas/TaskOptions"
+          },
+          "source_required": {
+            "type": "boolean",
+            "description": "首次独立源码同步尚未成功。此时构建选项为空，提交构建或修改编排返回 409 source_required。"
           }
         },
         "required": [
@@ -9737,7 +9819,8 @@
           "archived",
           "groups",
           "group_names",
-          "task_options"
+          "task_options",
+          "source_required"
         ],
         "additionalProperties": false
       },
@@ -10080,7 +10163,10 @@
               "site",
               "archive"
             ],
-            "description": "省略时采用当前项目的模板类型。可显式选择 archive，其他值须与项目模板类型相同。"
+            "description": "默认继承项目类型。也可选 archive。独立绑定时可选匹配主仓的类型。"
+          },
+          "source": {
+            "$ref": "#/components/schemas/InitialPipelineSource"
           }
         },
         "additionalProperties": false,
@@ -10346,7 +10432,8 @@
           "environment_version",
           "target",
           "destinations",
-          "ready"
+          "ready",
+          "delivery_mode"
         ],
         "properties": {
           "id": {
@@ -10384,6 +10471,16 @@
           "ready": {
             "type": "boolean",
             "description": "流水线、路径上全部环境及其资源均已启用。具体构建能否进入下一环境还取决于前序部署结果。"
+          },
+          "delivery_mode": {
+            "type": "string",
+            "enum": [
+              "image",
+              "stack",
+              "site",
+              "unsupported"
+            ],
+            "description": "按当前内置驱动校验环境及整条晋级路径的制品类型。unsupported 无法发布。此字段不表示已验证网络连通性。"
           }
         },
         "additionalProperties": false
@@ -10693,6 +10790,16 @@
           "ca_sha256": {
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"
+          },
+          "delivery_mode": {
+            "type": "string",
+            "enum": [
+              "image",
+              "stack",
+              "site",
+              "unsupported"
+            ],
+            "description": "按当前内置驱动校验环境及整条晋级路径的制品类型。unsupported 无法发布。此字段不表示已验证网络连通性。"
           }
         },
         "required": [
@@ -10706,7 +10813,8 @@
           "target",
           "category",
           "namespace",
-          "resource_name"
+          "resource_name",
+          "delivery_mode"
         ],
         "additionalProperties": false
       },
@@ -11137,6 +11245,38 @@
             "$ref": "#/components/schemas/RepositorySources"
           }
         }
+      },
+      "InitialPipelineSource": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "repository_id",
+          "version",
+          "ref",
+          "commit"
+        ],
+        "properties": {
+          "repository_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "version": {
+            "$ref": "#/components/schemas/PipelineVersion"
+          },
+          "ref": {
+            "type": "string",
+            "pattern": "^refs/(heads|tags)/.+$",
+            "maxLength": 240,
+            "description": "已探测的完整分支或标签引用，UTF-8 编码最多 240 字节。"
+          },
+          "commit": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}$"
+          },
+          "extra_sources": {
+            "$ref": "#/components/schemas/RepositorySources"
+          }
+        },
+        "description": "主仓库编号、探测版本、已探测的完整引用和提交，可选最多八个附加仓库。仅限控制台会话且须有 project.manage。"
       }
     }
   }

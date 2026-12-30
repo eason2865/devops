@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RecordLink from './RecordLink.vue'
 import ListPager from './ListPager.vue'
 import CellText from './CellText.vue'
 import { useDeliveryFilters } from './usePipelineFilter'
@@ -10,7 +11,8 @@ import { CircleCheck, CircleX, RefreshCw, Rocket } from '@lucide/vue'
 import type { Project } from './api'
 import { locale, t, translateError } from './i18n'
 import { label } from './navigation'
-import { usePages } from './usePages'
+import { usePages, withSearch } from './usePages'
+import { useRecordSearch } from './useSearchQuery'
 import { useVisibleRefresh } from './useVisibleRefresh'
 
 interface Deployment extends DeliverySnapshot {
@@ -29,12 +31,17 @@ interface Deployment extends DeliverySnapshot {
 
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ project: Project }>()
+const { query, search } = useRecordSearch()
 const { pipelineId, filter, scoped } = useDeliveryFilters()
 const choices = usePages<CDPipeline>(() => '/projects/' + props.project.id + '/cd_pipelines')
 const deliveryName = (row: Deployment) =>
   !row.cd_id || row.cd_id === 'default' ? label('默认发布|Default release') : row.cd_name
 const { items, knownPages, error, loading, reset, load, poll, stale, pageNumber } =
-  usePages<Deployment>(() => scoped('/projects/' + props.project.id + '/deployments'))
+  usePages<Deployment>(
+    () => withSearch(scoped('/projects/' + props.project.id + '/deployments'), search.value),
+    undefined,
+    'records',
+  )
 function refresh() {
   void load()
   void choices.load('poll')
@@ -43,7 +50,7 @@ useVisibleRefresh(
   () => (pageNumber.value === 1 && !loading.value ? 30000 : 0),
   () => void poll(),
 )
-watch([pipelineId, filter], () => {
+watch([pipelineId, filter, search], () => {
   reset()
   void load()
 })
@@ -72,16 +79,18 @@ onBeforeUnmount(() => {
       </p>
     </div>
     <div class="actions">
-      <DeliveryFilters
-        :project
-        :lines="choices.items.value"
-        :snapshots="items"
-        v-model:pipeline="pipelineId"
-        v-model:cd="filter"
-      />
       <button :disabled="loading" @click="refresh"><RefreshCw />{{ label('刷新|Refresh') }}</button>
     </div>
   </div>
+  <DeliveryFilters
+    v-model:search="query"
+    :placeholder="label('#部署号、状态、详情|#Deployment ID, status, details')"
+    :project
+    :lines="choices.items.value"
+    :snapshots="items"
+    v-model:pipeline="pipelineId"
+    v-model:cd="filter"
+  />
   <p v-if="choices.error.value" role="alert" class="error">
     {{ translateError(choices.error.value) }}
     <button @click="choices.load()">{{ t('shell.retry') }}</button>
@@ -94,8 +103,15 @@ onBeforeUnmount(() => {
   <p v-else-if="loading && !items.length" role="status">{{ t('runs.loading') }}</p>
   <section v-else-if="!items.length" class="card empty" role="status">
     <Rocket />
-    <h2>{{ label('暂无部署记录|No deployments reported') }}</h2>
-    <p>
+    <h2>
+      {{
+        search
+          ? label('没有匹配的部署记录|No matching deployments')
+          : label('暂无部署记录|No deployments reported')
+      }}
+    </h2>
+    <button v-if="search" class="text" @click="query = ''">{{ t('projects.clear') }}</button>
+    <p v-else>
       {{
         label(
           '审批通过后还需执行部署并上报结果。|Deploy after approval and report the outcome to see a record here.',
@@ -127,11 +143,13 @@ onBeforeUnmount(() => {
         }}</strong
       >
       <span class="secondary"
-        ><span class="mobile-label">{{ label('发布|Release') }} </span>#{{ item.release_id }} /
+        ><span class="mobile-label">{{ label('发布|Release') }} </span
+        ><RecordLink :project release :record="item.release_id" /> /
         <template v-if="item.source === 'external'">{{ label('外部镜像|External OCI') }}</template>
         <template v-else
-          ><span class="mobile-label">{{ label('构建|Build') }} </span>#{{ item.run_id }}</template
-        >
+          ><span class="mobile-label">{{ label('构建|Build') }} </span
+          ><RecordLink :project :record="item.run_id"
+        /></template>
         <small><CellText :text="deliveryName(item)" /></small
       ></span>
       <CellText

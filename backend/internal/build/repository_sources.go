@@ -66,7 +66,7 @@ func pinSources(ctx context.Context, tx pgx.Tx, project, primary int64, sources 
 	slices.SortFunc(sources, func(a, b repositorySource) int { return strings.Compare(a.Alias, b.Alias) })
 	for i, item := range sources {
 		if item.RepositoryID <= 0 || seen[item.RepositoryID] || !sourceAlias.MatchString(item.Alias) ||
-			i > 0 && sources[i-1].Alias == item.Alias || !gitCommit.MatchString(item.Commit) {
+			i > 0 && sources[i-1].Alias == item.Alias || !item.remoteRef.valid() {
 			return nil, api.Fail(422, "invalid_input", "请使用不同的仓库、唯一的合法别名和完整提交编号")
 		}
 		seen[item.RepositoryID] = true
@@ -131,7 +131,7 @@ func inheritedOptions(ctx context.Context, tx pgx.Tx, project int64, kind string
           SELECT task_options FROM project_pipeline WHERE project_id=$1 AND kind=$2
           UNION ALL
           SELECT n.task_options FROM named_pipeline n
-            WHERE n.project_id=$1 AND n.kind IN ($2,'archive') AND NOT n.archived
+            WHERE n.project_id=$1 AND n.kind IN ($2,'archive') AND NOT n.archived AND n.source_request IS NULL
             AND NOT EXISTS (SELECT FROM pipeline_source s WHERE s.project_id=$1 AND s.pipeline_id=n.id)
         ) active, jsonb_each(active.task_options)
         WHERE coalesce(value->>'source_alias','')<>''`, project, kind)
@@ -160,7 +160,8 @@ func syncTarget(ctx context.Context, tx pgx.Tx, project, pipeline int64, kind st
 		return syncDestination{kind: kind, sha: b.sha, hasExtras: len(b.extras) > 0, options: required}, err
 	}
 	var dst syncDestination
-	err := tx.QueryRow(ctx, `SELECT p.kind,coalesce(s.archive_sha,''),coalesce(jsonb_array_length(s.extra_sources)>0,false),p.task_options
+	err := tx.QueryRow(ctx, `SELECT p.kind,coalesce(s.archive_sha,''),coalesce(jsonb_array_length(s.extra_sources)>0,
+          jsonb_typeof(p.source_request->'extra_sources')='array' AND p.source_request->'extra_sources'<>'[]'::jsonb,false),p.task_options
         FROM named_pipeline p LEFT JOIN pipeline_source s ON s.project_id=p.project_id AND s.pipeline_id=p.id
         WHERE p.project_id=$1 AND p.id=$2 AND NOT p.archived AND p.kind IN ('archive',$3)`, project, pipeline, kind).
 		Scan(&dst.kind, &dst.sha, &dst.hasExtras, &dst.options)

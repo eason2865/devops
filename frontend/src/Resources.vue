@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useListValue } from './useListState'
 import { useLocalPages } from './useLocalPages'
 import ListPager from './ListPager.vue'
 
@@ -10,6 +11,7 @@ import { t, translateError } from './i18n'
 import KubeContext from './KubeContext.vue'
 import Modal from './Modal.vue'
 import CellText from './CellText.vue'
+import EnvironmentReceipt from './EnvironmentReceipt.vue'
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ project: Project; tool: string }>()
 interface Entry {
@@ -49,8 +51,8 @@ const createLabel = computed(() =>
 const entries = ref<Entry[]>([]),
   resources = ref<Entry[]>([]),
   draft = ref<Entry>()
-const keyword = ref(''),
-  state = ref(''),
+const keyword = useListValue<string>('keyword', ''),
+  state = useListValue<string>('state', ''),
   busy = ref(false),
   saving = ref(false),
   error = ref(''),
@@ -61,8 +63,28 @@ const rotate = ref(false)
 const replacement = ref('')
 const submit = mutation()
 const selected = computed(() => resources.value.find((e) => e.id === draft.value?.resource_id))
-const targetFilter = ref('')
-const categoryFilter = ref('')
+const productionHint =
+  '生产通道仅支持 Kubernetes。VM 可用于非生产站点发布。|Production requires Kubernetes. VMs support non-production site deployments.'
+const resourceOptions = computed(() =>
+  resources.value.filter(
+    (r) =>
+      draft.value?.target !== 'production' ||
+      r.kind === 'kubernetes' ||
+      (draft.value.id && r.id === draft.value.resource_id),
+  ),
+)
+watch(
+  () => draft.value?.target,
+  (target) => {
+    const form = draft.value
+    if (env && form && !form.id && target === 'production' && selected.value?.kind === 'vm') {
+      form.resource_id = ''
+      form.namespace = ''
+    }
+  },
+)
+const targetFilter = useListValue<string>('targetFilter', '')
+const categoryFilter = useListValue<string>('categoryFilter', '')
 const expanded = ref('')
 const links = ref<Entry[]>([])
 const presets: Record<string, string> = {
@@ -97,6 +119,22 @@ const targetName = (e: Entry) =>
     e.target === 'production' ? '生产通道|Production channel' : '非生产通道|Non-production channel',
   )
 const assigned = (e: Entry) => (env ? [e] : links.value.filter((x) => x.resource_id === e.id))
+// Project runtime data is scoped to the console cluster. A namespace or
+// context name alone cannot link those observations to a registered resource.
+const observedEnvironments = computed(() => {
+  const row = entries.value.find((entry) => entry.id === expanded.value)
+  if (!row || !permits(props.project, 'deployments.view')) return []
+  const resource = env ? resources.value.find((r) => r.id === row.resource_id) : row
+  if (!resource) return []
+  return assigned(row).filter(
+    (e) =>
+      e.resource_id === resource.id &&
+      e.kind === resource.kind &&
+      e.address === resource.address &&
+      e.api_server === resource.api_server &&
+      e.ca_sha256 === resource.ca_sha256,
+  )
+})
 const disabledResource = (e: Entry) =>
   env && resources.value.some((r) => r.id === e.resource_id && !r.enabled)
 const requiresResource = computed(() => env && !resources.value.some((r) => r.enabled))
@@ -145,7 +183,12 @@ const filtered = computed(() =>
         .includes(keyword.value.trim().toLowerCase()),
   ),
 )
-const { pageNumber, pageCount, pageRows } = useLocalPages(() => filtered.value, filters)
+const { pageNumber, pageCount, pageRows } = useLocalPages(
+  () => filtered.value,
+  filters,
+  20,
+  'resources',
+)
 const {
   pageRows: linkedPage,
   pageNumber: linkNumber,
@@ -203,6 +246,10 @@ const formHint = computed(() => {
   const x = draft.value
   if (!x) return ''
   if (!x.name.trim()) return label('请填写名称。|Enter a name.')
+  if (
+    entries.value.some((r) => r.id !== x.id && r.name.toLowerCase() === x.name.trim().toLowerCase())
+  )
+    return label('名称已占用，请换一个名称。|This name is already in use. Choose another name.')
   if (env) {
     const key = chosenCategory.value
     if (!key || [...key].length > 32 || /[\p{Cc}\u2028\u2029]/u.test(key))
@@ -217,6 +264,10 @@ const formHint = computed(() => {
     )
       return label('该名称已是预设类型，请直接选择。|Choose this built-in type from the list.')
     if (!selected.value) return label('请选择部署资源。|Choose a deployment resource.')
+    if (x.target === 'production' && selected.value.kind === 'vm' && (!x.id || x.enabled))
+      return label(
+        '原环境不受支持，请停用后新建 Kubernetes 生产环境。|Disable this legacy environment and create a Kubernetes production environment.',
+      )
     if (x.enabled && !selected.value.enabled)
       return label('请先启用关联的部署资源。|Enable the linked resource first.')
     if (
@@ -227,6 +278,12 @@ const formHint = computed(() => {
         '请填写命名空间，仅限小写字母、数字和中间的连字符。|Enter a namespace using lowercase letters, digits and internal hyphens.',
       )
   } else {
+    if (entries.value.some((r) => r.id !== x.id && r.address === x.address.trim()))
+      return label(
+        kind === 'vm'
+          ? '主机地址已登记。|This host address is already registered.'
+          : '集群上下文已登记。|This cluster context is already registered.',
+      )
     if (
       x.id &&
       (!x.enabled || (rotate.value && !x.api_server)) &&
@@ -279,6 +336,7 @@ async function save() {
     await load()
   } catch (e) {
     const reasons: Record<string, string> = {
+      unsupported_deployment: productionHint,
       resource_used: '请先停用引用此资源的环境|Disable environments using this resource first.',
       environment_used: '请先停用引用此环境的 CD 流水线|Disable the linked CD pipelines first.',
       resource_conflict:
@@ -435,9 +493,13 @@ async function save() {
           </div>
           <div class="configuration">
             <span :class="['badge', r.enabled ? 'succeeded' : 'canceled']">{{
-              label(r.enabled ? '启用|Enabled' : '停用|Disabled')
+              label(r.enabled ? '已启用|Enabled' : '已停用|Disabled')
             }}</span>
-            <small v-if="disabledResource(r)" class="danger">{{
+            <small v-if="!env">{{ label('连接未探测|Not probed') }}</small>
+            <small v-else-if="r.target === 'production' && r.kind === 'vm'" class="danger">{{
+              label('不支持生产发布|Production unsupported')
+            }}</small>
+            <small v-else-if="disabledResource(r)" class="danger">{{
               label('资源已停用|Resource disabled')
             }}</small>
           </div>
@@ -454,6 +516,26 @@ async function save() {
               label(r.kind === 'vm' ? '主机地址|Host address' : '集群上下文|Context')
             }}</small><code>{{ r.address }}</code>
           </div>
+          <div>
+            <small>{{ label('连接状态|Connectivity') }}</small>
+            {{
+              label(
+                '未探测。部署回执仅反映当时的操作结果。|Not probed. Reports show past operations only.',
+              )
+            }}
+          </div>
+          <div>
+            <small>{{ label('部署凭据|Deployment credentials') }}</small>
+            {{
+              label(
+                r.kind === 'vm'
+                  ? '由部署机管理 SSH 凭据|SSH credentials on the deployment host'
+                  : r.api_server
+                    ? '已加密保存生产凭据|Encrypted production credentials'
+                    : '部署机上的同名上下文|Matching context on the deployment host',
+              )
+            }}
+          </div>
           <div v-if="r.api_server">
             <small>API Server</small><code>{{ r.api_server }}</code>
           </div>
@@ -465,6 +547,11 @@ async function save() {
           </div>
           <div v-if="!env" class="associated">
             <small>{{ label('关联环境|Linked environments') }} · {{ assigned(r).length }}</small>
+            <span v-if="!assigned(r).length">{{
+              label(
+                '尚未绑定环境，无法关联部署回执。|Link an environment to see its deployment reports.',
+              )
+            }}</span>
             <div v-for="x in linkedPage" :key="x.id" class="associated-row">
               <strong>{{ x.name }}</strong>
               <div>
@@ -475,6 +562,11 @@ async function save() {
             </div>
             <ListPager v-model="linkNumber" :pages="linkPages" />
           </div>
+          <EnvironmentReceipt
+            v-if="observedEnvironments.length"
+            :project-id="project.id"
+            :environments="observedEnvironments"
+          />
         </section>
       </article>
     </section>
@@ -568,11 +660,20 @@ async function save() {
               <option value="" disabled>
                 {{ label('请选择资源|Choose resource') }}
               </option>
-              <option v-for="r in resources" :disabled="!r.enabled" :key="r.id" :value="r.id">
+              <option v-for="r in resourceOptions" :disabled="!r.enabled" :key="r.id" :value="r.id">
                 {{ r.name }} · {{ r.address }} ({{ r.kind }})
               </option>
             </select></label
           >
+          <small v-if="draft.target === 'production'">
+            {{ label(productionHint) }}
+            <RouterLink
+              v-if="!resourceOptions.some((r) => r.kind === 'kubernetes' && r.enabled)"
+              :to="base + '/clusters'"
+            >
+              {{ label('集群管理|Clusters') }}
+            </RouterLink>
+          </small>
           <label v-if="selected?.kind === 'kubernetes'"
             >{{ label('命名空间|Namespace')
             }}<input
@@ -601,11 +702,21 @@ async function save() {
           }}<input
             name="address"
             required
+            autocapitalize="off"
+            autocomplete="off"
+            :spellcheck="false"
             :disabled="!!draft.id"
             :placeholder="kind === 'vm' ? 'host.example.org' : 'docker-desktop'"
             v-model.trim="draft.address"
             maxlength="253"
         /></label>
+        <small v-if="!env && kind === 'vm' && /[:_]/.test(draft.address)" class="danger">
+          {{
+            label(
+              '内置 Ansible 驱动不接受含端口、冒号或下划线的地址。|The built-in Ansible driver rejects addresses with ports, colons or underscores.',
+            )
+          }}
+        </small>
         <template v-if="!env && kind === 'kubernetes' && draft.id">
           <small v-if="draft.api_server" class="identity"
             >{{ draft.api_server }} · CA SHA-256 {{ draft.ca_sha256 }}</small
@@ -632,9 +743,27 @@ async function save() {
             v-model:ready="ready"
           />
         </template>
+        <small v-if="!env">
+          {{
+            label(
+              kind === 'vm'
+                ? 'VM 仅支持非生产站点发布。使用 Ansible 时请填写主机名或 IPv4 地址，SSH 凭据由部署机管理。|VMs support non-production site deployments. For Ansible, use a hostname or IPv4 address. Manage SSH credentials on the deployment host.'
+                : '登记集群只保存配置。操作员需在部署机验证集群地址和权限。|Registration saves the configuration. Verify cluster access on the deployment host.',
+            )
+          }}
+        </small>
+        <small v-if="!env && draft.id">{{
+          label(
+            '地址保存后不可修改。更换目标请登记新资源。|The address is fixed. Register a new resource to change the destination.',
+          )
+        }}</small>
         <label class="enable"
           ><input type="checkbox" name="enabled" v-model="draft.enabled" />{{
-            label('启用|Enabled')
+            label(
+              env
+                ? '启用|Enabled'
+                : '允许环境引用此配置|Allow environments to use this configuration',
+            )
           }}</label
         >
       </fieldset>

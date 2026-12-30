@@ -10,7 +10,9 @@ const props = defineProps<{
   lines: CDPipeline[]
   snapshots: DeliverySnapshot[]
   disabled?: boolean
+  placeholder: string
 }>()
+const search = defineModel<string>('search', { required: true })
 const pipeline = defineModel<string>('pipeline', { required: true })
 const cd = defineModel<string>('cd', { required: true })
 const choices = computed(() => {
@@ -26,29 +28,41 @@ const choices = computed(() => {
 </script>
 
 <template>
-  <PipelineFilter
-    :project
-    :snapshots="snapshots.filter((row) => row.source !== 'external')"
-    :disabled
-    v-model="pipeline"
-    class="delivery-ci"
-  />
-  <select
-    v-if="choices.length || cd"
-    v-searchable
-    class="cd-select"
-    :aria-label="label('筛选 CD 流水线|Filter CD pipelines')"
-    v-model="cd"
-    :disabled
-    name="cd_filter"
-  >
-    <option value="">{{ label('全部 CD 流水线|All CD pipelines') }}</option>
-    <option value="default">{{ label('默认发布|Default release') }}</option>
-    <option v-for="[id, name] in choices" :key="id" :value="id">{{ name }}</option>
-  </select>
+  <div class="delivery-filters">
+    <PipelineFilter
+      :placeholder
+      v-model:search="search"
+      :project
+      :snapshots="snapshots.filter((row) => row.source !== 'external')"
+      :disabled
+      v-model="pipeline"
+      class="delivery-ci"
+    />
+    <select
+      v-if="choices.length || cd"
+      v-searchable
+      class="cd-select"
+      :aria-label="label('筛选 CD 流水线|Filter CD pipelines')"
+      v-model="cd"
+      :disabled
+      name="cd_filter"
+    >
+      <option value="">{{ label('全部 CD 流水线|All CD pipelines') }}</option>
+      <option value="default">{{ label('默认发布|Default release') }}</option>
+      <option v-for="[id, name] in choices" :key="id" :value="id">{{ name }}</option>
+    </select>
+  </div>
 </template>
 
 <style scoped>
+.delivery-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  min-width: 0;
+  gap: 8px;
+  margin-bottom: 14px;
+}
 .delivery-ci {
   margin: 0;
 }

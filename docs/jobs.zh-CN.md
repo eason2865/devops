@@ -15,7 +15,7 @@ python3 scripts/runner.py bind 1 stack
 python3 scripts/runner.py bind 2 site --repository /path/to/site-repository
 ```
 
-接着在控制台触发构建。具有 `pipeline.view` 权限的项目成员可在执行记录中按任务实例查看日志，也能通过 `GET /openapi/projects/{id}/runs/{run_id}/logs` 读取。运行时有新输出约每 3 秒上报一次，控制台保留当前尝试每个任务实例的最后 16 KiB，并标明是否截断和结束。中断的阶段可能只留下最后一次快照，升级前的历史任务不会补采。
+接着在控制台触发构建。具有 `pipeline.view` 权限的项目成员可在执行记录中按任务实例查看日志，也能通过 `GET /openapi/projects/{id}/runs/{run_id}/logs` 读取。运行时有新输出约每 3 秒上报一次，控制台默认读取当前尝试每个任务实例的最后 16 KiB。若返回 extended 为真，可加 `?view=retained` 获取已保留的更早输出。每任务上限为 128 KiB，达到上限会额外丢弃开头的缓冲边界，避免显示不完整的凭据。用 `truncated` 判断前段是否截断，用 `complete` 判断最终上报是否完成。中断的阶段可能只留下最后一次快照，升级前的历史任务不会补采。
 
 操作机可等待指定运行并下载结果。日志命令从持久卷读取已完成任务的输出，每个任务保留最后 128 KiB，总量最多 1 MiB。控制台会屏蔽可识别的凭据格式，原始日志可能包含敏感信息。脚本应避免输出密钥。
 

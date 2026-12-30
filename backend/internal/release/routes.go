@@ -103,6 +103,11 @@ func list(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	if view == "mine" || view == "inbox" {
 		args = append(args, a.ID)
 	}
+	search, err := api.RecordFilter(r, "release_plan.id", "cd_name,environment_name,run_id,status,target,reason,review_note,image,artifact_digest", &args)
+	if err != nil {
+		return nil, err
+	}
+	filter += search
 	rows, err := tx.Query(r.Context(), "SELECT "+fields+" FROM release_plan WHERE project_id=$1 AND ($2::bigint IS NULL OR id<$2)"+filter+" ORDER BY release_plan.id DESC LIMIT 21", args...)
 	if err != nil {
 		return nil, err

@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { canLeavePipeline, clearPipelineDrafts } from './pipelineDrafts'
+import { clearListState } from './useListState'
 import Notice from './Notice.vue'
 import AccountMenu from './AccountMenu.vue'
 
@@ -131,6 +133,7 @@ watch(
 )
 function switchProject(event: Event) {
   const id = (event.target as HTMLSelectElement).value
+  ;(event.target as HTMLSelectElement).value = current.value?.id ?? ''
   if (!id) {
     void router.push('/projects')
     return
@@ -177,7 +180,11 @@ let activeRefresh: AbortController | undefined
 let channel: BroadcastChannel | undefined
 let timer: number
 
+let directoryAt = 0
 function clearIdentity() {
+  clearListState()
+  clearPipelineDrafts()
+  directoryAt = 0
   resetSession()
   expanded.value = ''
   me.value = undefined
@@ -187,7 +194,7 @@ function clearIdentity() {
   error.value = ''
 }
 
-async function refresh() {
+async function refresh(force = true) {
   activeRefresh?.abort()
   const controller = new AbortController()
   activeRefresh = controller
@@ -196,7 +203,35 @@ async function refresh() {
     const user = await request<User>('/me', { signal })
     if (signal.aborted) return
     if (me.value && user.id !== me.value.id) clearIdentity()
-    // Keep selection, search and recent history independent of list pagination.
+    const id = route.params.id
+    // Refresh permissions on the active project without walking every page of the directory.
+    if (
+      !force &&
+      me.value?.is_admin === user.is_admin &&
+      directoryAt &&
+      (id || Date.now() - directoryAt < 120000)
+    ) {
+      if (typeof id === 'string' && /^[1-9]\d*$/.test(id)) {
+        try {
+          const project = await request<Project>('/projects/' + id, { signal })
+          if (signal.aborted) return
+          const index = projects.value.findIndex((p) => p.id === id)
+          if (index < 0) projects.value.unshift(project)
+          else projects.value[index] = project
+          current.value = project
+        } catch (err) {
+          if (signal.aborted) return
+          if (!(err instanceof ApiError) || ![403, 404].includes(err.status)) throw err
+          current.value = undefined
+          projects.value = projects.value.filter((p) => p.id !== id)
+          directoryAt = 0
+        }
+      }
+      me.value = user
+      error.value = ''
+      return
+    }
+    // Keep selection and search independent of list pagination.
     const all: Project[] = []
     let cursor = ''
     do {
@@ -205,6 +240,7 @@ async function refresh() {
       all.push(...result.items)
       cursor = result.next_cursor
     } while (cursor)
+    directoryAt = Date.now()
     projects.value = all
     current.value = all.find((p) => p.id === route.params.id)
     me.value = user
@@ -234,6 +270,7 @@ async function signedIn() {
 }
 
 async function logout() {
+  if (!(await canLeavePipeline())) return
   activeRefresh?.abort()
   clearIdentity()
   loading.value = true
@@ -259,7 +296,7 @@ function accessChange(e: Event) {
 }
 
 function sync() {
-  if (!document.hidden && me.value && !activeRefresh) void refresh()
+  if (!document.hidden && me.value && !activeRefresh) void refresh(false)
 }
 watch(
   () => route.path,
@@ -268,7 +305,7 @@ watch(
     current.value = projects.value.find((p) => p.id === route.params.id)
     if (me.value?.is_admin && !projects.value.length && route.path === '/home') {
       void router.replace('/projects')
-    } else if (me.value) void refresh()
+    } else if (me.value) void refresh(false)
   },
 )
 onMounted(async () => {
@@ -282,6 +319,7 @@ onMounted(async () => {
   await refresh()
 })
 onUnmounted(() => {
+  clearListState()
   activeRefresh?.abort()
   resetSession()
   channel?.close()
@@ -458,7 +496,7 @@ onUnmounted(() => {
     </aside>
     <main id="content" tabindex="-1">
       <p v-if="error" class="error" role="alert">
-        {{ translateError(error) }} <button @click="refresh">{{ t('shell.retry') }}</button>
+        {{ translateError(error) }} <button @click="refresh()">{{ t('shell.retry') }}</button>
       </p>
       <section v-if="route.params.id && !current" class="card empty">
         <h2>{{ t('shell.unavailable') }}</h2>
@@ -486,7 +524,7 @@ onUnmounted(() => {
           :projects="eligible"
           :project="current"
           v-bind="route.meta.pick ? { pick: tool, pickName: label(trail) } : {}"
-          @refresh="refresh"
+          @refresh="refresh()"
         />
       </RouterView>
     </main>

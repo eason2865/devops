@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RecordLink from './RecordLink.vue'
+import { useSearchQuery } from './useSearchQuery'
 import { transientReadError, withSearch } from './usePages'
 import { useCursorPages } from './useCursorPages'
 import RunImages from './RunImages.vue'
@@ -45,8 +47,8 @@ const sources = useLocalPages(
   filters,
 )
 const artifacts = ref<Run[]>([])
-const history = useCursorPages()
-const query = ref('')
+const history = useCursorPages('records')
+const query = useSearchQuery(200)
 let timer: number | undefined
 const loading = ref(false)
 const error = ref('')
@@ -197,7 +199,7 @@ onBeforeUnmount(() => {
       </div>
       <article class="record artifact-heading" v-for="run in artifacts" :key="run.id">
         <div>
-          <strong><Package /> #{{ run.id }}</strong>
+          <strong><Package /> <RecordLink :project :record="run.id" /></strong>
           <small class="bundle-status">{{ run.pipeline_name }} · v{{ run.pipeline_version }}</small>
           <small v-if="run.template_ref === archiveRef" class="bundle-status">{{
             text('仅限 CI · 不可直接发布', 'CI only · No direct release')

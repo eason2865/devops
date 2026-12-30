@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"devops/internal/api"
+	"devops/internal/release/delivery"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -37,6 +38,7 @@ type inventoryRow struct {
 	ResourceID   string `json:"resource_id,omitempty"`
 	ResourceName string `json:"resource_name,omitempty"`
 	Target       string `json:"target,omitempty"`
+	DeliveryMode string `json:"delivery_mode,omitempty"`
 	Category     string `json:"category,omitempty"`
 	Namespace    string `json:"namespace"`
 }
@@ -172,9 +174,10 @@ func environments(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	}
 	ctx, project, id := r.Context(), r.PathValue("id"), r.PathValue("environment_id")
 	if r.Method == "GET" {
-		rows, err := tx.Query(ctx, `SELECT e.id::text,e.name,r.kind,r.address,e.version::text,e.enabled,e.resource_id::text AS resourceid,
- r.name AS resourcename,r.api_server AS server,r.ca_sha256 AS ca,e.target,coalesce(nullif(e.category,''),e.target) AS category,e.namespace
- FROM project_environment e JOIN project_resource r ON r.id=e.resource_id AND r.project_id=e.project_id WHERE e.project_id=$1 ORDER BY e.id DESC`, project)
+		rows, err := tx.Query(ctx, `SELECT e.id::text,e.name,res.kind,res.address,e.version::text,e.enabled,e.resource_id::text AS resourceid,
+ res.name AS resourcename,res.api_server AS server,res.ca_sha256 AS ca,e.target,coalesce(nullif(e.category,''),e.target) AS category,e.namespace,
+ `+delivery.EnvironmentModeSQL+` AS deliverymode
+ FROM project_environment e JOIN project_resource res ON res.id=e.resource_id AND res.project_id=e.project_id WHERE e.project_id=$1 ORDER BY e.id DESC`, project)
 		if err != nil {
 			return nil, err
 		}
@@ -213,6 +216,9 @@ func environments(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	}
 	if (kind == "kubernetes" && !namespacePattern.MatchString(in.Namespace)) || (kind == "vm" && in.Namespace != "") {
 		return nil, invalid
+	}
+	if kind == "vm" && in.Target == "production" && (id == "" || *in.Enabled) {
+		return nil, api.Fail(422, "unsupported_deployment", "生产通道仅支持 Kubernetes。VM 可用于非生产站点发布。")
 	}
 	var out string
 	if id == "" {

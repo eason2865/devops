@@ -56,6 +56,8 @@ function shortcuts(id: string) {
 }
 const directory = usePages<Entry>(
   () => '/admin/projects?' + new URLSearchParams({ q: query.value.trim() }),
+  undefined,
+  'directory',
 )
 const { loading, error: loadError } = directory
 let debounce: number
@@ -82,7 +84,12 @@ const matches = computed(() =>
     (p.name + ' ' + p.slug).toLowerCase().includes(query.value.trim().toLowerCase()),
   ),
 )
-const { pageRows, pageNumber, pageCount } = useLocalPages(() => matches.value, [query])
+const { pageRows, pageNumber, pageCount } = useLocalPages(
+  () => matches.value,
+  [query],
+  20,
+  'projects',
+)
 const filtered = computed<Entry[]>(() =>
   isDirectory.value ? directory.items.value : pageRows.value,
 )

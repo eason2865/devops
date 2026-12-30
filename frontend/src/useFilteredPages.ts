@@ -10,7 +10,7 @@ export function useFilteredPages<T>(base: string, filters: () => Record<string, 
     }
     return params.size ? base + '?' + params : base
   })
-  const pages = usePages<T>(() => url.value)
+  const pages = usePages<T>(() => url.value, undefined, base)
   let timer: number | undefined
   function refresh() {
     window.clearTimeout(timer)

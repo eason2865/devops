@@ -83,12 +83,28 @@ func list(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	var environment *int64
+	if values, ok := r.URL.Query()["environment_id"]; ok {
+		id, valid := positive(values[0])
+		if len(values) != 1 || !valid {
+			return nil, api.Fail(400, "invalid_id", "环境编号格式无效")
+		}
+		environment = &id
+	}
 	const size = 20
+	args := []any{r.PathValue("id"), before, size + 1, cd, ci, environment}
+	search, err := api.RecordFilter(r, "deployment_record.id", "release_id,run_id,status,target,action,detail,artifact_digest", &args)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(r.Context(), "SELECT "+fields+` FROM deployment_record
 		WHERE project_id=$1 AND ($2::bigint IS NULL OR id<$2)
-		AND ($4='' OR EXISTS(SELECT 1 FROM release_plan p WHERE p.project_id=deployment_record.project_id AND p.id=deployment_record.release_id AND coalesce(p.cd_id::text,'default')=$4))
+		AND (($4='' AND $6::bigint IS NULL) OR EXISTS(
+            SELECT 1 FROM release_plan p WHERE p.project_id=deployment_record.project_id AND p.id=deployment_record.release_id
+            AND ($4='' OR coalesce(p.cd_id::text,'default')=$4)
+            AND ($6::bigint IS NULL OR p.environment_id=$6)))
         AND ($5='' OR EXISTS(SELECT 1 FROM build_run b WHERE b.project_id=deployment_record.project_id AND b.id=deployment_record.run_id AND coalesce(b.pipeline_id::text,'default')=$5))
-        ORDER BY id DESC LIMIT $3`, r.PathValue("id"), before, size+1, cd, ci)
+        `+search+` ORDER BY id DESC LIMIT $3`, args...)
 	if err != nil {
 		return nil, err
 	}

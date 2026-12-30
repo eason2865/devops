@@ -1,6 +1,7 @@
 package build
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -17,16 +18,17 @@ import (
 )
 
 type pipeline struct {
-	ID          string      `json:"id"`
-	Name        string      `json:"name"`
-	Kind        string      `json:"kind"`
-	Version     int64       `json:"version,string"`
-	Stages      []string    `json:"stages"`
-	Groups      [][]string  `json:"groups"`
-	Branches    branchPlan  `json:"branches,omitempty"`
-	GroupNames  []string    `json:"group_names"`
-	TaskOptions taskOptions `json:"task_options"`
-	Archived    bool        `json:"archived"`
+	ID             string      `json:"id"`
+	Name           string      `json:"name"`
+	Kind           string      `json:"kind"`
+	Version        int64       `json:"version,string"`
+	Stages         []string    `json:"stages"`
+	Groups         [][]string  `json:"groups"`
+	Branches       branchPlan  `json:"branches,omitempty"`
+	GroupNames     []string    `json:"group_names"`
+	TaskOptions    taskOptions `json:"task_options"`
+	Archived       bool        `json:"archived"`
+	SourceRequired bool        `json:"source_required"`
 }
 
 func serial(stages []string) [][]string {
@@ -250,13 +252,17 @@ func selectPipeline(r *http.Request, tx pgx.Tx, id int64, template, selected str
 	}
 	p := defaultPipeline(template)
 	p.ID = selected
-	err := tx.QueryRow(r.Context(), `SELECT name,kind,version,stages,stage_groups,stage_branches,group_names,task_options FROM named_pipeline
-        WHERE project_id=$1 AND (kind IN ($2,'archive') OR EXISTS (SELECT FROM pipeline_source s WHERE s.project_id=$1 AND s.pipeline_id=$3)) AND id=$3 AND NOT archived FOR SHARE`, id, p.Kind, selected).
-		Scan(&p.Name, &p.Kind, &p.Version, &p.Stages, &p.Groups, &p.Branches, &p.GroupNames, &p.TaskOptions)
+	err := tx.QueryRow(r.Context(), `SELECT name,kind,version,stages,stage_groups,stage_branches,group_names,task_options,source_request IS NOT NULL FROM named_pipeline
+        WHERE project_id=$1 AND (kind IN ($2,'archive') OR source_request IS NOT NULL OR EXISTS (SELECT FROM pipeline_source s WHERE s.project_id=$1 AND s.pipeline_id=$3)) AND id=$3 AND NOT archived FOR SHARE`, id, p.Kind, selected).
+		Scan(&p.Name, &p.Kind, &p.Version, &p.Stages, &p.Groups, &p.Branches, &p.GroupNames, &p.TaskOptions, &p.SourceRequired)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return pipeline{}, api.Fail(404, "pipeline_unavailable", "流水线不存在或已归档")
 	}
 	return p, err
+}
+
+func sourceRequired() error {
+	return api.Fail(409, "source_required", "请先在流水线中完成独立源码绑定")
 }
 
 func invalidPipeline() error {
@@ -367,7 +373,7 @@ func configuration(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	return p, nil
 }
 
-const directoryColumns = "id::text,name,kind,version,stages,stage_groups,stage_branches,group_names,task_options,archived"
+const directoryColumns = "id::text,name,kind,version,stages,stage_groups,stage_branches,group_names,task_options,archived,source_request IS NOT NULL"
 
 func directory(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	id, _, source, err := authorize(r, tx, actor)
@@ -393,7 +399,7 @@ func directory(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 		items = append(items, p)
 	}
 	rows, err := tx.Query(r.Context(), "SELECT "+directoryColumns+` FROM named_pipeline n WHERE project_id=$1
-        AND (kind IN ($2,'archive') OR $3 OR EXISTS (SELECT FROM pipeline_source s WHERE s.project_id=$1 AND s.pipeline_id=n.id))
+        AND (kind IN ($2,'archive') OR $3 OR source_request IS NOT NULL OR EXISTS (SELECT FROM pipeline_source s WHERE s.project_id=$1 AND s.pipeline_id=n.id))
         AND archived=$3 AND id>$4 ORDER BY id LIMIT CASE WHEN $3 THEN 33 ELSE 96 END`, id, p.Kind, archived, cursor)
 	if err != nil {
 		return nil, err
@@ -419,19 +425,34 @@ func saveNamed(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 		return nil, api.Fail(403, "forbidden", "当前账号没有操作权限。")
 	}
 	var in struct {
-		Kind     string `json:"kind"`
-		Version  string `json:"version"`
-		Name     string `json:"name"`
-		Archived bool   `json:"archived"`
+		Kind     string          `json:"kind"`
+		Version  string          `json:"version"`
+		Name     string          `json:"name"`
+		Archived bool            `json:"archived"`
+		Source   json.RawMessage `json:"source"`
 		order
 	}
 	if err = api.Decode(r, &in); err != nil {
 		return nil, err
 	}
 	ctx := r.Context()
-	// Archiving can drop a source override. Serialize with admission and reruns
-	// before reading any binding, without upgrading a shared advisory lock.
-	if in.Archived {
+	var selection *sourceSelection
+	if in.Source != nil {
+		if r.Method != http.MethodPost {
+			return nil, invalidPipeline()
+		}
+		if api.IsExternal(r) || !slices.Contains(access, "project.manage") {
+			return nil, api.Fail(403, "forbidden", "当前账号没有仓库管理权限。")
+		}
+		decoder := json.NewDecoder(bytes.NewReader(in.Source))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&selection) != nil || selection == nil || selection.RepositoryID <= 0 || selection.Version <= 0 || !selection.remoteRef.valid() {
+			return nil, api.Fail(422, "invalid_input", "请检查仓库、版本和提交")
+		}
+	}
+	// Serialize binding changes with admission and reruns without upgrading
+	// a shared advisory lock.
+	if in.Archived || selection != nil {
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", -id); err != nil {
 			return nil, err
 		}
@@ -443,12 +464,14 @@ func saveNamed(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	p := defaultPipeline(source.Template)
 	pid := r.PathValue("pipeline_id")
 	create := r.Method == http.MethodPost
-	if p.Kind == "unbound" || create && (in.Version != "" || in.Archived) ||
+	if create && (in.Version != "" || in.Archived || p.Kind == "unbound" && selection == nil) ||
 		!create && (!validNumber(pid, 1) || !validNumber(in.Version, 1)) {
 		return nil, invalidPipeline()
 	}
 	if create {
-		if in.Kind == "archive" {
+		if selection != nil && validSourceKind(in.Kind) {
+			p = defaultPipeline("local-" + in.Kind + "@1")
+		} else if in.Kind == "archive" || p.Kind == "unbound" {
 			p = defaultPipeline("local-archive@1")
 		}
 	} else {
@@ -472,12 +495,12 @@ func saveNamed(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 		if in.Name != "" || in.Stages != nil || in.Groups != nil || in.Branches != nil || in.GroupNames != nil || in.TaskOptions != nil {
 			return nil, invalidPipeline()
 		}
-		if _, bound := source.overrides[pid]; bound {
+		if _, bound := source.overrides[pid]; bound || p.SourceRequired {
 			if err = checkSourceIdle(ctx, tx, id, pid); err != nil {
 				return nil, err
 			}
 		}
-		row = tx.QueryRow(ctx, `UPDATE named_pipeline SET archived=true,version=version+1
+		row = tx.QueryRow(ctx, `UPDATE named_pipeline SET archived=true,source_request=NULL,version=version+1
             WHERE project_id=$1 AND kind=$2 AND id=$3 AND version=$4 AND NOT archived
             RETURNING `+directoryColumns, id, p.Kind, pid, in.Version)
 	} else {
@@ -487,7 +510,11 @@ func saveNamed(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 			strings.IndexFunc(name, unicode.IsControl) >= 0 || !in.valid(p) {
 			return nil, invalidPipeline()
 		}
-		if !in.TaskOptions.available(source.extras) {
+		// A new independent source is validated against resolved pins by queueRepository.
+		if p.SourceRequired {
+			return nil, sourceRequired()
+		}
+		if selection == nil && !in.TaskOptions.available(source.extras) {
 			return nil, missingAlias()
 		}
 		if err = in.checkVariables(ctx, tx, id); err != nil {
@@ -502,15 +529,22 @@ func saveNamed(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 			if count >= 32 {
 				return nil, api.Fail(409, "pipeline_limit", "每种模板最多 32 条命名流水线")
 			}
-			row = tx.QueryRow(ctx, `INSERT INTO named_pipeline(project_id,kind,name,stages,stage_groups,group_names,task_options,stage_branches)
-                VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING `+directoryColumns, id, p.Kind, name, in.Stages, in.Groups, in.GroupNames, in.TaskOptions, in.Branches)
+			// Reserve the independent binding here. queueInitialSource writes
+			// only the validated selection before this transaction commits.
+			row = tx.QueryRow(ctx, `INSERT INTO named_pipeline(project_id,kind,name,stages,stage_groups,group_names,task_options,stage_branches,source_request)
+                VALUES($1,$2,$3,$4,$5,$6,$7,$8,CASE WHEN $9 THEN '{}'::jsonb END) RETURNING `+directoryColumns, id, p.Kind, name, in.Stages, in.Groups, in.GroupNames, in.TaskOptions, in.Branches, selection != nil)
 		} else {
 			row = tx.QueryRow(ctx, `UPDATE named_pipeline SET name=$5,stages=$6,stage_groups=$7,group_names=$8,task_options=$9,stage_branches=$10,version=version+1
                 WHERE project_id=$1 AND kind=$2 AND id=$3 AND version=$4 AND NOT archived
                 RETURNING `+directoryColumns, id, p.Kind, pid, in.Version, name, in.Stages, in.Groups, in.GroupNames, in.TaskOptions, in.Branches)
 		}
 	}
-	err = row.Scan(&p.ID, &p.Name, &p.Kind, &p.Version, &p.Stages, &p.Groups, &p.Branches, &p.GroupNames, &p.TaskOptions, &p.Archived)
+	err = row.Scan(&p.ID, &p.Name, &p.Kind, &p.Version, &p.Stages, &p.Groups, &p.Branches, &p.GroupNames, &p.TaskOptions, &p.Archived, &p.SourceRequired)
+	if err == nil && selection != nil {
+		if err = queueInitialSource(r, tx, actor, id, p.ID, *selection); err != nil {
+			return nil, err
+		}
+	}
 	if err == nil && p.Archived {
 		_, err = tx.Exec(ctx, "DELETE FROM pipeline_source WHERE project_id=$1 AND pipeline_id=$2", id, pid)
 	}

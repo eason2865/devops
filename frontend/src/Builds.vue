@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import ListPager from './ListPager.vue'
+import { inject } from 'vue'
+import { routeLocationKey } from 'vue-router'
 import { withSearch } from './usePages'
 import { useSearchQuery } from './useSearchQuery'
 import { useCursorPages } from './useCursorPages'
@@ -45,7 +47,19 @@ const expanded = ref(new Set<string>())
 function toggleDetails(id: string) {
   if (!expanded.value.delete(id)) expanded.value.add(id)
 }
+const route = inject(routeLocationKey, null)
+let inspected = ''
 watch(rows, (items) => {
+  const id = route?.query.inspect
+  if (
+    typeof id === 'string' &&
+    id !== inspected &&
+    route?.query.q === '#' + id &&
+    items.some((row) => row.id === id)
+  ) {
+    expanded.value.add(id)
+    inspected = id
+  }
   for (const id of expanded.value) {
     if (!items.some((row) => row.id === id)) expanded.value.delete(id)
   }
@@ -73,8 +87,8 @@ function shortRef(value: string) {
 const pipelines = ref<Pipeline[]>([])
 const selectedPipeline = ref('')
 const selected = computed(() => pipelines.value.find((item) => item.id === selectedPipeline.value))
-const history = useCursorPages()
-const query = useSearchQuery()
+const history = useCursorPages('records')
+const query = useSearchQuery(200)
 const error = ref('')
 const receipt = ref<{ id: string; canceled: boolean }>()
 const loading = ref(false)
@@ -395,7 +409,10 @@ onBeforeUnmount(() => {
         <StageStatus
           v-if="
             expanded.has(r.id) &&
-            (r.stages?.length || r.groups?.length || r.stage_status?.prepare || r.stage_status?.archive)
+            (r.stages?.length ||
+              r.groups?.length ||
+              r.stage_status?.prepare ||
+              r.stage_status?.archive)
           "
           :run="r"
           :path="path"
@@ -566,11 +583,24 @@ onBeforeUnmount(() => {
     @close="open = false"
   >
     <form @submit.prevent="run">
-      <p v-if="options && (!template || !source)" class="error" role="alert">
+      <p v-if="selected?.source_required" class="error" role="alert">
+        {{
+          label(
+            '独立源码尚未同步成功，请检查仓库和提交。|Independent sources are not ready. Check the repository and commit.',
+          )
+        }}
+        <RouterLink :to="path + '/pipelines?pipeline_id=' + selected.id">{{
+          label('查看流水线|View pipeline')
+        }}</RouterLink>
+      </p>
+      <p v-else-if="options && (!template || !source)" class="error" role="alert">
         {{ t('runs.noOptions') }}
       </p>
       <fieldset
-        v-if="options && (pipelines.length > 1 || (pipelines.length && template && source))"
+        v-if="
+          options &&
+          (pipelines.length > 1 || (pipelines.length && (!selected || (template && source))))
+        "
         :disabled="busy"
       >
         <label

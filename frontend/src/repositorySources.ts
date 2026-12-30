@@ -1,6 +1,11 @@
 import { label } from './navigation'
 import type { TemplateKind } from './stages'
 export type Revision = { ref: string; commit: string }
+export type SourceSelection = Revision & {
+  repository_id: string
+  version: string
+  extra_sources: (Revision & { repository_id: string; alias: string })[]
+}
 export type Settings = { name: string; url: string; kind: TemplateKind; enabled: boolean }
 export type Repository = Settings &
   Revision & {
@@ -42,6 +47,8 @@ export const failures: Record<string, string> = {
     '授权已撤销，请联系项目维护者。|Access revoked. Contact a project maintainer.',
   operation_timeout:
     '操作超时，请检查连接器后重试。|Operation timed out. Check the connector and retry.',
+  source_required:
+    '请先在流水线中完成独立源码绑定。|Complete the initial source sync in the pipeline first.',
   source_busy:
     '请等待项目中的构建完成后再同步。|Wait for active project builds to finish before syncing.',
   source_alias_missing:

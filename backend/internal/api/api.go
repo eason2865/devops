@@ -120,7 +120,7 @@ func execute(r *http.Request, env requestEnv, h Handler) (any, int, error) {
 		return nil, 0, err
 	}
 	op := r.Method + " " + r.URL.Path
-	if isExternal(r) {
+	if IsExternal(r) {
 		op = r.Method + " " + r.Context().Value(externalKey{}).(string)
 		if err := checkRules(r, tx); err != nil {
 			var denial *problem

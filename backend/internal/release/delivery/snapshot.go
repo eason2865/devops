@@ -39,9 +39,33 @@ const SnapshotSQL = `jsonb_build_object(
     'cd_path',cd_path,'cd_version',cd_version::text,'environment_id',coalesce(environment_id::text,''),
     'environment_name',coalesce(nullif(environment_name,''),target),'environment_version',environment_version::text)`
 
+// EnvironmentModeSQL mirrors the public production and staging drivers. The
+// operator still verifies live coordinates and credentials before deployment.
+const EnvironmentModeSQL = `CASE
+    WHEN e.target='production' AND res.kind='kubernetes' THEN 'image'
+    WHEN e.target='staging' AND res.kind='kubernetes' AND res.address='docker-desktop' AND e.namespace='devops' THEN 'stack'
+    WHEN e.target='staging' AND res.kind IN ('kubernetes','vm') THEN 'site'
+    ELSE 'unsupported' END`
+
+// All stages promote the same build. A production image may originate from
+// either build type, but stack and site require mutually exclusive archives.
+const PathModeSQL = `SELECT CASE
+    WHEN bool_or(mode='unsupported') OR (bool_or(mode='site') AND bool_or(mode='stack')) THEN 'unsupported'
+    WHEN bool_or(mode='stack') THEN 'stack'
+    WHEN bool_or(mode='site') THEN 'site'
+    ELSE 'image' END AS delivery_mode
+    FROM (SELECT ` + EnvironmentModeSQL + ` AS mode
+      FROM unnest(array_append(c.prerequisite_ids,c.environment_id)) AS step(id)
+      LEFT JOIN project_environment e ON e.project_id=c.project_id AND e.id=step.id
+      LEFT JOIN project_resource res ON res.project_id=e.project_id AND res.id=e.resource_id) path`
+
 const CurrentSQL = `SELECT 1 FROM cd_pipeline c JOIN project_environment e ON e.project_id=c.project_id AND e.id=release_plan.environment_id
     JOIN project_resource res ON res.project_id=e.project_id AND res.id=e.resource_id
+    CROSS JOIN LATERAL (` + PathModeSQL + `) policy
     WHERE c.project_id=release_plan.project_id AND c.id=release_plan.cd_id AND c.version=release_plan.cd_version
+      AND (policy.delivery_mode='image' OR (policy.delivery_mode IN ('site','stack') AND EXISTS(
+        SELECT 1 FROM build_run b WHERE b.project_id=release_plan.project_id AND b.id=release_plan.run_id
+          AND b.template_ref='local-'||policy.delivery_mode||'@1')))
       AND c.enabled AND res.enabled AND e.enabled AND e.id=release_plan.environment_id AND e.target=release_plan.target
       AND e.version=release_plan.environment_version
       AND (c.environment_id=e.id OR e.id=ANY(c.prerequisite_ids))

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, onBeforeUnmount } from 'vue'
+import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { GitBranch, Plus, Trash2, RefreshCw, FolderGit2 } from '@lucide/vue'
 import {
   ApiError,
@@ -10,7 +10,13 @@ import {
   type BuildOptions,
   type Project,
 } from './api'
-import { type Repository, type Revision, issue, refName } from './repositorySources'
+import {
+  type Repository,
+  type Revision,
+  type SourceSelection,
+  issue,
+  refName,
+} from './repositorySources'
 import { type Pipeline, templateNames } from './stages'
 import { label } from './navigation'
 import Modal from './Modal.vue'
@@ -25,42 +31,62 @@ type Directory = {
   items: Repository[]
   binding?: Binding | null
   binding_sha: string
+  source_required?: boolean
+  source_pending?: boolean
+  source_error?: string
+  source_request?: SourceSelection
 }
 type Draft = {
   repository: string
   branch: string
+  commit: string
   alias: string
   choices: Revision[]
   loading: boolean
 }
 const props = defineProps<{ project: Project; pipeline?: Pipeline; vertical?: boolean }>()
-const emit = defineEmits<{ aliases: [names: string[]]; synced: [] }>()
+const emit = defineEmits<{ aliases: [names: string[]]; synced: []; editing: [open: boolean] }>()
+const source = defineModel<SourceSelection>('source')
 const canManage = computed(
-  () =>
-    permits(props.project, 'project.manage') &&
-    !props.pipeline?.archived &&
-    props.pipeline?.id !== '',
+  () => permits(props.project, 'project.manage') && !props.pipeline?.archived,
 )
-const pid = props.pipeline?.id || 'default'
+const pid = props.pipeline?.id ?? 'default'
+const creating = pid === ''
 const projectPath = '/projects/' + props.project.id
 const remote = projectPath + '/repositories'
-const endpoint = remote + '?summary=true' + (pid === 'default' ? '' : '&pipeline_id=' + pid)
+const endpoint =
+  remote + '?summary=true' + (creating || pid === 'default' ? '' : '&pipeline_id=' + pid)
 const submit = mutation()
 const controller = new AbortController()
 const { signal } = controller
 const rows = ref<Repository[]>([])
-const selection = ref<Binding>()
-const snapshot = ref<BuildOptions['sources'][number]>()
-const inherited = ref(false)
+const binding = ref<Binding>()
+const required = ref(!!props.pipeline?.source_required)
+const requested = ref<SourceSelection>()
+const selection = computed(() => (creating ? source.value : requested.value) ?? binding.value)
+const fallback = ref<BuildOptions['sources'][number]>()
+const snapshot = computed(() => {
+  const b = selection.value
+  return b
+    ? { name: b.ref, ref: 'git@' + b.commit, extra_sources: b.extra_sources }
+    : fallback.value
+})
 const bindingSHA = ref('')
+const independent = ref(false)
+const inherited = computed(
+  () => pid !== 'default' && !required.value && (creating ? !source.value : !independent.value),
+)
 const open = ref(false)
+watch(open, (value) => emit('editing', value))
 const busy = ref(false)
-const waiting = ref('')
+const waiting = ref(false)
+const submitted = ref<SourceSelection>()
 const error = ref('')
 const drafts = ref<Draft[]>([])
 const reverting = ref(false)
 const get = (id: string) => rows.value.find((r) => r.id === id)
 const aliases = computed(() => snapshot.value?.extra_sources?.map((r) => r.alias) ?? [])
+watch(aliases, (names) => emit('aliases', names), { immediate: true })
 const revision = computed(() => {
   const commit = snapshot.value?.ref.replace(/^git@/, '').slice(0, 10)
   return selection.value ? refName(selection.value.ref) + ' · ' + commit : commit
@@ -77,28 +103,35 @@ const title = computed(() =>
 function message(e: unknown) {
   return e instanceof ApiError && e.code ? issue(e.code) : explain(e)
 }
-async function refresh() {
-  const info = await request<Directory>(endpoint, { signal })
-  rows.value = info.items
-  inherited.value = !info.binding && pid !== 'default'
-  const current = inherited.value
-    ? await request<Directory>(remote + '?summary=true', { signal })
-    : info
-  selection.value = current.binding || undefined
-  if (current.binding) {
-    const b = current.binding
-    snapshot.value = {
-      name: b.ref,
-      ref: 'git@' + b.commit,
-      sha: b.archive_sha,
-      extra_sources: b.extra_sources,
-    }
-  } else if (permits(props.project, 'pipeline.view')) {
+async function refresh(info?: Directory) {
+  const data = info ?? (await fetchDirectory())
+  rows.value = data.items
+  requested.value = data.source_request
+  required.value = !!data.source_required
+  independent.value = !!data.binding
+  const useProject = !creating && pid !== 'default' && !data.binding && !required.value
+  const current = useProject ? await request<Directory>(remote + '?summary=true', { signal }) : data
+  binding.value = current.binding || undefined
+  fallback.value = undefined
+  if (!current.binding && !required.value && permits(props.project, 'pipeline.view')) {
     const options = await request<BuildOptions>(projectPath + '/build_options', { signal })
-    snapshot.value = options.sources[0]
+    fallback.value = options.sources[0]
   }
-  emit('aliases', aliases.value)
-  return info.binding_sha ?? info.binding?.archive_sha ?? ''
+  if (required.value) {
+    if (data.source_pending) {
+      waiting.value = true
+      submitted.value = requested.value
+      schedulePoll()
+    } else {
+      error.value = issue(data.source_error || 'source_required')
+    }
+  } else if (props.pipeline?.source_required && binding.value) {
+    emit('synced')
+  }
+  return data.binding_sha ?? data.binding?.archive_sha ?? ''
+}
+function fetchDirectory() {
+  return request<Directory>(endpoint, { signal })
 }
 const selectable = (i: number) =>
   rows.value.filter(
@@ -110,6 +143,9 @@ const selectable = (i: number) =>
         r.kind === props.pipeline.kind) &&
       !drafts.value.some((d, j) => i !== j && d.repository === r.id),
   )
+const hasPrimary = computed(() =>
+  selectable(0).some((r) => r.ref_count > 0 && r.state !== 'pending'),
+)
 const valid = computed(() => {
   const a = drafts.value.slice(1).map((d) => d.alias)
   return (
@@ -125,10 +161,11 @@ const valid = computed(() => {
     )
   )
 })
-function add(b?: Binding | Source) {
+function add(b?: Binding | Source | SourceSelection) {
   drafts.value.push({
     repository: b?.repository_id || '',
     branch: b?.ref || '',
+    commit: b?.commit || '',
     alias: b && 'alias' in b ? b.alias : '',
     choices: [],
     loading: false,
@@ -145,7 +182,10 @@ async function refs(d: Draft, keep = false) {
     if (id !== d.repository) return
     if (!row || row.version !== get(id)?.version) throw new Error(issue('repository_changed'))
     d.choices = row.refs
-    if (!row.refs.some((v) => v.ref === d.branch)) d.branch = ''
+    if (keep && d.branch && !row.refs.some((v) => v.ref === d.branch && v.commit === d.commit)) {
+      d.branch = ''
+      error.value = issue('ref_changed')
+    }
   } catch (e) {
     if (!signal.aborted) error.value = message(e)
   } finally {
@@ -163,6 +203,7 @@ async function edit() {
     // Freeze the explicit target at form open. Polling or showing an inherited
     // checkout must never advance this precondition behind the user's back.
     bindingSHA.value = await refresh()
+    if (waiting.value) return
     add(selection.value)
     for (const extra of selection.value?.extra_sources ?? []) add(extra)
     if (canManage.value) await Promise.all(drafts.value.map((d) => refs(d, true)))
@@ -173,24 +214,47 @@ async function edit() {
   }
 }
 let timer: number | undefined
+function schedulePoll() {
+  window.clearTimeout(timer)
+  if (!signal.aborted) timer = window.setTimeout(poll, 2000)
+}
+function matches(actual: Binding, expected: SourceSelection) {
+  return (
+    actual.repository_id === expected.repository_id &&
+    actual.ref === expected.ref &&
+    actual.commit === expected.commit &&
+    actual.extra_sources.length === expected.extra_sources.length &&
+    expected.extra_sources.every((e) =>
+      actual.extra_sources.some(
+        (a) =>
+          a.alias === e.alias &&
+          a.repository_id === e.repository_id &&
+          a.ref === e.ref &&
+          a.commit === e.commit,
+      ),
+    )
+  )
+}
 async function poll() {
   try {
-    const result = await request<Directory>(endpoint, { signal })
-    const row = result.items.find((r) => r.id === waiting.value)
-    if (row?.state === 'pending') {
-      timer = window.setTimeout(poll, 2000)
+    const data = await fetchDirectory()
+    const expected = submitted.value
+    const row = data.items.find((r) => r.id === expected?.repository_id)
+    if (data.source_pending || (!data.source_required && row?.state === 'pending')) {
+      schedulePoll()
       return
     }
-    waiting.value = ''
-    await refresh()
-    if (!row || row.state !== 'succeeded' || row.operation !== 'sync' || !result.binding) {
-      error.value = issue(row?.error || 'repository_changed')
+    await refresh(data)
+    waiting.value = false
+    if (data.source_required || !data.binding || (expected && !matches(data.binding, expected))) {
+      error.value ||= issue(row?.error || 'source_changed')
+      if (open.value && data.source_required && canManage.value) await edit()
       return
     }
     open.value = false
-    emit('synced')
+    if (!props.pipeline?.source_required) emit('synced')
   } catch (e) {
-    waiting.value = ''
+    waiting.value = false
     error.value = message(e)
   }
 }
@@ -199,12 +263,17 @@ async function save() {
   busy.value = true
   error.value = ''
   try {
-    if (reverting.value && selection.value) {
+    if (reverting.value && creating) {
+      source.value = undefined
+      open.value = false
+      return
+    }
+    if (reverting.value && binding.value) {
       await submit(
         projectPath + '/pipelines/' + pid + '/source',
         undefined,
         'DELETE',
-        selection.value.archive_sha,
+        binding.value.archive_sha,
       )
       await refresh()
       open.value = false
@@ -214,23 +283,31 @@ async function save() {
     if (!valid.value) return
     const [primary, ...others] = drafts.value
     const selected = (d: Draft) => d.choices.find((x) => x.ref === d.branch)!
+    const choice: SourceSelection = {
+      repository_id: primary.repository,
+      version: get(primary.repository)!.version,
+      ...selected(primary),
+      extra_sources: others.map((d) => ({
+        repository_id: d.repository,
+        alias: d.alias,
+        ...selected(d),
+      })),
+    }
+    if (creating) {
+      source.value = choice
+      open.value = false
+      return
+    }
+    const { repository_id, ...payload } = choice
     await submit(
-      remote + '/' + primary.repository + '/sync',
-      {
-        version: get(primary.repository)!.version,
-        pipeline_id: pid,
-        ...selected(primary),
-        extra_sources: others.map((d) => ({
-          repository_id: d.repository,
-          alias: d.alias,
-          ...selected(d),
-        })),
-      },
+      remote + '/' + repository_id + '/sync',
+      { ...payload, pipeline_id: pid },
       'POST',
       bindingSHA.value,
     )
-    waiting.value = primary.repository
-    timer = window.setTimeout(poll, 1000)
+    submitted.value = choice
+    waiting.value = true
+    schedulePoll()
   } catch (e) {
     error.value = message(e)
   } finally {
@@ -241,7 +318,7 @@ onMounted(async () => {
   if (!props.pipeline) return
   busy.value = true
   try {
-    await refresh()
+    bindingSHA.value = await refresh()
   } catch (e) {
     error.value = message(e)
   } finally {
@@ -270,7 +347,9 @@ onBeforeUnmount(() => {
     >
     <span class="source-name">
       <strong>{{ name }}</strong>
-      <small v-if="error">{{ label('加载失败，点击重试|Load failed · Retry') }}</small>
+      <small v-if="error">{{
+        label(required ? '待绑定 · 点击查看|Binding required · Details' : '点击查看问题|View issue')
+      }}</small>
       <small v-else-if="waiting">{{ label('同步中…|Syncing…') }}</small>
       <small v-else-if="revision">{{ revision }}</small>
     </span>
@@ -280,11 +359,15 @@ onBeforeUnmount(() => {
     <span class="configure"
       >{{
         label(
-          inherited
-            ? '继承项目|Inherited'
-            : pid === 'default'
-              ? '项目默认|Project default'
-              : '独立绑定|Independent',
+          required
+            ? '待绑定|Unbound'
+            : creating && source
+              ? '已选择|Selected'
+              : inherited
+                ? '继承项目|Inherited'
+                : pid === 'default'
+                  ? '项目默认|Project default'
+                  : '独立绑定|Independent',
         )
       }}
       · {{ label(canManage ? '配置|Edit' : '查看|View') }}</span
@@ -297,9 +380,11 @@ onBeforeUnmount(() => {
     <p class="hint">
       {{
         label(
-          pid === 'default'
-            ? '项目源码供默认流水线和未单独绑定的 CI 使用。|Project sources apply to the default and all inheriting pipelines.'
-            : '此配置只影响当前 CI，已完成的构建保留原提交。|Only this CI changes. Previous runs keep their pinned commits.',
+          creating
+            ? '选择各仓库的分支或标签。保存流水线后同步源码，不会改变项目默认绑定。|Choose a branch or tag for each repository. Saving the pipeline syncs these sources without changing the project default.'
+            : pid === 'default'
+              ? '项目源码供默认流水线和未单独绑定的 CI 使用。|Project sources apply to the default and all inheriting pipelines.'
+              : '此配置只影响当前 CI，已完成的构建保留原提交。|Only this CI changes. Previous runs keep their pinned commits.',
         )
       }}
     </p>
@@ -314,7 +399,7 @@ onBeforeUnmount(() => {
       <p v-if="pipeline?.id === ''">
         {{
           label(
-            '新建时继承项目源码。保存后可为此 CI 单独配置仓库。|New pipelines inherit project sources. Save first to configure independent repositories.',
+            '新建时继承项目源码。独立选择仓库需要项目管理权限。|New pipelines inherit project sources. Managing independent repositories requires project management permission.',
           )
         }}
       </p>
@@ -328,7 +413,7 @@ onBeforeUnmount(() => {
         <code>{{ s }}</code>
       </p>
     </template>
-    <template v-else-if="!rows.length && !busy">
+    <template v-else-if="!rows.length && !busy && !(creating && source)">
       <p>
         {{
           label(
@@ -336,6 +421,9 @@ onBeforeUnmount(() => {
           )
         }}
       </p>
+      <RouterLink :to="remote" target="_blank" rel="noopener">{{
+        label('打开仓库管理|Open repositories')
+      }}</RouterLink>
     </template>
     <form v-else @submit.prevent="save">
       <p v-if="reverting">
@@ -346,7 +434,17 @@ onBeforeUnmount(() => {
         }}
       </p>
       <fieldset v-else :disabled="busy">
-        <p v-if="!selection && snapshot" class="hint">
+        <p v-if="!hasPrimary && !busy" class="hint">
+          {{
+            label(
+              '请确认有可用的主仓库，已启用并完成连接测试。|Enable a compatible primary repository and test the connection.',
+            )
+          }}
+          <RouterLink :to="remote" target="_blank" rel="noopener">{{
+            label('打开仓库管理|Open repositories')
+          }}</RouterLink>
+        </p>
+        <p v-if="!selection && snapshot && !creating" class="hint">
           {{
             label(
               '当前为操作机快照。同步后将改用下列远程仓库。|This is an operator snapshot. Syncing replaces it with the repositories below.',
@@ -431,7 +529,8 @@ onBeforeUnmount(() => {
       <footer class="actions">
         <button
           type="button"
-          v-if="!inherited && pid !== 'default' && selection && !reverting"
+          v-if="!inherited && pid !== 'default' && !required && selection && !reverting"
+          :disabled="busy"
           @click="reverting = true"
         >
           {{ label('恢复继承|Use project sources') }}
@@ -445,12 +544,25 @@ onBeforeUnmount(() => {
         </button>
         <button class="primary" :disabled="busy || (!reverting && !valid)">
           <RefreshCw />{{
-            label(reverting ? '确认解除|Remove binding' : '同步并绑定|Sync and bind')
+            label(
+              reverting
+                ? '确认解除|Remove binding'
+                : creating
+                  ? '应用到画布|Apply to canvas'
+                  : required
+                    ? '重新同步|Retry sync'
+                    : '同步并绑定|Sync and bind',
+            )
           }}
         </button>
       </footer>
     </form>
-    <button type="button" v-if="error && !waiting" :disabled="busy" @click="edit">
+    <button
+      type="button"
+      v-if="(error || (canManage && !hasPrimary)) && !waiting"
+      :disabled="busy"
+      @click="edit"
+    >
       {{ label('重新加载|Reload') }}
     </button>
   </Modal>

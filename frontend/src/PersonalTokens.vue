@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useListValue } from './useListState'
 import ListPager from './ListPager.vue'
 import CellText from './CellText.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
@@ -20,8 +21,8 @@ interface Token {
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ me: User }>()
 const endpoint = '/me/tokens'
-const query = ref(''),
-  status = ref('')
+const query = useListValue<string>('query', ''),
+  status = useListValue<string>('status', '')
 const list = useFilteredPages<Token>(endpoint, () => ({ q: query.value, status: status.value }))
 const { items, loading, error } = list
 const mode = ref<'edit' | 'new' | 'issued' | 'delete'>()

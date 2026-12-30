@@ -1,18 +1,36 @@
-import { computed, ref } from 'vue'
+import { useListState } from './useListState'
+import { computed, onMounted, ref } from 'vue'
 
 export type PageTarget = number | 'next' | 'previous' | 'refresh' | 'poll'
 
 // One cursor per reachable page. The last entry can be the next unvisited page.
 // A changed continuation invalidates later positions, never invent a final page.
-export function useCursorPages() {
+export function useCursorPages(key?: string) {
   const cursors = ref([''])
   const current = ref(1)
+  let restoring = false
+  if (key) {
+    const stored = useListState(key, () => ({
+      current: current.value,
+      cursors: [...cursors.value],
+    }))
+    if (stored) {
+      current.value = stored.current
+      cursors.value = stored.cursors
+      restoring = true
+      // Ignore only the synchronous reset performed by initial filter watchers.
+      onMounted(() => {
+        restoring = false
+      })
+    }
+  }
   const pageNumber = computed(() => current.value)
   const knownPages = computed(() => cursors.value.length)
   const cursor = computed(() => cursors.value[current.value - 1])
   const previous = computed(() => current.value > 1)
   const next = computed(() => cursors.value[current.value] || '')
   function reset() {
+    if (restoring) return
     current.value = 1
     cursors.value = ['']
   }
