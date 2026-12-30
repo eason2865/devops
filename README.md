@@ -88,7 +88,7 @@ Open **Quality reports → Coverage** to compare each task with the threshold sa
 
 ## Production CD workflow
 
-The built-in Kubernetes driver deploys a canary before updating the stable replicas. An internal build needs a passing artifact check and a registered image. An external image needs a valid permit. Both paths pin an OCI digest and require a reviewer other than the requester.
+For a production Kubernetes stage, choose **Rolling update** for one Deployment or **Canary** for two Deployments behind one Service. An internal build needs a passing artifact check and a registered image. An external image needs a valid permit. Both paths pin an OCI digest and require a reviewer other than the requester.
 
 ```mermaid
 sequenceDiagram
@@ -97,21 +97,25 @@ sequenceDiagram
     participant R as Reviewer
     participant D as Operator host
     participant K as Kubernetes
-    P->>A: Submit target and OCI digest
+    P->>A: Submit target, strategy and OCI digest
     R->>A: Review and approve
     D->>A: Validate target and claim approved plan
-    D->>K: Start canary
-    K-->>D: Pod readiness and service endpoints
-    opt Canary passes
-        D->>K: Promote, verify and scale down canary
+    alt Rolling update
+        D->>K: Update the image on one Deployment
+    else Canary
+        D->>K: Start and observe the canary
+        opt Canary passes
+            D->>K: Promote, verify and scale down canary
+        end
     end
-    opt Canary or stable verification fails
+    K-->>D: Pod readiness and service endpoints
+    opt Verification fails
         D->>K: Attempt rollback and verify
     end
     D->>A: Report outcome
 ```
 
-Prepare stable and canary Deployments behind one Service. The driver checks Pod readiness and service endpoints and attempts to restore the previous version if verification fails. After an interruption, retry the same command as the original publisher to reconcile live state and saved receipts. See [production rollouts and rollback](docs/production.zh-CN.md).
+Match the [operator configuration](backend/api/README.md#production-rollout-strategy) to the approved strategy. The driver checks Pod readiness and service endpoints and attempts to restore the previous version if verification fails. After an interruption, retry the same command as the original publisher to reconcile live state and saved receipts. See [production rollouts and rollback](docs/production.zh-CN.md).
 
 For staging, the `stack` driver updates DevOps on the local Docker Desktop cluster. The `site` driver can publish to a single VM through Ansible. Other site targets require a trusted adapter.
 
@@ -187,7 +191,7 @@ Administrators can create users and rotate sign-in credentials. Resetting a cred
 
 ## Release and upgrades
 
-Use an annotated tag for a reproducible source version. Release 1.8.0 requires migrations 001–045. Migration 045 adds optional [task coverage gates](backend/api/README.md#task-coverage-gates). Migration 044 stores per-task test results. Drain active builds and apply the new grants before rolling out the Job image and Worker together. Migration 043 stores one-off source selections and prevents their promotion. Upgrade the Job image and Worker before enabling task inputs in the API and console. Migration 039 stores CI branches and their run snapshots. Migration 040 adds environment categories, ordered CD stages and release path snapshots. Migration 041 records initial source requests for named pipelines. Migration 042 retains longer task logs for on-demand retrieval. Production requires Kubernetes. Reconfigure any incompatible CD pipelines before releasing.
+Use an annotated tag for a reproducible source version. Release 1.9.0 requires migrations 001–046. Migration 046 records the rollout strategy on production pipelines, releases and claims. Existing production records use canary. Migration 045 adds optional [task coverage gates](backend/api/README.md#task-coverage-gates). Migration 044 stores per-task test results. Drain active builds and apply the new grants before rolling out the Job image and Worker together. Migration 043 stores one-off source selections and prevents their promotion. Upgrade the Job image and Worker before enabling task inputs in the API and console. Migration 039 stores CI branches and their run snapshots. Migration 040 adds environment categories, ordered CD stages and release path snapshots. Migration 041 records initial source requests for named pipelines. Migration 042 retains longer task logs for on-demand retrieval. Production requires Kubernetes. Reconfigure any incompatible CD pipelines before releasing.
 
 Pause repository syncs and production releases during the upgrade. Update the console, all API replicas, worker, build Job toolchain, optional Git connector and production drivers together. Back up each operator’s production claim journal. Before upgrading, [rehearse a database restore](docs/operations.zh-CN.md#验证备份) and review the [migration notes](docs/migrations.zh-CN.md). On Docker Desktop, [back up delivery data](docs/operations.zh-CN.md#同时备份交付文件) with `python3 scripts/backup.py --include-delivery`. Back up secrets, images and external storage separately.
 

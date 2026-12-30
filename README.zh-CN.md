@@ -88,7 +88,7 @@ Go 测试、Node.js 测试和 Site 单元测试会自动上报。Shell、Python 
 
 ## CD 生产发布流程
 
-下图展示内置的 Kubernetes 灰度发布。内部构建需要通过制品复检并登记镜像，外部镜像需要有效许可。两条路径都固定镜像摘要，申请人不能审批自己的发布。
+Kubernetes 生产阶段支持两种策略。一个 Deployment 选择「滚动升级」，稳定组与金丝雀组共用一个 Service 时选择「金丝雀发布」。内部构建需要通过制品复检并登记镜像，外部镜像需要有效许可。两条路径都固定镜像摘要，申请人不能审批自己的发布。
 
 ```mermaid
 sequenceDiagram
@@ -97,21 +97,25 @@ sequenceDiagram
     participant R as 审批人
     participant D as 操作机
     participant K as Kubernetes
-    P->>A: 提交目标环境和镜像摘要
+    P->>A: 提交目标环境、发布策略和镜像摘要
     R->>A: 审核并批准
     D->>A: 核对目标并领取已批准的计划
-    D->>K: 启动灰度副本
-    K-->>D: 返回 Pod 就绪状态和服务端点
-    opt 灰度检查通过
-        D->>K: 更新稳定副本，验证后缩容灰度组
+    alt 滚动升级
+        D->>K: 更新单个 Deployment 的镜像
+    else 金丝雀发布
+        D->>K: 启动并观察金丝雀副本
+        opt 金丝雀检查通过
+            D->>K: 更新稳定副本，验证后缩容金丝雀组
+        end
     end
-    opt 灰度或稳定组验证失败
+    K-->>D: 返回 Pod 就绪状态和服务端点
+    opt 健康检查失败
         D->>K: 尝试恢复原版本并复核
     end
     D->>A: 上报操作结果
 ```
 
-生产驱动要求目标环境已配置共用一个 Service 的稳定组和灰度组。驱动检查 Pod 就绪状态和服务端点，失败时尝试恢复原版本。操作中断后，使用原发布账号重试原命令，先核对现场状态和已有回执。详见[生产发布与回退](docs/production.zh-CN.md)。
+操作机配置须与审批记录的发布策略一致。驱动检查 Pod 就绪状态和服务端点，失败时尝试恢复原版本。操作中断后，使用原发布账号重试原命令，先核对现场状态和已有回执。详见[生产发布与回退](docs/production.zh-CN.md)。
 
 预发布另有两条内置路径。`stack` 用于本机 Docker Desktop 上的 DevOps 自身，`site` 可通过 Ansible 发布到单台 VM。其他站点目标需要自行接入受信适配器。
 
@@ -176,7 +180,7 @@ python3 scripts/deliver.py 1 1 --rollback < "$PUBLISHER_TOKEN_FILE"
 | 任务 | 相关文档 |
 | --- | --- |
 | 接入项目 | [远程仓库与 GitHub 推送](docs/git.zh-CN.md) · [项目变量](docs/variables.zh-CN.md) · [流水线编排](docs/pipeline.zh-CN.md) |
-| 构建和发布 | [Job 执行与排查](docs/jobs.zh-CN.md) · [本机部署与运维](docs/operations.zh-CN.md) · [生产灰度与 VM 预发布](docs/production.zh-CN.md) |
+| 构建和发布 | [Job 执行与排查](docs/jobs.zh-CN.md) · [本机部署与运维](docs/operations.zh-CN.md) · [生产发布与 VM 预发布](docs/production.zh-CN.md) |
 | 扩展集成 | [OIDC 与 OCI 仓库](docs/integrations.zh-CN.md) · [Jenkins、Redis、S3、BuildKit、Harbor 与 Grafana](docs/tools.zh-CN.md) · [OpenAPI 与 MCP](backend/api/README.md) |
 
 在项目列表编辑项目可暂停新构建和重跑，已有任务继续执行。在「资源管理」登记集群和 VM，再到「发布中心 → 环境配置」绑定环境。导入 Kubeconfig 默认仅保存上下文名称，也可在浏览器中加密所选凭据。操作机私钥 `.local/k8s/secrets/deployment.pem` 应与数据库分开备份。
@@ -187,7 +191,7 @@ python3 scripts/deliver.py 1 1 --rollback < "$PUBLISHER_TOKEN_FILE"
 
 ## 版本与升级
 
-使用附注标签固定发布版本。1.8.0 对应数据库迁移 001 至 045。迁移 045 增加可选的任务覆盖率门禁。迁移 044 保存任务级测试结果。先排空构建并应用迁移和授权，再配套升级 Job 镜像和 Worker。迁移 043 保存临时构建的仓库引用并保护发布入口。启用任务产物传递前，请先升级 Job 镜像和 Worker，再更新 API 和控制台。迁移 039 保存 CI 分支和执行快照，040 增加环境分类、CD 阶段和发布路径快照。041 保存命名 CI 首次同步请求，042 为任务增加按需读取的扩展日志。生产环境仅支持 Kubernetes，已有不兼容的 CD 需要重新配置。
+使用附注标签固定发布版本。1.9.0 对应数据库迁移 001 至 046。迁移 046 保存生产 CD、申请与占用的发布策略，历史生产记录沿用金丝雀发布。迁移 045 增加可选的任务覆盖率门禁。迁移 044 保存任务级测试结果。先排空构建并应用迁移和授权，再配套升级 Job 镜像和 Worker。迁移 043 保存临时构建的仓库引用并保护发布入口。启用任务产物传递前，请先升级 Job 镜像和 Worker，再更新 API 和控制台。迁移 039 保存 CI 分支和执行快照，040 增加环境分类、CD 阶段和发布路径快照。041 保存命名 CI 首次同步请求，042 为任务增加按需读取的扩展日志。生产环境仅支持 Kubernetes，已有不兼容的 CD 需要重新配置。
 
 升级期间暂停仓库同步和生产发布，统一更新控制台、全部 API 副本、Worker、构建 Job 镜像、已启用的 Git 连接器和操作机发布驱动。备份各操作机的生产发布领取记录。升级前先[备份并演练恢复](docs/operations.zh-CN.md#验证备份)，再按[迁移手册](docs/migrations.zh-CN.md)的顺序升级。内置流程面向受信任的仓库与操作机。Docker Desktop 可[同时备份交付文件](docs/operations.zh-CN.md#同时备份交付文件)。密钥、镜像和外部存储另行备份。独立集群需自行提供数据库、证书、密钥和持久卷保障。
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Roll out one approved production image through an existing Kubernetes canary."""
+"""Roll out one approved production image using Kubernetes rolling or canary deployment."""
 import argparse
 import copy
 import fcntl
@@ -28,15 +28,21 @@ POD_REASONS = ('ErrImagePull', 'ImagePullBackOff', 'InvalidImageName', 'ErrImage
                'RunContainerError', 'OOMKilled', 'Unschedulable')
 
 
-def pod_issue(pods):
+def pod_ready(pod):
+    return any(c.get('type') == 'Ready' and c.get('status') == 'True'
+               for c in pod.get('status', {}).get('conditions', []))
+
+
+def pod_issue(pods, rolling=False):
     # Use only Kubernetes status codes, never raw messages or command output.
     for pod in pods:
         meta, status = pod['metadata'], pod.get('status', {})
-        role, name = meta.get('labels', {}).get('track'), meta.get('name', '')
+        role = 'stable' if rolling else meta.get('labels', {}).get('track')
+        name = meta.get('name', '')
         if (meta.get('deletionTimestamp') or role not in ('canary', 'stable') or
                 len(name) > 253 or not re.fullmatch(r'[a-z0-9][a-z0-9.-]*', name)):
             continue
-        if any(c.get('type') == 'Ready' and c.get('status') == 'True' for c in status.get('conditions', [])):
+        if pod_ready(pod):
             continue
         containers = status.get('initContainerStatuses', []) + status.get('containerStatuses', [])
         for container in containers:
@@ -69,9 +75,17 @@ def fingerprint(value):
 
 class Target:
     def __init__(self, config):
-        for key in ('namespace', 'stable', 'canary', 'container', 'service'):
-            require(re.fullmatch(NAME, config[key]), 'Invalid Kubernetes name: ' + key)
-        require(config['stable'] != config['canary'], 'Distinct Deployments required')
+        strategy = config.get('rollout_strategy', 'canary')
+        require(strategy in ('rolling', 'canary'), 'Invalid rollout strategy')
+        self.rolling = strategy == 'rolling'
+        for key in ('namespace', 'stable', 'container', 'service'):
+            require(re.fullmatch(NAME, config.get(key, '')), 'Invalid Kubernetes name: ' + key)
+        if self.rolling:
+            require('canary' not in config, 'Rolling deployment requires only the stable Deployment')
+            require('environment_id' in config, 'Rolling deployment requires a named environment')
+        else:
+            require(re.fullmatch(NAME, config.get('canary', '')) and config['stable'] != config['canary'],
+                    'Distinct Deployments required')
         require(re.fullmatch(r'[1-9][0-9]{0,18}', config['project']), 'Expected project ID')
         require(config['context'].strip(), 'Explicit kubectl context required')
         if 'environment_id' in config:
@@ -109,6 +123,8 @@ class Target:
         meta = obj['metadata']
         require(meta['namespace'] == self.config['namespace'] and meta['name'] == self.config[role],
                 'Kubernetes object does not match configured namespace and name')
+        if self.rolling:
+            require(not meta.get('deletionTimestamp'), 'Deployment or Service is being deleted')
 
     def container(self, deployment):
         containers = deployment['spec']['template']['spec']['containers']
@@ -134,6 +150,25 @@ class Target:
                 'Service must route only to ready Pods')
         return svc
 
+    def pinned_service(self, expected):
+        # Earlier canary journals pinned only the selector.
+        svc = self.service()
+        uid = svc['metadata']['uid']
+        require(expected == fingerprint([uid, svc['spec']]) or
+                (not self.rolling and expected == fingerprint([uid, svc['spec']['selector']])),
+                'Service changed')
+        return svc
+
+    def check_rolling(self, stable):
+        svc = self.service()
+        spec = stable['spec']
+        require(not spec.get('paused') and spec.get('strategy', {}).get('type') == 'RollingUpdate'
+                and spec.get('replicas', 0) > 0, 'Expected a live rolling Deployment')
+        require(spec['template']['metadata']['labels'].items() >= svc['spec']['selector'].items(),
+                'Service must select the configured Deployment')
+        self.validate(self.container(stable)[1]['image'])
+        return fingerprint([svc['metadata']['uid'], svc['spec']])
+
     def check_pair(self, stable, canary):
         svc = self.service()
         selector = svc['spec']['selector']
@@ -152,10 +187,14 @@ class Target:
     def operation(stable):
         return json.loads(stable['metadata'].get('annotations', {}).get(MARK, '{}'))
 
-    def patch(self, role, obj, changes):
+    def patch(self, role, obj, changes, *, service=None):
         # Deployment status writes also advance resourceVersion. Retry only
         # when the workload spec, object identity and journal are unchanged.
         for attempt in range(4):
+            if service is not None:
+                # The Deployment version cannot protect a separate Service.
+                # Recheck its identity immediately before every image switch attempt.
+                self.pinned_service(service)
             version = obj['metadata']['resourceVersion']
             check = dict(op='test', path='/metadata/resourceVersion', value=version)
             try:
@@ -187,7 +226,8 @@ class Target:
         if new['phase'] in ('promoting', 'restoring'):
             image = new['image'] if new['phase'] == 'promoting' else new['before']
             changes.append(dict(op='replace', path=f'/spec/template/spec/containers/{i}/image', value=image))
-        self.patch('stable', stable, changes)
+        route = new['service'] if self.rolling and new['phase'] == 'promoting' else None
+        self.patch('stable', stable, changes, service=route)
         print('Production', self.config['project'], new['release'], new['phase'], flush=True)
         return new
 
@@ -205,22 +245,48 @@ class Target:
                 dict(op='replace', path=f'/spec/template/spec/containers/{i}/image', value=image),
                 dict(op='replace', path='/spec/replicas', value=replicas)])
 
+    def rolling_pods_ready(self, deployment, selector, pods):
+        # Selectors and images alone cannot distinguish an unrelated workload.
+        # Follow the actual Pod -> ReplicaSet -> Deployment controller UIDs.
+        def controller(obj, kind):
+            return next((ref['uid'] for ref in obj['metadata'].get('ownerReferences', [])
+                         if ref.get('controller') and ref['kind'] == kind), None)
+
+        replicas = self.call('get', 'replicasets', '-l', selector)['items']
+        owned = {rs['metadata']['uid'] for rs in replicas if not rs['metadata'].get('deletionTimestamp')
+                 and controller(rs, 'Deployment') == deployment['metadata']['uid']}
+        return all(controller(pod, 'ReplicaSet') in owned and pod_ready(pod) for pod in pods)
+
+    def ready_endpoints(self):
+        slices = self.call('get', 'endpointslices', '-l', 'kubernetes.io/service-name=' + self.config['service'])
+        endpoints = set()
+        for item in slices['items']:
+            for ep in item.get('endpoints', []):
+                conditions, ref = ep.get('conditions', {}), ep.get('targetRef') or {}
+                if conditions.get('ready') is False:
+                    continue
+                # An unset Ready condition is an unknown, potentially live route.
+                if self.rolling and (conditions.get('ready') is not True or conditions.get('serving') is False
+                                     or conditions.get('terminating') or ref.get('kind') != 'Pod'
+                                     or ref.get('namespace') != self.config['namespace']):
+                    return None
+                if conditions.get('ready'):
+                    endpoints.add(ref.get('uid'))
+        return endpoints
+
     def healthy(self, state, active, previous=None):
-        svc = self.service()
+        svc = self.pinned_service(state['service'])
         labels = svc['spec']['selector']
-        # Earlier operation journals pinned only the selector. Preserve
-        # rollback for them, and bind new releases to the complete Service spec.
-        uid = svc['metadata']['uid']
-        require(state['service'] in (fingerprint([uid, svc['spec']]), fingerprint([uid, labels])),
-                'Service changed')
-        ready = self.call('get', 'endpointslices', '-l', 'kubernetes.io/service-name=' + self.config['service'])
-        endpoints = {ep.get('targetRef', {}).get('uid') for item in ready['items']
-                     for ep in item.get('endpoints', []) if ep.get('conditions', {}).get('ready')}
+        endpoints = self.ready_endpoints()
         verified = set()
         selector = ','.join(k + '=' + v for k, v in labels.items())
         pods = self.call('get', 'pods', '-l', selector)['items']
-        self.issue = pod_issue(pods)
-        for role in ('stable', 'canary'):
+        self.issue = pod_issue(pods, self.rolling)
+        if endpoints is None:
+            return False
+        pods = [p for p in pods if not p['metadata'].get('deletionTimestamp')]
+        roles = ('stable',) if self.rolling else ('stable', 'canary')
+        for role in roles:
             obj = self.get(role)
             require(self.identity(obj, role) == state[role], role + ' Deployment drifted')
             if role == 'stable':
@@ -240,8 +306,13 @@ class Target:
                 promoted = state['phase'] in ('promoting', 'report', 'done')
                 expected = state['image'] if promoted else state['before']
             require(self.container(obj)[1]['image'] == expected, role + ' image drifted')
-            serving = [p for p in pods if p['metadata']['labels'].get('track') == role
-                       and p['metadata']['uid'] in endpoints and not p['metadata'].get('deletionTimestamp')]
+            if self.rolling:
+                if len(pods) != desired or not self.rolling_pods_ready(obj, selector, pods):
+                    return False
+                serving = pods
+            else:
+                serving = [p for p in pods if p['metadata']['labels'].get('track') == role
+                           and p['metadata']['uid'] in endpoints]
             if len(serving) != desired:
                 return False
             for pod in serving:
@@ -282,6 +353,8 @@ def approved(client, target, release, *, recovery=False):
             'Approved production plan required')
     target.validate(plan.get('image', ''))
     config = target.config
+    require(plan.get('rollout_strategy', 'canary') == config.get('rollout_strategy', 'canary'),
+            'The approved rollout strategy does not match the trusted target')
     target.environment = check_environment(client, target.base, plan,
                       dict(kind='kubernetes', address=config['context'], namespace=config['namespace'],
                            environment_id=config.get('environment_id', '')), recovery=recovery)
@@ -311,8 +384,10 @@ def run(client, target, release, rollback=False):
 def target_id(state):
     # Include immutable Kubernetes identities and the original images. A
     # replacement workload must not inherit an interrupted operation.
-    return fingerprint({key: state[key] for key in
-                        ('scope', 'stable', 'canary', 'service', 'before', 'idle')})
+    keys = ('scope', 'stable', 'service', 'before')
+    # Preserve the exact pre-rolling claim hash for existing canaries.
+    keys += ('rollout_strategy',) if state.get('rollout_strategy') == 'rolling' else ('canary', 'idle')
+    return fingerprint({key: state[key] for key in keys})
 
 
 def local_operation(state, *, create=False, adopt=False):
@@ -349,16 +424,20 @@ def local_operation(state, *, create=False, adopt=False):
 
 def reserve(client, target, state, recovery=False):
     payload = dict(operation_id=state['key'], target_fingerprint=target_id(state), image=state['image'])
+    if state.get('rollout_strategy') == 'rolling':
+        payload['rollout_strategy'] = 'rolling'
     if recovery:
         payload['recovery_only'] = True
     # Use a fresh HTTP request key to recheck gates and previous receipts.
     result = client.call(target.base + '/releases/' + state['release'] + '/claim', payload, expect=201)
     require(result.get('operation_id') == state['key'] and
+            result.get('rollout_strategy', 'canary') == payload.get('rollout_strategy', 'canary') and
             result.get('target_fingerprint') == payload['target_fingerprint'], 'Invalid production claim')
 
 
 def execute(client, target, release, rollback, actor, plan):
     config = target.config
+    rolling = config.get('rollout_strategy') == 'rolling'
     stable = target.get('stable')
     state = target.operation(stable)
     scope = fingerprint(config)
@@ -368,19 +447,32 @@ def execute(client, target, release, rollback, actor, plan):
         require(eligible(plan), 'An eligible build or active external image permit is required')
         require(not any(d['release_id'] == release and d['target'] == 'production'
                         for d in client.entries(target.base + '/deployments')), 'Plan already executed')
-        canary = target.get('canary')
-        service = target.check_pair(stable, canary)
         before = target.container(stable)[1]['image']
         require(before != plan['image'], 'Approved image already running')
-        new = dict(phase='canary', claimed=True, scope=scope, actor=actor, project=config['project'],
-                   release=release, image=plan['image'], before=before, idle=target.container(canary)[1]['image'],
-                   stable=target.identity(stable, 'stable'), canary=target.identity(canary, 'canary'), service=service)
+        new = dict(claimed=True, scope=scope, actor=actor, project=config['project'], release=release,
+                   image=plan['image'], before=before, stable=target.identity(stable, 'stable'))
+        if rolling:
+            new.update(phase='preflight', rollout_strategy='rolling', service=target.check_rolling(stable))
+        else:
+            canary = target.get('canary')
+            new.update(phase='canary', service=target.check_pair(stable, canary),
+                       idle=target.container(canary)[1]['image'], canary=target.identity(canary, 'canary'))
         require(target.healthy(new, False, previous=state), 'Existing stable endpoints are unhealthy')
         new['key'] = local_operation(new, create=True)
         reserve(client, target, new)
+        if rolling:
+            # Revalidate both route ownership and the gate after reserving.
+            # The first write journals the operation and switches the image atomically.
+            current = approved(client, target, release)
+            require(eligible(current) and current['image'] == new['image'], 'Promotion gate revoked')
+            require(target.healthy(new, False, previous=state), 'Stable endpoints changed during reservation')
+            new['phase'] = 'promoting'
         state = target.advance(state, new)
     require(state['scope'] == scope and state['image'] == plan['image'] and state['actor'] == actor,
             'Use the original publisher and target configuration')
+    require(state.get('rollout_strategy', 'canary') == config.get('rollout_strategy', 'canary') and
+            (not rolling or (state.get('claimed') and state['phase'] != 'canary')),
+            'Operation does not match the rollout strategy')
     next_state = dict(state)
     if state.get('claimed'):
         require(local_operation(state) == state['key'], 'Another operator host owns this release')
@@ -423,7 +515,7 @@ def execute(client, target, release, rollback, actor, plan):
                 require(eligible(approved(client, target, release)), 'Quality gate revoked')
                 state = target.advance(state, dict(state, phase='promoting'))
             # A restart after draining the canary must not wait for it to reappear.
-            if target.get('canary')['spec']['replicas']:
+            if not rolling and target.get('canary')['spec']['replicas']:
                 target.wait(state, True)
                 target.scale_canary(state, False)
             target.wait(state, False, observe=True)
@@ -438,13 +530,16 @@ def execute(client, target, release, rollback, actor, plan):
     if state['phase'] == 'report':
         # Keep unknown HTTP outcomes pending. Reuse the same key on retry.
         try:
-            report(client, target, state, 'deploy', True, 'Canary and stable Service endpoints verified')
+            detail = ('Rolling update and Service endpoints verified' if rolling
+                      else 'Canary and stable Service endpoints verified')
+            report(client, target, state, 'deploy', True, detail)
         except GateRejected:
             state = target.advance(state, dict(state, phase='restoring', automatic=True))
         else:
             state = target.advance(state, dict(state, phase='done'))
     if state['phase'] == 'restoring':
-        target.scale_canary(state, False)
+        if not rolling:
+            target.scale_canary(state, False)
         target.wait(state, False)
         if state.get('aborted'):
             report(client, target, state, 'deploy', False, 'Rollout aborted by publisher. Previous version restored.')

@@ -9,6 +9,7 @@ import { useVisibleRefresh } from './useVisibleRefresh'
 import DeliveryFilters from './DeliveryFilters.vue'
 import { pipelineName } from './stages'
 import type { CDPipeline, DeliverySnapshot } from './CDPipelines.vue'
+import { rolloutLabel } from './rollout'
 import { ClipboardCheck, Plus, RefreshCw } from '@lucide/vue'
 import {
   ApiError,
@@ -395,6 +396,9 @@ async function save() {
       ? await submit<Release>(url + '/' + item.id + '/review', {
           decision: decision.value,
           note: comment.value.trim(),
+          ...(decision.value === 'approved' && item.rollout_strategy === 'rolling'
+            ? { rollout_strategy: item.rollout_strategy }
+            : {}),
         })
       : await submit<Release>(url, {
           ...(external.value
@@ -409,6 +413,9 @@ async function save() {
               }
             : {}),
           target: target.value,
+          ...(target.value === 'production' && chosen.value?.rollout_strategy === 'rolling'
+            ? { rollout_strategy: chosen.value.rollout_strategy }
+            : {}),
           ...(target.value === 'production' ? { image: chosenImage.value?.image } : {}),
           reason: comment.value.trim(),
         })
@@ -438,6 +445,11 @@ async function save() {
         refreshImages()
         formError.value = explain(err)
       }
+    } else if (err instanceof ApiError && err.code === 'strategy_mismatch') {
+      formError.value = text(
+        '请刷新审批页并核对生产发布策略。',
+        'Refresh the review page and verify the production rollout strategy.',
+      )
     } else if (err instanceof ApiError && err.code === 'delivery_changed') {
       close()
       await Promise.all([list.load(), choices.load()])
@@ -692,6 +704,8 @@ onBeforeUnmount(reset)
             <code>{{ item.artifact_digest }}</code>
           </dd>
           <template v-if="item.target === 'production'">
+            <dt>{{ text('发布策略', 'Rollout strategy') }}</dt>
+            <dd>{{ rolloutLabel(item.rollout_strategy) }}</dd>
             <dt>{{ text('生产镜像', 'Production image') }}</dt>
             <dd>
               <code>{{
@@ -788,6 +802,10 @@ onBeforeUnmount(reset)
             }}</code>
           </div>
           <div v-if="selected.target === 'production'">
+            <span
+              >{{ text('发布策略', 'Rollout strategy') }} ·
+              {{ rolloutLabel(selected.rollout_strategy) }}</span
+            ><br />
             <small>{{ text('生产镜像', 'Production image') }}</small><br />
             <code v-if="selected.image">{{ selected.image }}</code>
             <span v-else class="error">{{
@@ -963,6 +981,10 @@ onBeforeUnmount(reset)
               <option value="production">{{ environment('production') }}</option>
             </select>
           </label>
+          <span v-if="target === 'production'">
+            {{ text('发布策略', 'Rollout strategy') }} ·
+            {{ rolloutLabel(chosen?.rollout_strategy) }}
+          </span>
           <template v-if="target === 'production' && (external || runId)">
             <p v-if="!showImages && images.loading.value" role="status">{{ t('runs.loading') }}</p>
             <p v-else-if="!showImages && images.error.value" class="error" role="alert">

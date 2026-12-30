@@ -6,6 +6,7 @@ import { useDeliveryFilters } from './usePipelineFilter'
 import DeliveryFilters from './DeliveryFilters.vue'
 import { onBeforeUnmount, watch } from 'vue'
 import type { CDPipeline, DeliverySnapshot } from './CDPipelines.vue'
+import { rolloutLabel } from './rollout'
 import { pipelineName } from './stages'
 import { CircleCheck, CircleX, RefreshCw, Rocket } from '@lucide/vue'
 import type { Project } from './api'
@@ -156,13 +157,17 @@ onBeforeUnmount(() => {
         class="detail"
         :text="
           item.target === 'production'
-            ? label('生产|Production') + ' · ' + item.detail
+            ? label('生产|Production') +
+              ' · ' +
+              rolloutLabel(item.rollout_strategy) +
+              ' · ' +
+              item.detail
             : item.detail
         "
         :detail="
           [
             item.target === 'production'
-              ? label('生产|Production')
+              ? label('生产|Production') + ' · ' + rolloutLabel(item.rollout_strategy)
               : item.target === 'devops'
                 ? 'DevOps'
                 : label('静态站点|Static site'),

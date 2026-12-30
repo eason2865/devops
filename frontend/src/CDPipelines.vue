@@ -1,4 +1,6 @@
 <script lang="ts">
+import type { RolloutStrategy } from './rollout'
+
 export interface Destination {
   id: string
   name: string
@@ -6,6 +8,7 @@ export interface Destination {
   target: 'staging' | 'production'
 }
 export interface CDPipeline {
+  rollout_strategy?: RolloutStrategy
   delivery_mode?: 'site' | 'stack' | 'image' | 'unsupported'
   destinations?: Destination[]
   id: string
@@ -19,6 +22,7 @@ export interface CDPipeline {
   ready: boolean
 }
 export interface DeliverySnapshot {
+  rollout_strategy?: RolloutStrategy
   cd_path?: Destination[]
   source?: 'build' | 'external'
   permit_id?: string
@@ -43,6 +47,7 @@ import {
   Trash2,
   CirclePower,
   ClipboardList,
+  Copy,
   History,
   Pencil,
   Plus,
@@ -57,6 +62,7 @@ import ListPager from './ListPager.vue'
 import { usePages } from './usePages'
 import { t, translateError } from './i18n'
 import { label } from './navigation'
+import { rolloutLabel } from './rollout'
 import PipelineStart, { type PipelinePreset } from './PipelineStart.vue'
 import Modal from './Modal.vue'
 import AdminList from './AdminList.vue'
@@ -91,9 +97,14 @@ const filtered = computed(() =>
   items.value.filter(
     (item) =>
       (!status.value || status.value === state(item)) &&
-      [item.name, itinerary(item), item.target, environment(item.target), '#' + item.id].some((s) =>
-        s.toLowerCase().includes(search.value.trim().toLowerCase()),
-      ),
+      [
+        item.name,
+        itinerary(item),
+        item.target,
+        environment(item.target),
+        '#' + item.id,
+        item.target === 'production' ? rolloutLabel(item.rollout_strategy) : '',
+      ].some((s) => s.toLowerCase().includes(search.value.trim().toLowerCase())),
   ),
 )
 const { pageRows, pageNumber, pageCount } = useLocalPages(
@@ -105,6 +116,7 @@ function itinerary(item: CDPipeline) {
 }
 const starting = ref(false)
 const draft = ref<{ name: string; enabled: boolean }>()
+const strategy = ref<RolloutStrategy>()
 type Step = { key: number; id: string; target?: Environment['target'] }
 const steps = ref<Step[]>([])
 let serial = 0
@@ -114,6 +126,10 @@ function stage(id = '', target?: Step['target']): Step {
 function kindOf(step: Step) {
   return targets.items.value.find((e) => e.id === step.id)?.target ?? step.target
 }
+const production = computed(() => {
+  const last = steps.value.at(-1)
+  return !!last?.id && kindOf(last) === 'production'
+})
 function available(i: number) {
   const entry = steps.value[i]
   return targets.items.value.filter(
@@ -191,6 +207,7 @@ const valid = computed(() => {
     !!d &&
     !!d.name.trim() &&
     !incompatibility.value &&
+    (!production.value || !!strategy.value) &&
     !!steps.value.length &&
     steps.value.every(
       (step, index) =>
@@ -219,16 +236,21 @@ function reset() {
   saved.value = false
   submit = mutation()
 }
-function edit(item?: CDPipeline) {
+function edit(item?: CDPipeline, copy = false) {
   if (!canEdit.value) return
-  original.value = item
+  original.value = copy ? undefined : item
+  // Older API replicas omit this field even for a rolling production pipeline.
+  strategy.value = item?.target === 'production' ? item.rollout_strategy : 'canary'
   saved.value = false
+  const suffix = copy ? label(' 副本| copy') : ''
   draft.value = {
-    name: item?.name || '',
-
+    name: [...(item?.name ?? '')].slice(0, 64 - suffix.length).join('') + suffix,
     enabled: item?.enabled ?? true,
   }
-  if (item) steps.value = item.destinations?.map((e) => stage(e.id)) ?? [stage(item.environment_id)]
+  if (item)
+    steps.value = item.destinations?.length
+      ? item.destinations.map((e) => stage(e.id))
+      : [stage(item.environment_id)]
   void targets.load()
 }
 async function save(toggle?: CDPipeline) {
@@ -241,6 +263,7 @@ async function save(toggle?: CDPipeline) {
     : draft.value && {
         ...draft.value,
         environment_id: steps.value.at(-1)?.id,
+        ...(production.value ? { rollout_strategy: strategy.value } : {}),
         ...(steps.value.length > 1 || (original.value?.destinations?.length || 0) > 1
           ? { prerequisite_ids: steps.value.slice(0, -1).map((s) => s.id) }
           : {}),
@@ -366,7 +389,9 @@ onBeforeUnmount(reset)
           ><template v-if="(item.destinations?.length ?? 0) > 1"
             >{{ item.destinations?.length }} {{ label('个阶段|stages') }} · </template
           >{{ environment(item.target) }} · v{{ item.environment_version
-          }}<template v-if="item.delivery_mode">
+          }}<template v-if="item.target === 'production' && item.delivery_mode !== 'unsupported'">
+            · {{ rolloutLabel(item.rollout_strategy) }}</template
+          ><template v-else-if="item.delivery_mode">
             · {{ modeName(item.delivery_mode) }}</template
           ></small
         >
@@ -407,6 +432,16 @@ onBeforeUnmount(reset)
           @click="edit(item)"
         >
           <Pencil />
+        </button>
+        <button
+          v-if="canEdit"
+          class="text"
+          :disabled="busy"
+          :aria-label="label('复制|Copy') + ' ' + item.name"
+          :title="label('复制|Copy')"
+          @click="edit(item, true)"
+        >
+          <Copy />
         </button>
         <button
           v-if="canEdit && (item.enabled || item.delivery_mode !== 'unsupported')"
@@ -526,6 +561,29 @@ onBeforeUnmount(reset)
             '同一构建逐级申请、审批和部署。生产环境只能放在最后。|Request, approve and deploy the same build at each stage. Production must come last.',
           )
         }}</small>
+        <fieldset v-if="production && !incompatibility" class="strategy">
+          <legend>{{ label('生产发布策略|Production rollout') }}</legend>
+          <div>
+            <label v-for="mode in ['canary', 'rolling'] as const" :key="mode">
+              <input type="radio" name="rollout_strategy" v-model="strategy" :value="mode" required />
+              {{ rolloutLabel(mode) }}
+            </label>
+          </div>
+          <small v-if="!strategy" role="status">{{
+            label(
+              '未获取到原发布策略。请关闭后刷新列表，或明确选择策略。|The original strategy is unavailable. Close and refresh the list or select a strategy.',
+            )
+          }}</small>
+          <small v-else>{{
+            strategy === 'rolling'
+              ? label(
+                  '在单个 Deployment 上逐批替换 Pod。|Replace pods gradually on a single Deployment.',
+                )
+              : label(
+                  '先验证金丝雀 Deployment，再更新稳定版本。|Verify the canary Deployment before updating the stable one.',
+                )
+          }}</small>
+        </fieldset>
         <label class="enable"
           ><input type="checkbox" name="enabled" v-model="draft.enabled" />{{
             label('启用此流水线|Enable this pipeline')
@@ -597,7 +655,7 @@ onBeforeUnmount(reset)
 }
 
 .cd-list {
-  --columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(104px, 0.85fr) minmax(228px, 1fr);
+  --columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(104px, 0.85fr) minmax(256px, 1fr);
   --compact-columns: minmax(0, 1fr) auto;
   --compact-areas: 'name state' 'target target' 'actions actions';
 }
@@ -606,6 +664,15 @@ small {
   color: var(--muted);
   overflow-wrap: anywhere;
 }
+.strategy {
+  gap: 6px;
+}
+.strategy > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 20px;
+}
+.strategy label,
 .enable {
   display: flex;
   align-items: center;

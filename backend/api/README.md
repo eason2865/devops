@@ -44,7 +44,7 @@ Send `POST /api/projects/{id}/runs` with the saved `template_ref`, `source_ref`,
 
 The response pins the chosen commits. A pending run with `runtime_sources` and an empty `sha` is waiting for the connector. Poll using the run ID. Search by branch or tag using `q`. If a ref moved, probe again and confirm a new selection. A failed fetch never falls back to the saved sources. One-off runs cannot be rerun, registered as deployment images or released. To promote a change, sync the reviewed refs to the binding and run a regular build.
 
-Before enabling this flow, drain builds and apply migrations through 045 with updated grants. Upgrade the Job image, Worker and Git connector, then all API replicas and the UI. Never leave an older Worker consuming this queue. Allow for source archives on the delivery volume. When enabled, stack bundle retention reserves separate slots for regular and one-off builds.
+Before enabling this flow, drain builds and apply migrations through 046 with updated grants. Upgrade the Job image, Worker and Git connector, then all API replicas and the UI. Never leave an older Worker consuming this queue. Allow for source archives on the delivery volume. When enabled, stack bundle retention reserves separate slots for regular and one-off builds.
 
 ## Pipelines and sources
 
@@ -86,7 +86,7 @@ Read `GET /openapi/projects/{id}/coverage_reports` with `checks.view`. Migration
 
 ### Upgrading report collection
 
-Drain builds and apply migrations through 045 with updated grants. Deploy matching Job and Worker images, then update all API replicas and the console. Verify both report types with a new run. Earlier runs keep their original results without backfilling. A database backup includes both report tables and the restore check prints their counts. Before reverting to a version without coverage support, remove coverage settings from active pipelines and drain builds. Avoid rerunning builds with a saved coverage gate on older versions.
+Drain builds and apply migrations through 046 with updated grants. Deploy matching Job and Worker images, then update all API replicas and the console. Verify both report types with a new run. Earlier runs keep their original results without backfilling. A database backup includes both report tables and the restore check prints their counts. Before reverting to a version without coverage support, remove coverage settings from active pipelines and drain builds. Avoid rerunning builds with a saved coverage gate on older versions.
 
 ### Select a pipeline and run it
 
@@ -198,6 +198,23 @@ Use `POST /openapi/projects/{id}/cd_pipelines` to define an ordered path. For ex
 The final `environment_id` is required. Up to 99 distinct staging environments may precede it. The final ID cannot also be a prerequisite. Omit `prerequisite_ids` to create a single-environment pipeline. For `PATCH /openapi/projects/{id}/cd_pipelines/{cd_id}`, include the current `version`. Omitting the list preserves existing prerequisites. Sending `[]` clears them. A new CD version requires fresh deployment evidence.
 
 The `delivery_mode` on an environment or CD pipeline describes the required artifact. For a `stack` or `site` path, filter eligible builds with `runs?view=release&delivery_mode=site` or `delivery_mode=stack`. Production-only paths use `image`. An `unsupported` path is unavailable. Production requires Kubernetes and all non-production stages must accept the same artifact type. Incompatible configurations return `422 unsupported_deployment`. These checks do not test connectivity.
+
+### Production rollout strategy
+
+Apply migration 046 and upgrade all API replicas, Worker, console and operator scripts before enabling rolling updates. Pause production writes during the upgrade and reload open console tabs afterwards. Existing production records and the default pipeline use `canary`. Keep the original operator file unchanged for retries and rollbacks.
+
+Set `rollout_strategy` on a named CD pipeline ending in Kubernetes production. Omitting it on create selects `canary`. When editing an existing production pipeline, omission preserves the strategy. A strategy change creates a new CD revision. Repeat earlier promotions or obtain a permit for that revision.
+
+| Strategy | Trusted operator JSON | Requirements |
+| --- | --- | --- |
+| `rolling` | Set `"rollout_strategy": "rolling"`, set `stable` to the single Deployment name and omit `canary`. | The Service must route exclusively to this Deployment. The driver verifies Pod ownership through ReplicaSets. The Deployment controls surge and availability. |
+| `canary` | Set `stable` and `canary` to distinct Deployment names. The strategy field is optional. | Both groups share a Service. Set `track` to `stable` or `canary` in the corresponding selector and Pod labels. Start with zero canary replicas. |
+
+Use active RollingUpdate Deployments, at least one stable replica, HTTP readiness probes and images pinned by digest in the approved repository. Grant get and patch on the named Deployments, get on the Service and list on Pods and EndpointSlices in the target namespace. Rolling updates also require list on ReplicaSets. Pause competing writers.
+
+Copy the strategy into the production release request for both internal builds and permitted external images. Omit it for every staging request. Reviewers must check the snapshot and send `"rollout_strategy": "rolling"` when approving a rolling release. A missing or different strategy returns `409 strategy_mismatch`. Omit the field for rejections. Send the approved strategy on each production claim and verify the response before changing the cluster. Omission on a request or a legacy response means canary. A mismatched rolling request or claim returns 409. Receipts inherit the snapshot.
+
+Run `python3 scripts/production.py FILE PLAN < "$PUBLISHER_TOKEN_FILE"` on the trusted operator host with the [target JSON](../../docs/production.zh-CN.md#执行). Verification failure after the image change triggers an attempt to restore the original image. After interruption, retry with the same file, account, journal and plan. To revert a rollout, stop the first process and append `--rollback` to the command. Verify the original image and endpoints before resuming traffic management. Keep the upgraded driver for any pending rolling releases.
 
 ### Promote a build
 

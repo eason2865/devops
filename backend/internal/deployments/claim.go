@@ -13,8 +13,9 @@ import (
 )
 
 type reservation struct {
-	Operation   string `json:"operation_id"`
-	Fingerprint string `json:"target_fingerprint"`
+	Operation       string                     `json:"operation_id"`
+	Fingerprint     string                     `json:"target_fingerprint"`
+	RolloutStrategy delivery.RequestedStrategy `json:"rollout_strategy"`
 }
 
 var operationID = regexp.MustCompile("^[a-f0-9]{32}$")
@@ -30,18 +31,19 @@ type approval struct {
 	run, permit *int64
 	digest      string
 	legacy      bool
+	strategy    string
 }
 
 func lockApproval(r *http.Request, tx pgx.Tx, release, target, image string) (approval, error) {
 	var a approval
-	err := tx.QueryRow(r.Context(), `SELECT p.run_id,p.artifact_digest,p.permit_id,p.legacy_production
+	err := tx.QueryRow(r.Context(), `SELECT p.run_id,p.artifact_digest,p.permit_id,p.legacy_production,coalesce(p.rollout_strategy,'')
         FROM release_plan p LEFT JOIN build_run b ON b.project_id=p.project_id AND b.id=p.run_id
         WHERE p.project_id=$1 AND p.id=$2 AND p.status='approved'
             AND (p.permit_id IS NOT NULL OR (b.status='succeeded' AND b.artifact_digest=p.artifact_digest))
             AND ((p.target='staging' AND (($3='devops' AND b.template_ref='local-stack@1')
                 OR ($3='site' AND b.template_ref='local-site@1')))
                 OR (p.target='production' AND $3='production' AND p.image=$4))
-        FOR UPDATE OF p`, r.PathValue("id"), release, target, image).Scan(&a.run, &a.digest, &a.permit, &a.legacy)
+        FOR UPDATE OF p`, r.PathValue("id"), release, target, image).Scan(&a.run, &a.digest, &a.permit, &a.legacy, &a.strategy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return a, api.Fail(404, "not_found", "未找到与部署目标匹配的已批准制品")
 	}
@@ -80,7 +82,7 @@ func claim(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	if in.Recovery && !a.legacy {
+	if !in.RolloutStrategy.Matches(a.strategy) || in.Recovery && !a.legacy {
 		return nil, conflict()
 	}
 	var reported bool
@@ -95,20 +97,21 @@ func claim(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 			return nil, err
 		}
 	}
-	tag, err := tx.Exec(ctx, `INSERT INTO production_claim(project_id,release_id,operation_id,target_fingerprint,created_by,recovery_only)
- VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`, project, id, in.Operation, in.Fingerprint, actor.ID, in.Recovery)
+	tag, err := tx.Exec(ctx, `INSERT INTO production_claim(project_id,release_id,operation_id,target_fingerprint,created_by,recovery_only,rollout_strategy)
+ VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`, project, id, in.Operation, in.Fingerprint, actor.ID, in.Recovery, a.strategy)
 	if err != nil {
 		return nil, err
 	}
 	if tag.RowsAffected() == 0 {
 		var same bool
-		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM production_claim WHERE project_id=$1 AND release_id=$2 AND operation_id=$3 AND target_fingerprint=$4 AND created_by=$5 AND (NOT recovery_only OR $6))`, project, id, in.Operation, in.Fingerprint, actor.ID, in.Recovery).Scan(&same); err != nil {
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM production_claim WHERE project_id=$1 AND release_id=$2 AND operation_id=$3 AND target_fingerprint=$4 AND created_by=$5 AND (NOT recovery_only OR $6) AND rollout_strategy=$7)`, project, id, in.Operation, in.Fingerprint, actor.ID, in.Recovery, a.strategy).Scan(&same); err != nil {
 			return nil, err
 		}
 		if !same {
 			return nil, conflict()
 		}
 	}
+	in.RolloutStrategy = delivery.RequestedStrategy(a.strategy)
 	return in.reservation, nil
 }
 

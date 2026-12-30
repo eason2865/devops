@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DevOps Kubernetes API",
-    "version": "1.8.0",
+    "version": "1.9.0",
     "description": "通过 Kubernetes 的 web 服务访问控制台 API，默认使用 kubectl port-forward 转发至回环地址。独立集群使用 HTTPS 域名和 __Secure-devops 会话 Cookie。所有写请求使用 X-Requested-With，除会话登录和退出外，写请求都需提供幂等键。请求体最大 64 KiB。错误结构描述 Go API 响应，网关拦截请求时可能直接返回非 JSON 内容。"
   },
   "servers": [
@@ -1884,7 +1884,7 @@
           "Releases"
         ],
         "summary": "审批发布计划",
-        "description": "需要 release.approve 权限。不能审批本人提交的计划。仅可决定 pending 计划，已审批或被其他审批人抢先处理返回 409。批准时重验 CD 版本、环境、前序部署和构建质量或外部许可，驳回不受这些条件限制。审批不触发部署。未绑定镜像的历史生产申请只能驳回。",
+        "description": "需要 release.approve 权限。不能审批本人提交的计划。仅可决定 pending 计划，已审批或被其他审批人抢先处理返回 409。批准时重验 CD 版本、环境、前序部署和构建质量或外部许可，驳回不受这些条件限制。审批不触发部署。未绑定镜像的历史生产申请只能驳回。批准滚动升级必须回传申请中的 rollout_strategy，缺失或不匹配返回 409 strategy_mismatch。驳回时省略该字段。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -8843,6 +8843,14 @@
           },
           "permit_id": {
             "$ref": "#/components/schemas/Id"
+          },
+          "rollout_strategy": {
+            "type": "string",
+            "enum": [
+              "canary",
+              "rolling"
+            ],
+            "description": "仅生产阶段可指定，必须与所选 CD 的生产策略一致。rolling 必须显式传入。省略时按 canary 处理。默认 CD 只支持 canary。"
           }
         },
         "additionalProperties": false,
@@ -8863,6 +8871,9 @@
             "required": [
               "image"
             ]
+          },
+          "properties": {
+            "rollout_strategy": false
           }
         },
         "description": "默认使用已复检的项目构建。多环境发布需逐个环境申请。external 仅支持单环境的命名 CD，须匹配当前 Kubernetes 生产环境、流水线版本和许可的镜像摘要。",
@@ -8948,6 +8959,9 @@
                 },
                 "environment_version": {
                   "const": "0"
+                },
+                "rollout_strategy": {
+                  "const": "canary"
                 }
               }
             }
@@ -8970,9 +8984,29 @@
           },
           "note": {
             "$ref": "#/components/schemas/ReleaseText"
+          },
+          "rollout_strategy": {
+            "type": "string",
+            "enum": [
+              "canary",
+              "rolling"
+            ],
+            "description": "仅批准生产发布时可传入。滚动升级须明确传 rolling。省略按 canary 处理。"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "if": {
+          "required": [
+            "rollout_strategy"
+          ]
+        },
+        "then": {
+          "properties": {
+            "decision": {
+              "const": "approved"
+            }
+          }
+        }
       },
       "Release": {
         "type": "object",
@@ -9117,6 +9151,14 @@
           "permit_expires_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "rollout_strategy": {
+            "type": "string",
+            "enum": [
+              "canary",
+              "rolling"
+            ],
+            "description": "提交申请时固定的生产发布策略。非生产阶段省略。"
           }
         },
         "additionalProperties": false,
@@ -9510,6 +9552,14 @@
           "permit_expires_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "rollout_strategy": {
+            "type": "string",
+            "enum": [
+              "canary",
+              "rolling"
+            ],
+            "description": "对应发布申请的生产策略快照。非生产阶段省略。"
           }
         },
         "additionalProperties": false,
@@ -10697,6 +10747,14 @@
           },
           "enabled": {
             "type": "boolean"
+          },
+          "rollout_strategy": {
+            "type": "string",
+            "enum": [
+              "canary",
+              "rolling"
+            ],
+            "description": "仅当最终环境为 Kubernetes 生产环境时可指定。canary 使用稳定组和金丝雀组，rolling 只需一个 Deployment。生产环境省略时默认为 canary。"
           }
         },
         "additionalProperties": false
@@ -10728,6 +10786,14 @@
           },
           "version": {
             "$ref": "#/components/schemas/Id"
+          },
+          "rollout_strategy": {
+            "type": "string",
+            "enum": [
+              "canary",
+              "rolling"
+            ],
+            "description": "仅生产终点可指定。保持生产终点并省略时保留原策略，首次切换到生产环境时默认 canary。变更会更新 CD 版本。"
           }
         },
         "additionalProperties": false
@@ -10793,6 +10859,14 @@
               "unsupported"
             ],
             "description": "按当前内置驱动校验环境及整条晋级路径的制品类型。unsupported 无法发布。此字段不表示已验证网络连通性。"
+          },
+          "rollout_strategy": {
+            "type": "string",
+            "enum": [
+              "canary",
+              "rolling"
+            ],
+            "description": "仅生产终点返回。执行生产阶段时，申请及操作机的策略必须与此版本一致。"
           }
         },
         "additionalProperties": false
@@ -11473,6 +11547,14 @@
             "type": "string",
             "pattern": "^[a-f0-9]{64}$",
             "description": "绑定目标配置、工作负载和服务身份、原镜像的 SHA-256 指纹。"
+          },
+          "rollout_strategy": {
+            "type": "string",
+            "enum": [
+              "canary",
+              "rolling"
+            ],
+            "description": "核对本次占用的策略、操作 ID 和目标指纹后再写入集群。历史响应省略策略时只适用于 canary。"
           }
         },
         "additionalProperties": false
@@ -11505,6 +11587,14 @@
             "type": "boolean",
             "default": false,
             "description": "仅供升级前已批准但未上报的计划补办恢复占用，无法用于新增部署成功回执。"
+          },
+          "rollout_strategy": {
+            "type": "string",
+            "enum": [
+              "canary",
+              "rolling"
+            ],
+            "description": "必须与审批时的策略一致。滚动升级须显式传 rolling。省略按 canary 处理，含恢复操作。"
           }
         },
         "additionalProperties": false

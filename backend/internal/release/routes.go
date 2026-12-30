@@ -104,7 +104,7 @@ func list(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	if view == "mine" || view == "inbox" {
 		args = append(args, a.ID)
 	}
-	search, err := api.RecordFilter(r, "release_plan.id", "cd_name,environment_name,run_id,status,target,reason,review_note,image,artifact_digest", &args)
+	search, err := api.RecordFilter(r, "release_plan.id", "cd_name,environment_name,run_id,status,target,rollout_strategy,reason,review_note,image,artifact_digest", &args)
 	if err != nil {
 		return nil, err
 	}
@@ -141,16 +141,17 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 		return nil, err
 	}
 	var in struct {
-		Run                *string `json:"run_id"`
-		Source             string  `json:"source"`
-		Permit             *string `json:"permit_id"`
-		CD                 string  `json:"cd_id"`
-		CDVersion          string  `json:"cd_version"`
-		EnvironmentID      string  `json:"environment_id"`
-		EnvironmentVersion string  `json:"environment_version"`
-		Target             string  `json:"target"`
-		Image              *string `json:"image"`
-		Reason             string  `json:"reason"`
+		Run                *string                    `json:"run_id"`
+		Source             string                     `json:"source"`
+		Permit             *string                    `json:"permit_id"`
+		CD                 string                     `json:"cd_id"`
+		CDVersion          string                     `json:"cd_version"`
+		EnvironmentID      string                     `json:"environment_id"`
+		EnvironmentVersion string                     `json:"environment_version"`
+		Target             string                     `json:"target"`
+		RolloutStrategy    delivery.RequestedStrategy `json:"rollout_strategy"`
+		Image              *string                    `json:"image"`
+		Reason             string                     `json:"reason"`
 	}
 	if err := api.Decode(r, &in); err != nil {
 		return nil, err
@@ -158,6 +159,7 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	in.Reason = strings.TrimSpace(in.Reason)
 	external := in.Source == "external"
 	if !valid(in.Reason) || (in.Target != "staging" && in.Target != "production") ||
+		(in.Target != "production" && in.RolloutStrategy != "") ||
 		(in.Source != "" && in.Source != "build" && !external) ||
 		(external && (in.Target != "production" || in.Run != nil || in.Permit == nil || !positiveID(*in.Permit) || !positiveID(in.CD) || in.Image == nil)) ||
 		(!external && (in.Permit != nil || in.Run == nil || !positiveID(*in.Run))) {
@@ -179,6 +181,9 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 		return nil, err
 	}
 	if in.Target == "production" {
+		if !in.RolloutStrategy.Matches(destination.RolloutStrategy) {
+			return nil, delivery.Changed()
+		}
 		if in.Image == nil || len(*in.Image) > 512 || strings.ContainsRune(*in.Image, 0) {
 			return nil, api.Fail(422, "invalid_release", "请选择该构建已登记的生产镜像")
 		}
@@ -203,9 +208,9 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	// Let the partial unique indexes arbitrate concurrent submissions:
 	// named destinations use the environment ID, default ones the target.
 	p, err := scan(tx.QueryRow(r.Context(), `INSERT INTO release_plan(project_id,run_id,artifact_digest,target,reason,created_by,image,
- cd_id,cd_name,cd_version,environment_id,environment_name,environment_version,permit_id,cd_path)
- VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'default')::bigint,$9,$10,NULLIF($11,'')::bigint,$12,$13,$14,COALESCE(NULLIF($15::jsonb,'null'),'[]')) ON CONFLICT DO NOTHING RETURNING `+fields,
-		r.PathValue("id"), id, digest, in.Target, in.Reason, a.ID, in.Image, destination.CDID, destination.CDName, destination.CDVersion, destination.EnvironmentID, destination.EnvironmentName, destination.EnvironmentVersion, in.Permit, destination.Path))
+ cd_id,cd_name,cd_version,environment_id,environment_name,environment_version,permit_id,cd_path,rollout_strategy)
+ VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'default')::bigint,$9,$10,NULLIF($11,'')::bigint,$12,$13,$14,COALESCE(NULLIF($15::jsonb,'null'),'[]'),NULLIF($16,'')) ON CONFLICT DO NOTHING RETURNING `+fields,
+		r.PathValue("id"), id, digest, in.Target, in.Reason, a.ID, in.Image, destination.CDID, destination.CDName, destination.CDVersion, destination.EnvironmentID, destination.EnvironmentName, destination.EnvironmentVersion, in.Permit, destination.Path, destination.RolloutStrategy))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, api.Fail(409, "duplicate_plan", "该制品在此环境已有待审批计划")
 	}
@@ -217,8 +222,9 @@ func review(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 		return nil, err
 	}
 	var in struct {
-		Decision string `json:"decision"`
-		Note     string `json:"note"`
+		Decision        string                     `json:"decision"`
+		Note            string                     `json:"note"`
+		RolloutStrategy delivery.RequestedStrategy `json:"rollout_strategy"`
 	}
 	if err := api.Decode(r, &in); err != nil {
 		return nil, err
@@ -233,8 +239,10 @@ func review(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	var run, permit *int64
 	var state, digest string
 	var unbound bool
-	err := tx.QueryRow(r.Context(), `SELECT created_by,status,run_id,permit_id,artifact_digest,target='production' AND image IS NULL FROM release_plan
-		WHERE project_id=$1 AND id=$2 FOR UPDATE`, project, id).Scan(&creator, &state, &run, &permit, &digest, &unbound)
+	var strategy string
+	err := tx.QueryRow(r.Context(), `SELECT created_by,status,run_id,permit_id,artifact_digest,target='production' AND image IS NULL,
+        coalesce(rollout_strategy,'') FROM release_plan
+		WHERE project_id=$1 AND id=$2 FOR UPDATE`, project, id).Scan(&creator, &state, &run, &permit, &digest, &unbound, &strategy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, api.Fail(404, "not_found", "发布计划不存在或不可见")
 	}
@@ -247,7 +255,13 @@ func review(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	if state != "pending" {
 		return nil, api.Fail(409, "already_reviewed", "计划已审批，请刷新")
 	}
+	if in.RolloutStrategy != "" && (strategy == "" || in.Decision != "approved") {
+		return nil, api.Fail(422, "invalid_review", "仅批准生产发布时可确认发布策略")
+	}
 	if in.Decision == "approved" {
+		if strategy != "" && !in.RolloutStrategy.Matches(strategy) {
+			return nil, api.Fail(409, "strategy_mismatch", "请刷新审批页并核对生产发布策略")
+		}
 		if err := delivery.RequireCurrent(r.Context(), tx, project, id); err != nil {
 			return nil, err
 		}
@@ -262,8 +276,9 @@ func review(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 			return nil, err
 		}
 	}
-	p, err := scan(tx.QueryRow(r.Context(), `UPDATE release_plan SET status=$3,reviewed_by=$4,reviewed_at=clock_timestamp(),review_note=$5
- WHERE project_id=$1 AND id=$2 AND status='pending' RETURNING `+fields, project, id, in.Decision, a.ID, in.Note))
+	p, err := scan(tx.QueryRow(r.Context(), `UPDATE release_plan SET status=$3,reviewed_by=$4,reviewed_at=clock_timestamp(),review_note=$5,
+    confirmed_strategy=NULLIF($6,'')
+ WHERE project_id=$1 AND id=$2 AND status='pending' RETURNING `+fields, project, id, in.Decision, a.ID, in.Note, in.RolloutStrategy))
 	return p, err
 }
 

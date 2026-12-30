@@ -25,6 +25,7 @@ type cdPipeline struct {
 	EnvironmentName    string                 `json:"environment_name"`
 	EnvironmentVersion string                 `json:"environment_version"`
 	Target             string                 `json:"target"`
+	RolloutStrategy    string                 `json:"rollout_strategy,omitempty"`
 	DeliveryMode       string                 `json:"delivery_mode"`
 	Ready              bool                   `json:"ready"`
 }
@@ -35,7 +36,7 @@ const cdFields = `SELECT (
       FROM unnest(array_append(c.prerequisite_ids,c.environment_id)) WITH ORDINALITY s(id,pos)
       JOIN project_environment d ON d.project_id=c.project_id AND d.id=s.id
     ),c.id::text,c.name,c.version::text,c.enabled,
-    c.environment_id::text,e.name,e.version::text,e.target,policy.delivery_mode,
+    c.environment_id::text,e.name,e.version::text,e.target,coalesce(c.rollout_strategy,''),policy.delivery_mode,
     policy.delivery_mode<>'unsupported' AND c.enabled AND res.enabled AND e.enabled AND NOT EXISTS (
         SELECT 1 FROM unnest(c.prerequisite_ids) AS s(id)
         LEFT JOIN project_environment d ON d.project_id=c.project_id AND d.id=s.id
@@ -78,11 +79,12 @@ func cdSave(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 		}
 	}
 	var in struct {
-		Name          string   `json:"name"`
-		Environment   string   `json:"environment_id"`
-		Prerequisites []string `json:"prerequisite_ids"`
-		Enabled       *bool    `json:"enabled"`
-		Version       string   `json:"version"`
+		Name            string                     `json:"name"`
+		Environment     string                     `json:"environment_id"`
+		Prerequisites   []string                   `json:"prerequisite_ids"`
+		RolloutStrategy delivery.RequestedStrategy `json:"rollout_strategy"`
+		Enabled         *bool                      `json:"enabled"`
+		Version         string                     `json:"version"`
 	}
 	if err := api.Decode(r, &in); err != nil {
 		return nil, err
@@ -124,23 +126,29 @@ func cdSave(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	}
 	var count int
 	var mode string
+	var production bool
 	err := tx.QueryRow(ctx, `WITH c AS (SELECT $1::bigint AS project_id,$2::bigint AS environment_id,$3::bigint[] AS prerequisite_ids)
- SELECT count(*),(SELECT delivery_mode FROM c CROSS JOIN LATERAL (`+delivery.PathModeSQL+`) policy) FROM project_environment e
+ SELECT count(*),(SELECT delivery_mode FROM c CROSS JOIN LATERAL (`+delivery.PathModeSQL+`) policy),
+    count(*) FILTER (WHERE e.id=$2 AND e.target='production')>0 FROM project_environment e
  JOIN project_resource res ON res.project_id=e.project_id AND res.id=e.resource_id
  WHERE e.project_id=$1 AND (e.id=$2 OR (e.id=ANY($3::bigint[]) AND e.target='staging'))
- AND (NOT $4 OR (e.enabled AND res.enabled))`, project, in.Environment, prior, *in.Enabled).Scan(&count, &mode)
+ AND (NOT $4 OR (e.enabled AND res.enabled))`, project, in.Environment, prior, *in.Enabled).Scan(&count, &mode, &production)
 	if err != nil {
 		return nil, err
 	}
 	if count != len(prior)+1 {
 		return nil, delivery.Changed()
 	}
+	if !production && in.RolloutStrategy != "" {
+		return nil, api.Fail(422, "invalid_input", "仅生产环境可设置发布策略")
+	}
 	if mode == "unsupported" {
 		// Allow disabling an old path so its environments can be retired.
 		var retiring bool
 		if !create && !*in.Enabled {
 			err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM cd_pipeline WHERE project_id=$1 AND id=$2
-				AND environment_id=$3 AND prerequisite_ids=$4 AND enabled)`, project, r.PathValue("cd_id"), in.Environment, prior).Scan(&retiring)
+				AND environment_id=$3 AND prerequisite_ids=$4 AND enabled
+				AND ($5='' OR rollout_strategy=$5))`, project, r.PathValue("cd_id"), in.Environment, prior, in.RolloutStrategy).Scan(&retiring)
 			if err != nil {
 				return nil, err
 			}
@@ -151,16 +159,19 @@ func cdSave(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	}
 	var id int64
 	if create {
-		err = tx.QueryRow(ctx, `INSERT INTO cd_pipeline(project_id,name,environment_id,enabled,prerequisite_ids)
-            SELECT $1,$2,$3,$4,$5 WHERE (SELECT count(*) FROM cd_pipeline WHERE project_id=$1)<64
-            RETURNING id`, project, in.Name, in.Environment, *in.Enabled, prior).Scan(&id)
+		err = tx.QueryRow(ctx, `INSERT INTO cd_pipeline(project_id,name,environment_id,enabled,prerequisite_ids,rollout_strategy)
+            SELECT $1,$2,$3,$4,$5,NULLIF($6,'') WHERE (SELECT count(*) FROM cd_pipeline WHERE project_id=$1)<64
+            RETURNING id`, project, in.Name, in.Environment, *in.Enabled, prior, in.RolloutStrategy).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, api.Fail(409, "cd_limit", "每个项目最多 64 条发布流水线")
 		}
 	} else {
+		// A legacy edit keeps the strategy. The database clears it whenever
+		// the new final destination is not production.
 		err = tx.QueryRow(ctx, `UPDATE cd_pipeline SET name=$2,environment_id=$3,enabled=$4,prerequisite_ids=$7,
+            rollout_strategy=coalesce(NULLIF($8,''),rollout_strategy),
             version=version+1 WHERE project_id=$1 AND id=$5 AND version=$6
-            RETURNING id`, project, in.Name, in.Environment, *in.Enabled, r.PathValue("cd_id"), in.Version, prior).Scan(&id)
+            RETURNING id`, project, in.Name, in.Environment, *in.Enabled, r.PathValue("cd_id"), in.Version, prior, in.RolloutStrategy).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, delivery.Changed()
 		}
@@ -192,7 +203,11 @@ func resolveCD(r *http.Request, tx pgx.Tx, target, cd, version, environment, env
 		if environment != "" || version != "" && version != "0" || environmentVersion != "" && environmentVersion != "0" {
 			return s, delivery.Changed()
 		}
-		return delivery.Snapshot{CDID: "default", CDName: "Default", CDVersion: "0", EnvironmentVersion: "0"}, nil
+		s = delivery.Snapshot{CDID: "default", CDName: "Default", CDVersion: "0", EnvironmentVersion: "0"}
+		if target == "production" {
+			s.RolloutStrategy = "canary"
+		}
+		return s, nil
 	}
 	if !positiveID(cd) || !positiveID(version) || !positiveID(environmentVersion) {
 		return s, api.Fail(422, "invalid_release", "请检查构建、目标环境和发布理由")
@@ -243,7 +258,11 @@ func resolveCD(r *http.Request, tx pgx.Tx, target, cd, version, environment, env
 				return s, api.Fail(409, "promotion_required", "请先在前序环境按顺序成功部署同一构建")
 			}
 		}
-		return delivery.Snapshot{CDID: line.ID, CDName: line.Name, CDVersion: line.Version, EnvironmentID: d.ID, EnvironmentName: d.Name, EnvironmentVersion: d.Version, Path: line.Destinations}, nil
+		s = delivery.Snapshot{CDID: line.ID, CDName: line.Name, CDVersion: line.Version, EnvironmentID: d.ID, EnvironmentName: d.Name, EnvironmentVersion: d.Version, Path: line.Destinations}
+		if d.Target == "production" {
+			s.RolloutStrategy = line.RolloutStrategy
+		}
+		return s, nil
 	}
 	return s, delivery.Changed()
 }
