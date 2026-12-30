@@ -41,13 +41,17 @@ type repository struct {
 	State     string      `json:"state"`
 	Operation string      `json:"operation"`
 	Error     string      `json:"error"`
+	RefCount  int         `json:"ref_count"`
 	Refs      []remoteRef `json:"refs"`
 }
 
-const repositoryFields = `SELECT r.id,r.name,r.url,r.kind,r.enabled,r.version,
+const repositoryColumns = `SELECT r.id,r.name,r.url,r.kind,r.enabled,r.version,
  s.repository_id IS NOT NULL,coalesce(s.source_ref,''),coalesce(s.git_commit,''),
- r.state,r.operation,r.error,r.refs FROM project_repository r LEFT JOIN local_source s
+ r.state,r.operation,r.error,jsonb_array_length(r.refs),`
+const repositoryJoin = ` FROM project_repository r LEFT JOIN local_source s
  ON s.project_id=r.project_id AND s.repository_id=r.id WHERE r.project_id=$1`
+
+const repositoryFields = repositoryColumns + "r.refs" + repositoryJoin
 
 var remoteURL = regexp.MustCompile(`^https://[a-z0-9][a-z0-9.-]*[a-z0-9](/[a-zA-Z0-9_-][a-zA-Z0-9._-]*){2,}$`)
 
@@ -65,7 +69,20 @@ func repositories(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 		if !slices.Contains(g, "project.manage") && !slices.Contains(g, "pipeline.view") {
 			return nil, api.Fail(403, "forbidden", "没有仓库查看权限")
 		}
-		rows, err := tx.Query(ctx, repositoryFields+" ORDER BY r.id", project)
+		q := r.URL.Query()
+		if len(q["summary"]) > 1 || q.Has("summary") && q.Get("summary") != "true" && q.Get("summary") != "false" || len(q["repository_id"]) > 1 || q.Has("repository_id") && !validNumber(q.Get("repository_id"), 1) {
+			return nil, api.Fail(400, "invalid_query", "请检查仓库筛选条件")
+		}
+		query := repositoryFields
+		if q.Get("summary") == "true" {
+			query = repositoryColumns + "'[]'::jsonb" + repositoryJoin
+		}
+		args := []any{project}
+		if q.Has("repository_id") {
+			query += " AND r.id=$2"
+			args = append(args, q.Get("repository_id"))
+		}
+		rows, err := tx.Query(ctx, query+" ORDER BY r.id", args...)
 		if err != nil {
 			return nil, err
 		}

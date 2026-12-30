@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { CirclePower, Pencil, Plus, Search, Trash2 } from '@lucide/vue'
-import { ApiError, explain, mutation, permits, type Project } from './api'
+import { ApiError, explain, mutation, page, permits, type Project } from './api'
 import { t, translateError } from './i18n'
 import { label } from './navigation'
 import { templateNames, archiveNotice, type TemplateKind } from './stages'
@@ -22,6 +22,7 @@ type Repository = Settings &
     state: 'idle' | 'pending' | 'succeeded' | 'failed'
     operation: '' | 'probe' | 'sync'
     error: string
+    ref_count: number
     refs: Revision[]
   }
 type Action = 'add' | 'edit' | 'sync' | 'remove' | 'probe' | 'toggle'
@@ -29,7 +30,7 @@ const props = defineProps<{ project: Project; extraSources?: boolean }>()
 const emit = defineEmits<{ synced: [] }>()
 const endpoint = computed(() => '/projects/' + props.project.id + '/repositories')
 const manage = computed(() => permits(props.project, 'project.manage'))
-const list = usePages<Repository>(() => endpoint.value)
+const list = usePages<Repository>(() => endpoint.value + '?summary=true')
 const { items, loading, error } = list
 const query = ref('')
 const { pageRows, pageNumber, pageCount } = useLocalPages(() => {
@@ -116,6 +117,8 @@ const validURL = computed(() => {
   )
 })
 let send = mutation()
+let lookup: AbortController | undefined
+const fetching = ref(false)
 let epoch = 0
 let timer: number | undefined
 let binding: string | undefined
@@ -167,7 +170,34 @@ onBeforeUnmount(() => {
   reset()
   document.removeEventListener('visibilitychange', visible)
 })
+async function revisions(row: Repository) {
+  const controller = new AbortController()
+  lookup = controller
+  fetching.value = true
+  try {
+    const result = await page<Repository>(
+      endpoint.value + '?repository_id=' + row.id,
+      '',
+      controller.signal,
+    )
+    if (controller.signal.aborted) return
+    const current = result.items.find((item) => item.id === row.id)
+    if (!current || current.version !== row.version || !canSync(current)) {
+      message.value = issue('repository_changed')
+      void load()
+      return
+    }
+    selected.value = current
+  } catch (e) {
+    if (!controller.signal.aborted) message.value = explain(e)
+  } finally {
+    if (lookup === controller) fetching.value = false
+  }
+}
 function close() {
+  lookup?.abort()
+  lookup = undefined
+  fetching.value = false
   mode.value = undefined
   selected.value = undefined
   revision.value = message.value = ''
@@ -182,6 +212,7 @@ function edit(action: Action, row?: Repository) {
     kind: row?.kind ?? 'site',
     enabled: row?.enabled ?? true,
   }
+  if (action === 'sync' && row && !row.refs.length) void revisions(row)
   if (action === 'toggle' || action === 'probe') void save(action)
   else mode.value = action
 }
@@ -189,7 +220,7 @@ function canSync(row: Repository) {
   // A failed probe may still carry the references from a previous connection.
   return (
     row.enabled &&
-    !!row.refs?.length &&
+    (row.ref_count ?? row.refs.length) > 0 &&
     row.state !== 'pending' &&
     !(row.operation === 'probe' && row.state === 'failed') &&
     row.error !== 'ref_changed' &&
@@ -313,7 +344,7 @@ async function save(action: Action) {
             :text="refName(row.ref)"
             :detail="row.ref + ' · ' + row.commit"
           />
-          <span v-else>{{ row.refs?.length || 0 }} {{ label('个引用|refs') }}</span>
+          <span v-else>{{ row.ref_count ?? row.refs.length }} {{ label('个引用|refs') }}</span>
           <small
             >{{ templateNames[row.kind] }} <code>{{ row.commit?.slice(0, 10) }}</code></small
           >
@@ -432,7 +463,8 @@ async function save(action: Action) {
           <strong>{{ project.name }} · {{ selected.name }}</strong>
           <code>{{ selected.url }}</code>
           <template v-if="mode === 'sync'">
-            <label
+            <p v-if="fetching" role="status">{{ t('shell.loading') }}</p>
+            <label v-else-if="selected.refs.length"
               >{{ label('分支或标签|Branch or tag')
               }}<select v-searchable name="ref" required v-model="revision">
                 <option value="" disabled>
