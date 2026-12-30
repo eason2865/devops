@@ -12,7 +12,7 @@ import shutil
 import subprocess
 import tempfile
 import time
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPException
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / 'deploy/k8s'
@@ -197,7 +197,7 @@ def wait_web():
             conn.request('GET', '/readyz')
             if conn.getresponse().status in (200, 204):
                 return
-        except OSError:
+        except (OSError, HTTPException):
             pass
         finally:
             conn.close()

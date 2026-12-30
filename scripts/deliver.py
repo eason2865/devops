@@ -9,6 +9,7 @@ import io
 import json
 import re
 import sys
+import time
 import uuid
 import zipfile
 
@@ -18,6 +19,10 @@ import kube as stack
 
 class GateRejected(RuntimeError):
     """A definitive promotion rejection, distinct from an unknown HTTP outcome."""
+
+
+class GatewayUnavailable(RuntimeError):
+    """A temporary gateway failure on a read-only request."""
 
 
 class Client:
@@ -54,7 +59,10 @@ class Client:
                         if code in ('check_required', 'check_failed', 'bundle_expired', 'delivery_changed',
                                     'external_image_unavailable'):
                             raise GateRejected(code)
-                    raise RuntimeError(f'{prefix}{path} HTTP {res.status}, expected {expect}, request {res.getheader("X-Request-ID")}')
+                    detail = f'{prefix}{path} HTTP {res.status}, expected {expect}, request {res.getheader("X-Request-ID")}'
+                    if data is None and method in (None, 'GET') and res.status in (502, 503, 504):
+                        raise GatewayUnavailable(detail)
+                    raise RuntimeError(detail)
                 if path == '/auth/login':
                     self.cookie = res.getheader('Set-Cookie','').split(';',1)[0]
                 if res.status >= 400 or res.status == 204:
@@ -156,6 +164,19 @@ def staging_target(project, kind, plan, site_target):
     return site_target
 
 
+def read_after_rollout(client, path):
+    """The gateway can be ready before the new API is reachable through it."""
+    for attempt in range(3):
+        try:
+            return client.call(path)
+        except ssl.SSLError:
+            raise
+        except (ConnectionError, TimeoutError, HTTPException, GatewayUnavailable):
+            if attempt == 2:
+                raise
+            time.sleep(attempt + 1)
+
+
 def restore_previous(client, base, state):
     """Called under deploy.lock. Resume only changes owned by this rollout."""
     before, ids = state['before'], state['previous_ids']
@@ -172,7 +193,7 @@ def restore_previous(client, base, state):
             stack.wait('deployment/' + app)
         stack.verify(refs, ids)
     stack.wait_web()
-    client.call(base)
+    read_after_rollout(client, base)
 
 
 def recover(client, base, journal, pending):
@@ -197,7 +218,7 @@ def recover(client, base, journal, pending):
             raise Refused('Interrupted deployment has drifted. Reconcile the saved Pod templates before retrying.')
         stack.verify(intent['refs'], intent['ids'])
         stack.wait_web()
-        client.call(base)
+        read_after_rollout(client, base)
         save_verified(pending, intent)
         journal.unlink()
         return True
@@ -235,7 +256,7 @@ def rollout(client, base, refs, state_path, rollback, journal, receipt):
         try:
             stack.rollout(refs, ids, template, expected=snapshot)
             stack.wait_web()
-            client.call(base)
+            read_after_rollout(client, base)
         except Exception as err:
             # Persist the direction before attempting compensation. A second
             # failure must never turn a retry into another forward rollout.
@@ -247,13 +268,7 @@ def rollout(client, base, refs, state_path, rollback, journal, receipt):
 def require_original_actor(client, receipt):
     if 'actor' not in receipt:
         return
-    try:
-        actor = client.call('/me')['id']
-    except (OSError, HTTPException):
-        # The local port forward reconnects after the gateway Pod is replaced.
-        # Retry only this identity read. A denied or changed identity must fail.
-        stack.wait_web()
-        actor = client.call('/me')['id']
+    actor = read_after_rollout(client, '/me')['id']
     if receipt['actor'] != actor:
         raise Refused('Use the original publisher account to reconcile this operation')
 
