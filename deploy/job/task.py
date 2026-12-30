@@ -2,9 +2,10 @@
 """Two containers per build. Only the relay sees this attempt's callback credential."""
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import errno
 import hashlib
 import html
-from http.client import HTTPConnection, HTTPException
+from http.client import HTTPConnection, HTTPException, IncompleteRead
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import io
 import json
@@ -13,6 +14,7 @@ from pathlib import Path
 import selectors
 import shutil
 import secrets
+import socket
 import stat
 import subprocess
 import sys
@@ -28,6 +30,24 @@ MIB = 1 << 20
 PORT = 9091
 LIMITS = {'source': 0, 'progress': 1024, 'log': MIB, 'tail': 18*1024,
           'bundle': 96*MIB, 'finish': 3*MIB}
+
+
+def worker_connection():
+    # Only retry the handshake. Even a missing response can mean a committed write.
+    for attempt in range(3):
+        conn = HTTPConnection('worker', 8081, timeout=2)
+        try:
+            conn.connect()
+            conn.sock.settimeout(30)
+            return conn
+        except OSError as exc:
+            conn.close()
+            transient = (isinstance(exc, (ConnectionError, TimeoutError)) or
+                         isinstance(exc, socket.gaierror) and exc.errno == socket.EAI_AGAIN or
+                         exc.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH))
+            if attempt == 2 or not transient:
+                raise
+            time.sleep(.5 * (attempt + 1))
 
 
 def relay():
@@ -47,7 +67,11 @@ def relay():
                 return
             # Propagate only a known verb, bounded body and this job's identity.
             # The child cannot choose the upstream, task ID, headers or token.
-            conn = HTTPConnection('worker', 8081, timeout=30)
+            try:
+                conn = worker_connection()
+            except OSError:
+                self.send_error(500, 'Worker connection failed')
+                return
             try:
                 conn.putrequest('POST', path + op)
                 conn.putheader('Authorization', auth)
@@ -61,6 +85,9 @@ def relay():
                     n -= len(block)
                 with conn.getresponse() as res:
                     self.send_response(res.status)
+                    # Preserve the expected size so a truncated download raises IncompleteRead.
+                    if op == 'source' and res.status == 200 and res.length is not None:
+                        self.send_header('Content-Length', str(res.length))
                     self.end_headers()
                     if res.status == 200:
                         while block := res.read(65536):
@@ -81,19 +108,34 @@ def callback(op, data=b''):
         data = json.dumps(data).encode()
     conn = HTTPConnection('127.0.0.1', PORT, timeout=40)
     try:
-        for _ in range(100):
+        for attempt in range(100):
             try:
                 conn.connect()
                 break
             except ConnectionRefusedError:
+                if attempt == 99:
+                    raise
                 time.sleep(.2)
         conn.request('POST', '/' + op, data)
         with conn.getresponse() as res:
+            if op == 'source' and res.status in (502, 503, 504):
+                raise ConnectionError(f'Source temporarily unavailable ({res.status})')
             if res.status != 200:
                 raise RuntimeError(f'{op} was not accepted ({res.status})')
             return res.read()
     finally:
         conn.close()
+
+
+def fetch_source():
+    # Source is the only read-only callback. Discard partial bytes on each retry.
+    for attempt in range(3):
+        try:
+            return callback('source')
+        except (ConnectionError, TimeoutError, IncompleteRead):
+            if attempt == 2:
+                raise
+            time.sleep(.25 * (attempt + 1))
 
 
 def sha(data):
@@ -341,7 +383,7 @@ def prepare(job, work):
     if job['kind'] == 'stack':
         for name in ('go', 'pnpm', '.cache'):
             shutil.copytree(Path('/opt/cache')/name, Path('/work')/name)
-    source = callback('source')
+    source = fetch_source()
     if sha(source) != job['sha']:
         raise ValueError('Unexpected source digest')
     repo = (work / 'product' if job['kind'] == 'archive' else work) / 'repo'
@@ -449,8 +491,7 @@ def execute(job, work):
         raise
     if phases:
         callback('log', f"\n=== archive ===\nZIP: {report['artifact_digest']}\n".encode())
-    # Worker validates both the digest and the pipeline before closing archive.
-    callback('finish', {'artifact': base64.b64encode(artifact).decode(), 'report': report})
+    return {'artifact': base64.b64encode(artifact).decode(), 'report': report}
 
 
 def archive_outputs(job, elapsed, repo, binary, web):
@@ -476,10 +517,13 @@ def main():
     elif sys.argv[1:] == ['build']:
         try:
             with tempfile.TemporaryDirectory(dir='/work') as tmp:
-                execute(json.loads(os.environ['ASSIGNMENT']), Path(tmp))
+                result = execute(json.loads(os.environ['ASSIGNMENT']), Path(tmp))
         except Exception as exc:
             callback('finish', {'reason': 'Kubernetes Job failed: ' + type(exc).__name__})
             raise
+        # A lost acknowledgement may follow a committed success. Never submit
+        # a contradictory failure. The Worker reconciles an unreported Job.
+        callback('finish', result)
     else:
         raise SystemExit('Expected relay or build')
 

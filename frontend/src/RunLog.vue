@@ -6,6 +6,7 @@ import { locale, t, translateError } from './i18n'
 import Modal from './Modal.vue'
 import { label } from './navigation'
 import { taskName } from './stages'
+import { transientReadError } from './usePages'
 
 interface StageLog {
   stage: string
@@ -34,15 +35,17 @@ const wrap = ref(true)
 const pane = ref<HTMLPreElement>()
 const controller = new AbortController()
 let timer: number | undefined
+const retryDelay = ref(0)
 
 const active = computed(() => log.value?.status === 'pending' || log.value?.status === 'running')
 const selected = computed(() =>
   (log.value?.items || []).filter((item) => !stage.value || stage.value === item.stage),
 )
 const updated = computed(() => {
-  const last = selected.value.at(-1)
-  return last
-    ? new Date(last.updated_at).toLocaleTimeString(locale.value, { hourCycle: 'h23' })
+  // The API orders snapshots by pipeline stage, not by write time.
+  const last = Math.max(...selected.value.map((item) => Date.parse(item.updated_at)))
+  return Number.isFinite(last)
+    ? new Date(last).toLocaleTimeString(locale.value, { hourCycle: 'h23' })
     : ''
 })
 const text = computed(() =>
@@ -93,6 +96,7 @@ async function load() {
     const el = pane.value
     const follow = el ? el.scrollHeight - el.scrollTop - el.clientHeight <= 12 : true
     log.value = result
+    retryDelay.value = 0
     error.value = ''
     if (follow && (el || active.value)) {
       await nextTick()
@@ -102,10 +106,12 @@ async function load() {
     if (controller.signal.aborted) return
     if (e instanceof ApiError && [401, 403, 404].includes(e.status)) log.value = undefined
     error.value = explain(e)
+    retryDelay.value = transientReadError(e) ? Math.min(30, retryDelay.value * 2 || 3) : 0
   } finally {
     loading.value = false
-    if (active.value && !controller.signal.aborted && !document.hidden) {
-      timer = window.setTimeout(load, 3000)
+    const delay = error.value ? retryDelay.value : active.value ? 3 : 0
+    if (delay && !controller.signal.aborted && !document.hidden) {
+      timer = window.setTimeout(load, delay * 1000)
     }
   }
 }
@@ -174,7 +180,12 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </div>
-    <p v-if="error" class="error" role="alert">{{ translateError(error) }}</p>
+    <p v-if="error" class="error" role="alert">
+      {{ translateError(error) }}
+      <span v-if="retryDelay"
+        >{{ label('将在 |Retrying in ') }}{{ retryDelay }} {{ label('秒后重试|s') }}</span
+      >
+    </p>
     <pre
       v-if="text"
       ref="pane"
@@ -186,7 +197,8 @@ onBeforeUnmount(() => {
     <div v-if="log" class="meta">
       <span class="badge" :class="log.status">{{ t(`runs.${log.status}`) }}</span>
       <span v-if="updated">{{ label('更新于|Updated') }} {{ updated }}</span>
-      <span v-if="active">{{ label('每 3 秒刷新|Refreshes every 3 s') }}</span>
+      <span v-if="error">{{ label('显示上次成功读取的日志|Showing the last available log') }}</span>
+      <span v-else-if="active">{{ label('每 3 秒刷新|Refreshes every 3 s') }}</span>
     </div>
   </Modal>
 </template>

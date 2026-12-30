@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { withSearch } from './usePages'
+import { transientReadError, withSearch } from './usePages'
 import { useCursorPages } from './useCursorPages'
 import RunImages from './RunImages.vue'
 import { archiveNotice, archiveRef } from './stages'
@@ -10,6 +10,7 @@ import CellText from './CellText.vue'
 import { permits, type BuildOptions } from './api'
 import PipelineFilter from './PipelineFilter.vue'
 import { usePipelineFilter } from './usePipelineFilter'
+import { useVisibleRefresh } from './useVisibleRefresh'
 import GitSettings from './GitSettings.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ArrowRight, Download, Package, RefreshCw } from '@lucide/vue'
@@ -70,15 +71,20 @@ const title = computed(() => {
   }
 })
 
-async function load() {
+useVisibleRefresh(
+  () =>
+    props.tool === 'artifacts' && history.pageNumber.value === 1 && !loading.value ? 30000 : 0,
+  () => void load(true),
+)
+async function load(background = false) {
   window.clearTimeout(timer)
   controller?.abort()
   const current = new AbortController()
   controller = current
   const { signal } = current
   options.value = undefined
-  artifacts.value = []
-  error.value = ''
+  if (!background) artifacts.value = []
+  if (!background) error.value = ''
   loading.value = true
   try {
     if (props.tool === 'artifacts') {
@@ -88,6 +94,8 @@ async function load() {
         signal,
       )
       if (signal.aborted) return
+      if (background && document.querySelector('dialog[open]')) return
+      error.value = ''
       if (!history.accept(result)) {
         await load()
         return
@@ -103,7 +111,10 @@ async function load() {
       if (!signal.aborted) options.value = result
     }
   } catch (err) {
-    if (!signal.aborted) error.value = explain(err)
+    if (!signal.aborted) {
+      if (!background || !transientReadError(err)) artifacts.value = []
+      error.value = explain(err)
+    }
   } finally {
     if (!signal.aborted) loading.value = false
   }
@@ -169,12 +180,13 @@ onBeforeUnmount(() => {
     @synced="load"
   />
   <div v-if="error" class="bar error" role="alert">
+    <span v-if="artifacts.length">{{ t('workspace.stale') }}</span>
     {{ translateError(error) }}
-    <button @click="load">{{ t('shell.retry') }}</button>
+    <button :disabled="loading" @click="load(!!artifacts.length)">{{ t('shell.retry') }}</button>
   </div>
-  <p v-else-if="loading" role="status">{{ t('runs.loading') }}</p>
+  <p v-else-if="loading && !artifacts.length" role="status">{{ t('runs.loading') }}</p>
 
-  <template v-else-if="tool === 'artifacts'">
+  <template v-if="tool === 'artifacts' && (artifacts.length || (!loading && !error))">
     <p class="hint">
       {{
         text(

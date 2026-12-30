@@ -1,6 +1,11 @@
 import { ref, shallowRef } from 'vue'
-import { explain, page } from './api'
+import { ApiError, explain, page } from './api'
 import { useCursorPages, type PageTarget } from './useCursorPages'
+
+export function transientReadError(err: unknown) {
+  if (err instanceof ApiError) return err.status === 429 || err.status >= 500
+  return err instanceof TypeError || (err instanceof DOMException && err.name === 'TimeoutError')
+}
 
 export function withSearch(path: string, query: string) {
   const q = query.trim()
@@ -13,21 +18,24 @@ export function usePages<T>(url: () => string, include: (row: T) => boolean = ()
   const history = useCursorPages()
   const loading = ref(false)
   const error = ref('')
+  const stale = ref(false)
   let controller: AbortController | undefined
   function reset() {
     controller?.abort()
     history.reset()
+    stale.value = false
     error.value = ''
     items.value = []
     loading.value = false
   }
-  async function load(direction: PageTarget = 'refresh') {
+  async function load(direction: PageTarget = 'refresh', keepOnFailure = false) {
     if (!history.jump(direction)) return
     controller?.abort()
     controller = new AbortController()
     const { signal } = controller
     loading.value = true
     if (direction !== 'poll') {
+      stale.value = false
       items.value = []
       error.value = ''
     }
@@ -37,13 +45,16 @@ export function usePages<T>(url: () => string, include: (row: T) => boolean = ()
         const result = await page<T>(path, history.cursor.value, signal)
         if (signal.aborted) return
         if (!history.accept(result)) continue
+        stale.value = false
         error.value = ''
         items.value = result.items.filter(include)
         return
       }
     } catch (err) {
       if (!signal.aborted) {
-        items.value = []
+        stale.value =
+          keepOnFailure && direction === 'poll' && !!items.value.length && transientReadError(err)
+        if (!stale.value) items.value = []
         error.value = explain(err)
       }
     } finally {
@@ -57,6 +68,8 @@ export function usePages<T>(url: () => string, include: (row: T) => boolean = ()
     pageNumber: history.pageNumber,
     knownPages: history.knownPages,
     loading,
+    stale,
+    poll: () => load('poll', true),
     error,
     load,
     reset,

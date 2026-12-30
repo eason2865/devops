@@ -26,12 +26,13 @@ import (
 // Worker owns the PVC. Source and output paths are derived from validated IDs, not
 // from the repository. Build Pods receive only a single-attempt callback token.
 type controller struct {
-	db       *pgxpool.Pool
-	storage  string
-	policy   retention
-	secret   string
-	cluster  *jobClient
-	lastList atomic.Pointer[time.Time]
+	db             *pgxpool.Pool
+	storage        string
+	policy         retention
+	secret         string
+	cluster        *jobClient
+	lastList       atomic.Pointer[time.Time]
+	callbackHealth string
 }
 
 func (w *Worker) Register(mux *http.ServeMux) {
@@ -40,7 +41,7 @@ func (w *Worker) Register(mux *http.ServeMux) {
 		w.configErr = errors.New("missing Job toolchain image")
 		return
 	}
-	c := &controller{db: w.pool, storage: "/delivery"}
+	c := &controller{db: w.pool, storage: "/delivery", callbackHealth: "http://worker:8081/readyz"}
 	key, err := os.ReadFile("/run/runner/runner")
 	c.secret = strings.TrimSpace(string(key))
 	if err != nil || !sourceDigest.MatchString(c.secret) {
@@ -347,7 +348,7 @@ func (c *controller) finish(ctx context.Context, key jobKey, attempt int, body i
 			return store(c.output(key, "build.json"), bytes.NewReader(in.Report), 3<<20, "")
 		}
 	}
-	_, err := key.transitionWithOutput(ctx, c.db, &result{jobKey: key, Attempt: attempt, Artifact: in.Artifact, Reason: in.Reason}, publish)
+	_, err := transitionRun(ctx, c.db, &key, &result{jobKey: key, Attempt: attempt, Artifact: in.Artifact, Reason: in.Reason}, publish)
 	return err
 }
 
@@ -434,23 +435,63 @@ func (c *controller) reconcile(ctx context.Context) error {
 	if active >= maxRunning {
 		return nil
 	}
-	var key jobKey
-	err = c.db.QueryRow(ctx, `SELECT project_id,id FROM build_run WHERE status='pending'
-		AND template_ref IN `+supportedTemplatesSQL+` AND created_at>now()-interval '20 minutes'
-		ORDER BY id LIMIT 1`).Scan(&key.Project, &key.Run)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
+	// The first successful list must make the local readiness probe eligible
+	// before testing the Service. Otherwise a cold Worker could wait for its
+	// own EndpointSlice forever. Do no network I/O under the claim lock.
+	var queued bool
+	if err := c.db.QueryRow(ctx, "SELECT EXISTS(SELECT FROM build_run WHERE "+pendingCriteria+")").Scan(&queued); err != nil || !queued {
+		return err
 	}
+	if c.callbackHealth != "" {
+		if err := probeCallback(ctx, c.callbackHealth); err != nil {
+			return err
+		}
+	}
+	// One Worker can fill both free slots. Every claim independently checks
+	// capacity, even when concurrent Workers observed this same snapshot.
+	for slot := active; slot < maxRunning; slot++ {
+		job, err := transitionRun(ctx, c.db, nil, nil, nil)
+		if errors.Is(err, errQueueEmpty) || errors.Is(err, errNoCapacity) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := c.dispatch(ctx, job); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Use a fresh connection to the same Service as the Job relay. A cached
+// connection to a draining Pod does not prove that new callbacks can connect.
+var callbackProbe = &http.Client{
+	Transport:     &http.Transport{DisableKeepAlives: true},
+	Timeout:       2 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+
+func probeCallback(ctx context.Context, endpoint string) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return err
 	}
-	job, err := key.transition(ctx, c.db, nil)
-	if errors.Is(err, errNoCapacity) {
-		return nil
-	}
+	req.Host = "localhost"
+	res, err := callbackProbe.Do(req)
 	if err != nil {
-		return err
+		return fmt.Errorf("callback service is not ready: %w", err)
 	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusNoContent {
+		return fmt.Errorf("callback service readiness returned HTTP %d", res.StatusCode)
+	}
+	return nil
+}
+
+func (c *controller) dispatch(ctx context.Context, job assignment) error {
+	key := job.jobKey
+	var err error
 	if _, err = os.Stat(c.source(job.SHA)); err != nil {
 		err = errors.New("source snapshot missing; rebind this project")
 	} else if err = appendLog(c.output(key, "build.log"), strings.NewReader("Dispatching "+jobName(key, job.Attempt)+"\n")); err == nil {

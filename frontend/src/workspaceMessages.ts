@@ -6,6 +6,10 @@ export const workspaceMessages = {
   'workspace.cancel': ['取消', 'Cancel'],
   'workspace.back': ['返回', 'Back'],
   'workspace.save': ['保存', 'Save'],
+  'workspace.stale': [
+    '刷新失败，当前显示上次加载的数据。',
+    'Refresh failed. Showing the last available data.',
+  ],
   'workspace.page': ['第 {n} 页', 'Page {n}'],
   'workspace.pageCount': ['本页 {count}', '{count} on this page'],
   'projects.all': ['全部项目', 'All projects'],

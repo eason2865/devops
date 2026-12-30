@@ -25,7 +25,8 @@ import Modal from './Modal.vue'
 import StageStatus from './StageStatus.vue'
 import RunLog from './RunLog.vue'
 import { label } from './navigation'
-import { archiveNotice, archiveRef, pipelineName, type Pipeline } from './stages'
+import { archiveNotice, archiveRef, pipelineName, taskName, type Pipeline } from './stages'
+import { useVisibleRefresh } from './useVisibleRefresh'
 import { usePipelineFilter } from './usePipelineFilter'
 import PipelineFilter from './PipelineFilter.vue'
 
@@ -40,11 +41,20 @@ const canDownload = computed(() => permits(props.project, 'artifact.download'))
 const path = '/projects/' + props.project.id
 const rows = ref<Run[]>([])
 const { pipelineId, scoped, consumeStart } = usePipelineFilter()
-const logRun = ref<string>()
+const logRun = ref<Run>()
 const logStage = ref('')
-function showLog(id: string, stage = '') {
+function showLog(run: Run, stage = '') {
   logStage.value = stage
-  logRun.value = id
+  // Newer builds can displace the selected run from the current page.
+  logRun.value = run
+}
+function stageSummary(run: Run) {
+  if (run.status !== 'running' && run.status !== 'failed') return ''
+  const names = ['prepare', ...(run.stages || []), 'archive']
+    .filter((id) => run.stage_status?.[id] === run.status)
+    .map((id) => taskName(id, run.task_options))
+  const reason = run.status === 'failed' ? translateError(run.reason || '') : ''
+  return [names.join(' + '), reason].filter(Boolean).join(' · ')
 }
 const pipelines = ref<Pipeline[]>([])
 const selectedPipeline = ref('')
@@ -130,30 +140,22 @@ async function load(silent = false) {
     }
   } finally {
     if (version === loadVersion) loading.value = false
-    const active = rows.value.some((r) => ['pending', 'running'].includes(r.status))
-    // Also discover work started by another user or token while the first page is idle.
-    if (
-      version === loadVersion &&
-      !controller.signal.aborted &&
-      (active || history.pageNumber.value === 1)
-    ) {
-      timer = window.setTimeout(
-        () => {
-          if (!document.hidden) void load(true)
-        },
-        active ? 3000 : 30000,
-      )
-    }
   }
 }
+useVisibleRefresh(
+  () => {
+    if (loading.value || busy.value || open.value || action.value || logRun.value) return 0
+    const active = rows.value.some((r) => ['pending', 'running'].includes(r.status))
+    if (history.pageNumber.value > 1) return active ? 15000 : 0
+    return active && !error.value ? 3000 : 30000
+  },
+  () => void load(true),
+)
 function navigate(target: number) {
   receipt.value = undefined
   if (!history.jump(target)) return
   rows.value = []
   void load()
-}
-function resume() {
-  if (!document.hidden && !loading.value) void load(true)
 }
 function confirmAction(id: string, kind: Action) {
   receipt.value = undefined
@@ -274,13 +276,11 @@ watch(pipelineId, () => {
 onMounted(() => {
   void load()
   if (consumeStart()) void choose()
-  document.addEventListener('visibilitychange', resume)
 })
 onBeforeUnmount(() => {
   scope++
   controller.abort()
   clearTimeout(timer)
-  document.removeEventListener('visibilitychange', resume)
 })
 </script>
 <template>
@@ -315,6 +315,13 @@ onBeforeUnmount(() => {
   </p>
   <p v-if="receipt?.id" class="success" role="status">
     {{ t(receipt.canceled ? 'runs.cancelledNotice' : 'runs.accepted', { id: receipt.id }) }}
+    <button
+      v-if="!receipt.canceled && query.trim() && !rows.some((r) => r.id === receipt?.id)"
+      class="text"
+      @click="query = ''"
+    >
+      {{ label('清除搜索以查看新构建|Clear search to see the new build') }}
+    </button>
   </p>
   <p v-if="error" class="error" role="alert">
     {{ translateError(error) }} <span v-if="rows.length">{{ t('runs.stale') }}</span>
@@ -328,24 +335,32 @@ onBeforeUnmount(() => {
             ><component :is="status[r.status][1]" />{{ t(status[r.status][0]) }}</span
           >
           <strong><CellText :text="'#' + r.id" /></strong>
-          <span class="build-source">
-            <span class="pipeline-origin"
-              ><CellText :text="pipelineName(r.pipeline_id, r.pipeline_name)"
-            /></span>
-            <GitBranch class="branch" /><CellText :text="r.source_ref" />
-            <small v-if="r.rerun_of"
-              ><CellText :text="t('runs.parent', { id: r.rerun_of })"
-            /></small>
-            <time :datetime="r.created_at">{{
-              new Date(r.created_at).toLocaleString(locale, { hourCycle: 'h23' })
-            }}</time>
+          <span class="run-context">
+            <span class="build-source">
+              <span class="pipeline-origin"
+                ><CellText :text="pipelineName(r.pipeline_id, r.pipeline_name)"
+              /></span>
+              <GitBranch class="branch" /><CellText :text="r.source_ref" />
+              <small v-if="r.rerun_of"
+                ><CellText :text="t('runs.parent', { id: r.rerun_of })"
+              /></small>
+              <time :datetime="r.created_at">{{
+                new Date(r.created_at).toLocaleString(locale, { hourCycle: 'h23' })
+              }}</time>
+            </span>
+            <CellText
+              v-if="stageSummary(r)"
+              class="run-progress"
+              :class="{ danger: r.status === 'failed' }"
+              :text="stageSummary(r)"
+            />
           </span>
         </summary>
         <StageStatus
           v-if="r.stages?.length"
           :run="r"
           :show-logs="permits(project, 'pipeline.view')"
-          @logs="showLog(r.id, $event)"
+          @logs="showLog(r, $event)"
         />
         <dl>
           <dt>{{ t('runs.template') }}</dt>
@@ -410,7 +425,7 @@ onBeforeUnmount(() => {
         class="text log-button"
         :aria-label="label('查看运行日志|View run logs') + ' #' + r.id"
         aria-haspopup="dialog"
-        @click="showLog(r.id)"
+        @click="showLog(r)"
       >
         <Logs />{{ label('日志|Logs') }}
       </button>
@@ -440,11 +455,11 @@ onBeforeUnmount(() => {
   />
   <RunLog
     v-if="logRun && permits(project, 'pipeline.view')"
-    :key="logRun"
+    :key="logRun.id"
     :path="path"
-    :run-id="logRun"
+    :run-id="logRun.id"
     :initial-stage="logStage"
-    :task-options="rows.find((row) => row.id === logRun)?.task_options"
+    :task-options="logRun.task_options"
     @close="logRun = undefined"
   />
   <Modal
@@ -577,8 +592,17 @@ summary {
   padding-right: 96px;
   grid-template-columns: 108px 50px minmax(0, 1fr) auto;
 }
-summary strong {
+summary strong,
+.run-context {
   min-width: 0;
+}
+.run-progress {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+}
+.run-progress:not(.danger) {
+  color: var(--link);
 }
 .build-source {
   display: flex;
@@ -614,8 +638,10 @@ summary strong {
   .log-button {
     top: 5px;
   }
-  .build-source {
+  .run-context {
     grid-column: 1/-1;
+  }
+  .build-source {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
     row-gap: 4px;

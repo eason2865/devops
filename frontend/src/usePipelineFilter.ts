@@ -36,7 +36,27 @@ export function usePipelineFilter(field: 'pipeline_id' | 'cd_id' = 'pipeline_id'
 export function useDeliveryFilters() {
   const ci = usePipelineFilter()
   const cd = usePipelineFilter('cd_id')
+  const route = inject(routeLocationKey, null)
+  const router = inject(routerKey, null)
+  // Update both fields in one navigation when a new external release also
+  // changed CD destination. Two consecutive router.replace calls can race.
+  function showRelease(destination: string, external: boolean) {
+    const pipeline = external ? '' : ci.pipelineId.value
+    if (!router || !route) {
+      ci.pipelineId.value = pipeline
+      cd.pipelineId.value = destination
+      return
+    }
+    void router.replace({
+      query: {
+        ...route.query,
+        pipeline_id: pipeline || undefined,
+        cd_id: destination || undefined,
+      },
+    })
+  }
   return {
+    showRelease,
     pipelineId: ci.pipelineId,
     filter: cd.pipelineId,
     scopeBuilds: ci.scoped,

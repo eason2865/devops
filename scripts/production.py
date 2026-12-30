@@ -23,6 +23,37 @@ TERMINAL = ('done', 'rolled_back', 'failed')
 NAME = r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
 
 
+POD_REASONS = ('ErrImagePull', 'ImagePullBackOff', 'InvalidImageName', 'ErrImageNeverPull',
+               'CrashLoopBackOff', 'CreateContainerConfigError', 'CreateContainerError',
+               'RunContainerError', 'OOMKilled', 'Unschedulable')
+
+
+def pod_issue(pods):
+    # Use only Kubernetes status codes, never raw messages or command output.
+    for pod in pods:
+        meta, status = pod['metadata'], pod.get('status', {})
+        role, name = meta.get('labels', {}).get('track'), meta.get('name', '')
+        if (meta.get('deletionTimestamp') or role not in ('canary', 'stable') or
+                len(name) > 253 or not re.fullmatch(r'[a-z0-9][a-z0-9.-]*', name)):
+            continue
+        if any(c.get('type') == 'Ready' and c.get('status') == 'True' for c in status.get('conditions', [])):
+            continue
+        containers = status.get('initContainerStatuses', []) + status.get('containerStatuses', [])
+        for container in containers:
+            state = container.get('state', {})
+            reason = (state.get('waiting') or state.get('terminated') or {}).get('reason')
+            if reason in POD_REASONS:
+                return f'{role} pod={name} reason={reason}'
+        if any(c.get('type') == 'PodScheduled' and c.get('status') == 'False' and
+               c.get('reason') == 'Unschedulable' for c in status.get('conditions', [])):
+            return f'{role} pod={name} reason=Unschedulable'
+    return ''
+
+
+class HealthFailure(RuntimeError):
+    """Bounded operator diagnostics, persisted before a failed Pod is drained."""
+
+
 class Refused(RuntimeError):
     """A guard failed. Never overwrite a concurrent operator's changes."""
 
@@ -48,6 +79,7 @@ class Target:
                     and re.fullmatch(r'[1-9][0-9]{0,18}', config['environment_id']),
                     'Expected a named environment ID')
         self.config = config
+        self.issue = ''
         self.timeout = config.get('timeout_seconds', 180)
         self.window = config.get('observe_seconds', 60)
         require(10 <= self.timeout <= 1800 and 5 <= self.window <= 1800, 'Invalid timing')
@@ -187,6 +219,7 @@ class Target:
         verified = set()
         selector = ','.join(k + '=' + v for k, v in labels.items())
         pods = self.call('get', 'pods', '-l', selector)['items']
+        self.issue = pod_issue(pods)
         for role in ('stable', 'canary'):
             obj = self.get(role)
             require(self.identity(obj, role) == state[role], role + ' Deployment drifted')
@@ -224,14 +257,14 @@ class Target:
         deadline = time.monotonic() + self.timeout
         while not self.healthy(state, active):
             if time.monotonic() >= deadline:
-                raise RuntimeError('Kubernetes health timeout')
+                raise HealthFailure(f'Kubernetes health timeout ({self.timeout}s) {self.issue}'.strip())
             time.sleep(2)
         if observe:
             until = time.monotonic() + self.window
             while time.monotonic() < until:
                 time.sleep(2)
                 if not self.healthy(state, active):
-                    raise RuntimeError('Readiness lost during observation')
+                    raise HealthFailure(('Readiness lost during observation ' + self.issue).strip())
 
 
 def eligible(plan):
@@ -282,16 +315,19 @@ def target_id(state):
                         ('scope', 'stable', 'canary', 'service', 'before', 'idle')})
 
 
-def local_operation(state, *, create=False):
+def local_operation(state, *, create=False, adopt=False):
+    if adopt:
+        require(isinstance(state.get('key'), str) and re.fullmatch('[0-9a-f]{32}', state['key']),
+                'Invalid legacy operation ID')
     directory = ROOT / '.local/production/claims'
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     name = fingerprint([state['project'], state['release'], state['actor'], target_id(state)])
     path = directory / name
-    if create and not path.exists():
-        # Publish the random ID durably before the server sees it. A timeout
-        # after commit must never generate a second claim on this host.
+    if (create or adopt) and not path.exists():
+        # A pre-upgrade rollout already owns a random ID in its annotation.
+        # Persist that exact ID before reserving, even on a recovery-only path.
         with tempfile.NamedTemporaryFile(dir=directory) as tmp:
-            tmp.write(uuid.uuid4().hex.encode())
+            tmp.write((state['key'] if adopt else uuid.uuid4().hex).encode())
             tmp.flush()
             os.fsync(tmp.fileno())
             try:
@@ -306,6 +342,8 @@ def local_operation(state, *, create=False):
     require(path.is_file() and not path.is_symlink(), 'Restore the original production claim journal')
     key = path.read_text()
     require(re.fullmatch('[0-9a-f]{32}', key), 'Corrupt production claim journal')
+    if adopt:
+        require(key == state['key'], 'Legacy operation conflicts with local production claim')
     return key
 
 
@@ -343,6 +381,7 @@ def execute(client, target, release, rollback, actor, plan):
         state = target.advance(state, new)
     require(state['scope'] == scope and state['image'] == plan['image'] and state['actor'] == actor,
             'Use the original publisher and target configuration')
+    next_state = dict(state)
     if state.get('claimed'):
         require(local_operation(state) == state['key'], 'Another operator host owns this release')
     elif state['phase'] not in TERMINAL:
@@ -352,21 +391,25 @@ def execute(client, target, release, rollback, actor, plan):
                    if d['release_id'] == release and d['target'] == 'production']
         if not records:
             closed = not eligible(plan) or plan.get('cd_ready') is False
+            local_operation(state, adopt=True)
             reserve(client, target, state, rollback or closed or state['phase'] == 'restoring')
+            next_state['claimed'] = True
             if closed and not rollback and state['phase'] != 'restoring':
-                state = target.advance(state, dict(state, phase='restoring', automatic=True))
+                next_state.update(phase='restoring', automatic=True)
     if rollback:
         require(state['phase'] in ('canary', 'promoting', 'report', 'done', 'restoring', 'rolled_back'),
                 'No rollout to restore')
         if state['phase'] in ('canary', 'promoting'):
             # The durable journal and stable image are written in one patch.
             # Stop here even if the interrupted canary or new stable is healthy.
-            state = target.advance(state, dict(state, phase='restoring', automatic=False, aborted=True))
+            next_state.update(phase='restoring', automatic=False, aborted=True)
         if state['phase'] in ('report', 'done'):
             # An uncertain HTTP outcome must not strand a failing release.
             # Report only the explicit rollback, never infer the lost result.
-            state = target.advance(state, dict(state, phase='restoring', automatic=False,
-                                              unconfirmed=state['phase'] == 'report'))
+            next_state.update(phase='restoring', automatic=False, unconfirmed=state['phase'] == 'report')
+    if next_state != state:
+        # Persist adoption and any rollback decision in a single guarded patch.
+        state = target.advance(state, next_state)
     if state['phase'] == 'report':
         # The previous process may have stopped before sending the request.
         # Never create a fresh success record from stale observation data.
@@ -386,8 +429,12 @@ def execute(client, target, release, rollback, actor, plan):
             target.wait(state, False, observe=True)
             state = target.advance(state, dict(state, phase='report'))
         except (Exception, KeyboardInterrupt) as err:
-            print('Production health or approval failed:', type(err).__name__, file=sys.stderr)
-            state = target.advance(state, dict(state, phase='restoring', automatic=True))
+            restoring = dict(state, phase='restoring', automatic=True)
+            if isinstance(err, HealthFailure):
+                restoring['health_failure'] = str(err)[:400]
+            print('Production health or approval failed:',
+                  restoring.get('health_failure', type(err).__name__), file=sys.stderr)
+            state = target.advance(state, restoring)
     if state['phase'] == 'report':
         # Keep unknown HTTP outcomes pending. Reuse the same key on retry.
         try:
@@ -402,7 +449,9 @@ def execute(client, target, release, rollback, actor, plan):
         if state.get('aborted'):
             report(client, target, state, 'deploy', False, 'Rollout aborted by publisher. Previous version restored.')
         elif state['automatic']:
-            report(client, target, state, 'deploy', False, 'Production gate or rollout failed. Previous version restored.')
+            # Keep old journals byte-compatible with their first report.
+            failure = state.get('health_failure', 'Production gate or rollout failed')
+            report(client, target, state, 'deploy', False, failure + '. Previous version restored.')
         detail = 'Restored ' + state['before']
         if state.get('unconfirmed'):
             detail += '. Previous deployment report unconfirmed.'

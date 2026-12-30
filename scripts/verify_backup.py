@@ -1,11 +1,19 @@
-"""Restore a trusted local database backup into a disposable, offline PostgreSQL."""
+"""Verify a trusted backup using offline PostgreSQL and optionally stage its delivery files."""
 import argparse
 import hashlib
+import html
+import json
+import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
+import tarfile
+import tempfile
 import time
+import zipfile
 
-from kube import ROOT
+import kube
 
 
 def sha(path):
@@ -16,20 +24,193 @@ def sha(path):
     return digest.hexdigest()
 
 
+def check_files(directory, manifest, names):
+    path = directory / manifest
+    if path.is_symlink() or not path.is_file():
+        raise ValueError('Missing checksum list ' + manifest)
+    lines = path.read_text().splitlines()
+    for name in names:
+        file = directory / name
+        if file.is_symlink() or not file.is_file() or lines.count(sha(file) + '  ' + name) != 1:
+            raise ValueError('Missing backup or checksum mismatch for ' + name)
+    if len(lines) != len(names):
+        raise ValueError('Unexpected entries in ' + manifest)
+
+
 def validate(directory):
-    files = ['roles.sql', 'database.dump']
-    manifest = directory / 'SHA256SUMS'
-    if any((directory / name).is_symlink() or not (directory / name).is_file()
-           for name in files + [manifest.name]):
-        raise ValueError('Expected regular backup files and SHA256SUMS')
-    checks = manifest.read_text().splitlines()
-    for name in files:
-        if checks.count(sha(directory / name) + '  ' + name) != 1:
-            raise ValueError('Checksum mismatch for ' + name)
+    database = ['roles.sql', 'database.dump']
+    delivery = ['delivery.tar', 'operator.tar']
+    # Earlier operators kept the volume checksums separately. Never silently
+    # downgrade a partial set to a successful database-only verification.
+    if os.path.lexists(directory / 'VOLUME.sha256'):
+        check_files(directory, 'SHA256SUMS', database)
+        if os.path.lexists(directory / 'claims.tar'):
+            raise ValueError('Mixed backup formats')
+        check_files(directory, 'VOLUME.sha256', delivery)
+        return delivery
+    delivery.append('claims.tar')
+    if not any(os.path.lexists(directory / f) for f in delivery):
+        delivery = []
+    check_files(directory, 'SHA256SUMS', database + delivery)
+    return delivery
 
 
-def verify(directory):
-    validate(directory)
+def unpack(archive, dest):
+    # No extractall, links, devices, overwrites or inherited permissions.
+    dest.mkdir(mode=0o700)
+    with tarfile.open(archive, 'r:') as tar:
+        for entry in tar:
+            path = Path(entry.name)
+            if path.is_absolute() or '..' in path.parts or entry.issparse():
+                raise ValueError('Invalid archived path')
+            output = dest / path
+            if entry.isdir():
+                output.mkdir(mode=0o700, parents=True, exist_ok=True)
+            elif entry.isreg():
+                output.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                with tar.extractfile(entry) as src, output.open('xb') as dst:
+                    shutil.copyfileobj(src, dst, 1024 * 1024)
+            else:
+                raise ValueError('Unsupported delivery archive entry')
+
+
+def check_run(root, row):
+    project, run, kind, commit, source, artifact, retention = row
+    key = f'{project}-{run}'
+    work = root / 'delivery/runs' / key
+    operator = root / 'operator/runs' / key
+    # Before Kubernetes Jobs, the only copy lived on the operator.
+    folder = work if (work / 'build.json').exists() else operator
+    report = json.loads((folder / 'build.json').read_text())
+    if (report['project_id'], report['run_id'], report['kind'], report['commit'],
+            report['sha'], report['artifact_digest']) != tuple(row[:6]):
+        raise ValueError('Build receipt differs from database for ' + key)
+    if folder == operator and 'images' not in report:
+        raise ValueError('Worker output missing for ' + key)
+    for location in {folder, operator}:
+        if location == folder or (location / 'build.json').exists():
+            if ('sha256:' + sha(location / 'artifact.zip') != artifact
+                    or json.loads((location / 'build.json').read_text()) != report):
+                raise ValueError('Inconsistent operator or volume artifact for ' + key)
+    if kind != 'stack':
+        return False
+    # The approved ZIP, whose digest is pinned by PostgreSQL, authenticates
+    # the bundle digest. A locally edited build.json alone is insufficient.
+    with zipfile.ZipFile(folder / 'artifact.zip') as archive:
+        with archive.open('index.html') as page:
+            body = page.read(1048577)
+    manifest = re.search(rb'<pre>(.*?)</pre>', body, re.S)
+    if (len(body) > 1048576 or not manifest or json.loads(html.unescape(manifest[1].decode()))
+            != {k: v for k, v in report.items() if k != 'artifact_digest'}):
+        raise ValueError('Build manifest mismatch for ' + key)
+    if 'bundle_digest' in report and retention == 'retained':
+        if 'sha256:' + sha(work / 'bundle.tar.gz') != report['bundle_digest']:
+            raise ValueError('Deployment bundle mismatch for ' + key)
+        return True
+    return False
+
+
+def check_rollback(root, row):
+    project, run, target, release, env, kind, address, namespace = row
+    folder = root / 'operator/runs' / f'{project}-{run}'
+    path = folder / f'prior-{release}.json'
+    if not path.exists():
+        path = folder / 'prior.json'
+    previous = json.loads(path.read_text())
+    if not isinstance(previous, dict) or not previous:
+        raise ValueError('Invalid rollback record for release ' + release)
+    if target == 'devops':
+        refs, ids = previous['refs'], previous['ids']
+        if (not isinstance(refs, dict) or set(refs) != set(ids)
+                or not all(isinstance(ref, str) and ref for ref in refs.values())
+                or not all(re.fullmatch(r'sha256:[a-f0-9]{64}', ids[name]) for name in refs)):
+            raise ValueError('Invalid rollback images for release ' + release)
+        expected = kube.workload_values(refs)
+        # Legacy records may predate Pod template capture.
+        if 'templates' not in previous and path.name != 'prior.json':
+            raise ValueError('Missing rollback templates for release ' + release)
+        if 'templates' in previous and kube.current(previous['templates']) != expected:
+            raise ValueError('Rollback templates differ from recorded images for release ' + release)
+        if env and (kind, address, namespace) != ('kubernetes', 'docker-desktop', 'devops'):
+            raise ValueError('Local deployment target changed for release ' + release)
+        return
+    # Site adapters own the shape of their previous state. Their binding,
+    # however, must match the approved project and environment on recovery.
+    binding = json.loads((folder / f'site-{release}.json').read_text())
+    coordinates = (binding['kind'], binding['address'], binding['namespace'])
+    if (binding['project'] != project or binding['environment_id'] != env
+            or not binding['address'] or binding['kind'] not in ('vm', 'kubernetes')
+            or (binding['kind'] == 'kubernetes') != bool(binding['namespace'])
+            or (env and coordinates != (kind, address, namespace))):
+        raise ValueError('Site adapter target changed for release ' + release)
+
+
+
+def check_delivery(root, sql):
+    def rows(query):
+        data = subprocess.check_output([*sql, '-c', query], text=True, timeout=120)
+        return [line.split('|') for line in data.splitlines()]
+
+    sources = rows('SELECT DISTINCT archive_sha FROM local_source')
+    for digest, in sources:
+        if (not re.fullmatch('[0-9a-f]{64}', digest)
+                or sha(root / 'delivery/sources' / (digest + '.tar')) != digest):
+            raise ValueError('Invalid active source archive')
+    runs = rows("""SELECT project_id,id,split_part(substr(template_ref,7),'@',1),
+                    substr(source_ref,5),sha,artifact_digest,bundle_status
+                    FROM build_run WHERE status='succeeded' ORDER BY id""")
+    bundles = sum(check_run(root, row) for row in runs)
+    # A failed deployment does not replace the last working version. Older
+    # unscoped records predate environment bindings and may have been superseded.
+    staging = rows("""WITH history AS (
+            SELECT d.*, r.environment_id,
+                max(d.id) OVER (PARTITION BY d.project_id,d.target) AS latest,
+                row_number() OVER (PARTITION BY d.project_id,d.target,r.environment_id
+                                   ORDER BY d.id DESC) AS position
+            FROM deployment_record d JOIN release_plan r
+                ON (r.project_id,r.id)=(d.project_id,d.release_id)
+            WHERE d.status='succeeded' AND r.target='staging' AND d.target IN ('devops','site')
+        )
+        SELECT h.project_id,h.run_id,h.target,h.release_id,h.environment_id,res.kind,res.address,e.namespace
+        FROM history h LEFT JOIN project_environment e
+            ON (e.project_id,e.id)=(h.project_id,h.environment_id)
+        LEFT JOIN project_resource res ON (res.project_id,res.id)=(e.project_id,e.resource_id)
+        WHERE h.position=1 AND h.action='deploy' AND (h.environment_id IS NOT NULL OR h.id=h.latest)""")
+    for row in staging:
+        check_rollback(root, row)
+    claims = rows("""SELECT project_id,release_id,created_by,target_fingerprint,operation_id
+                     FROM production_claim c WHERE NOT EXISTS (
+                         SELECT FROM deployment_record d WHERE d.project_id=c.project_id
+                         AND d.release_id=c.release_id AND d.action='rollback' AND d.status='succeeded')""")
+    for *identity, operation in claims:
+        name = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+        journal = root / 'claims' / name
+        if not journal.is_file() or journal.read_text() != operation:
+            raise ValueError('Missing original production operation for release ' + identity[1])
+    print(f'Checked {len(sources)} active source archives, {len(runs)} artifacts, '
+          f'{bundles} retained bundles, {len(staging)} staging rollback records and {len(claims)} production operations')
+
+
+def verify(directory, *, require_delivery=False, stage_to=None):
+    files = validate(directory)
+    if not files and (require_delivery or stage_to is not None):
+        raise ValueError('A delivery backup is required')
+    if stage_to is not None and os.path.lexists(stage_to):
+        raise FileExistsError('Choose a new, unused staging directory')
+    with tempfile.TemporaryDirectory(dir=stage_to.parent if stage_to else None) as tmp:
+        root = Path(tmp) / 'staging'
+        root.mkdir(mode=0o700)
+        for name in files:
+            unpack(directory / name, root / Path(name).stem)
+        restore_database(directory, root if files else None)
+        if stage_to:
+            if os.path.lexists(stage_to):
+                raise FileExistsError('Staging directory already exists')
+            root.rename(stage_to)
+            print('Verified delivery data staged in', stage_to)
+
+
+def restore_database(directory, delivery):
     # No networking, published ports, host mounts or access to the live database.
     # The anonymous data volume is removed with the container.
     container = subprocess.check_output([
@@ -55,7 +236,7 @@ def verify(directory):
         history = subprocess.check_output(
             [*sql, '-c', 'SELECT version, filename, sha256 FROM schema_migrations ORDER BY version'],
             text=True, timeout=30).splitlines()
-        scripts = sorted((ROOT / 'backend/migrations').glob('[0-9][0-9][0-9]_*.sql'))
+        scripts = sorted((kube.ROOT / 'backend/migrations').glob('[0-9][0-9][0-9]_*.sql'))
         if not history or history != [f'{int(p.name[:3])}|{p.name}|{sha(p)}' for p in scripts]:
             raise ValueError('Migration history differs. Run with the source version of this backup.')
         # Run queries under the actual application roles. pg_restore also
@@ -72,6 +253,10 @@ def verify(directory):
             SELECT 'repositories', count(*) FROM project_repository;
             ROLLBACK;
         """, text=True, timeout=120)
+        if delivery:
+            check_delivery(delivery, sql)
+        else:
+            print('Database-only backup. Delivery files not checked.')
         print(f'Verified {len(history)} migrations in a disposable PostgreSQL instance')
         print(result.strip())
     finally:
@@ -82,4 +267,7 @@ def verify(directory):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory', type=Path, help='Trusted directory produced by backup.py')
-    verify(parser.parse_args().directory)
+    parser.add_argument('--require-delivery', action='store_true', help='Reject database-only backups')
+    parser.add_argument('--stage-to', type=Path, help='Stage verified delivery files in a new directory')
+    os.umask(0o077)
+    verify(**vars(parser.parse_args()))

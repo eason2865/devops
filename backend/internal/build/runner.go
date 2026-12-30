@@ -187,11 +187,40 @@ func reserveCapacity(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-func (key jobKey) transition(ctx context.Context, db *pgxpool.Pool, r *result) (assignment, error) {
-	return key.transitionWithOutput(ctx, db, r, nil)
+const pendingCriteria = `status='pending' AND template_ref IN ` + supportedTemplatesSQL + ` AND created_at>now()-interval '20 minutes'`
+
+var errQueueEmpty = errors.New("no available queued builds")
+
+// Pick the oldest available row while holding the capacity lock. A cancel
+// may already hold the run lock, and a binding update may have taken the
+// exclusive advisory lock first. Never wait for either in reverse order.
+func nextPending(ctx context.Context, tx pgx.Tx) (jobKey, error) {
+	blocked := []int64{}
+	for {
+		var key jobKey
+		var ready bool
+		err := tx.QueryRow(ctx, `WITH candidate AS MATERIALIZED (
+            SELECT project_id,id FROM build_run WHERE `+pendingCriteria+`
+            AND project_id<>ALL($1::bigint[]) ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED
+        ) SELECT project_id,id,pg_try_advisory_xact_lock_shared(-project_id) FROM candidate`, blocked).
+			Scan(&key.Project, &key.Run, &ready)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return jobKey{}, errQueueEmpty
+		}
+		if err != nil || ready {
+			return key, err
+		}
+		blocked = append(blocked, key.Project)
+	}
 }
 
-func (key jobKey) transitionWithOutput(ctx context.Context, db *pgxpool.Pool, r *result, publish func() error) (assignment, error) {
+func (key jobKey) transition(ctx context.Context, db *pgxpool.Pool, r *result) (assignment, error) {
+	return transitionRun(ctx, db, &key, r, nil)
+}
+
+// A nil request is only used by the queue dispatcher. Explicit CLI claims
+// and attempt callbacks must always address exactly the requested run.
+func transitionRun(ctx context.Context, db *pgxpool.Pool, requested *jobKey, r *result, publish func() error) (assignment, error) {
 	var a assignment
 	// Inspect the ZIP before taking database locks. Match its format to the
 	// stored template below, never to a template supplied by the uploader.
@@ -206,6 +235,16 @@ func (key jobKey) transitionWithOutput(ctx context.Context, db *pgxpool.Pool, r 
 	err := pgx.BeginTxFunc(ctx, db, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if r == nil {
 			if err := reserveCapacity(ctx, tx); err != nil {
+				return err
+			}
+		}
+		var key jobKey
+		if requested != nil {
+			key = *requested
+		} else {
+			var err error
+			key, err = nextPending(ctx, tx)
+			if err != nil {
 				return err
 			}
 		}

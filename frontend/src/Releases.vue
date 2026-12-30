@@ -4,6 +4,7 @@ import type { PageTarget } from './useCursorPages'
 import CellText from './CellText.vue'
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useDeliveryFilters } from './usePipelineFilter'
+import { useVisibleRefresh } from './useVisibleRefresh'
 import DeliveryFilters from './DeliveryFilters.vue'
 import { pipelineName } from './stages'
 import type { CDPipeline, DeliverySnapshot } from './CDPipelines.vue'
@@ -116,7 +117,7 @@ const disclaimer = computed(() =>
   ),
 )
 
-const { pipelineId, filter, scoped, scopeBuilds } = useDeliveryFilters()
+const { pipelineId, filter, scoped, scopeBuilds, showRelease } = useDeliveryFilters()
 const choices = usePages<CDPipeline>(() => path.value + '/cd_pipelines')
 const { items: lines } = choices
 const cdId = ref('default')
@@ -155,7 +156,7 @@ watch([pipelineId, filter], () => {
   list.reset()
   if (canList.value) void list.load()
 })
-const { items, loading, error } = list
+const { items, loading, error, stale } = list
 const builds = useChoicePages<Run & { check_status: CheckStatus }>(
   () => scopeBuilds(path.value + '/runs?view=release'),
   (r) => r.status === 'succeeded' && !!r.artifact_digest && r.check_status === 'passed',
@@ -212,6 +213,26 @@ const downloading = ref('')
 let downloadController: AbortController | undefined
 const formError = ref('')
 const notice = ref<Release>()
+const hiddenByFilters = computed(
+  () =>
+    notice.value &&
+    ((filter.value && filter.value !== (notice.value.cd_id || 'default')) ||
+      (pipelineId.value && notice.value.source === 'external')),
+)
+useVisibleRefresh(
+  () =>
+    canList.value &&
+    list.pageNumber.value === 1 &&
+    !loading.value &&
+    !modal.value &&
+    !expanded.value &&
+    !downloading.value &&
+    !busy.value &&
+    (!error.value || stale.value)
+      ? 30000
+      : 0,
+  () => void list.poll(),
+)
 const ready = computed(() => {
   if (busy.value || length.value < 1 || length.value > 500) return false
   if (modal.value === 'review')
@@ -463,23 +484,22 @@ onBeforeUnmount(reset)
     <p v-if="notice" role="status" class="success">
       {{ text('申请', 'Request') }} #{{ notice.id }} · {{ outcome(notice.status) }}
       <button
-        v-if="notice.source === 'external' && pipelineId"
+        v-if="hiddenByFilters"
         type="button"
         class="text"
-        @click="pipelineId = ''"
+        @click="showRelease(filter ? notice.cd_id || 'default' : '', notice.source === 'external')"
       >
-        {{
-          text(
-            '清除 CI 筛选以查看外部镜像申请',
-            'Clear the CI filter to see external image requests',
-          )
-        }}
+        {{ text('调整筛选以查看此申请', 'Adjust filters to see this request') }}
       </button>
     </p>
     <p v-if="error" class="error" role="alert">
-      {{ translateError(error) }} <button @click="refreshList()">{{ t('shell.retry') }}</button>
+      <span v-if="stale">{{ t('workspace.stale') }}</span>
+      {{ translateError(error) }}
+      <button :disabled="loading" @click="stale ? list.poll() : refreshList()">
+        {{ t('shell.retry') }}
+      </button>
     </p>
-    <p v-if="loading" role="status">{{ t('runs.loading') }}</p>
+    <p v-if="loading && !items.length" role="status">{{ t('runs.loading') }}</p>
     <section v-else-if="!items.length && !error" class="card empty" role="status">
       <ClipboardCheck />
       <h2>
@@ -546,6 +566,7 @@ onBeforeUnmount(reset)
           <div class="actions">
             <button
               v-if="canReview(item)"
+              :disabled="stale"
               class="text"
               :aria-describedby="'request-' + item.id"
               @click="open(item)"
@@ -625,7 +646,7 @@ onBeforeUnmount(reset)
           >
             <dt>{{ text('预发布制品', 'Staging ZIP') }}</dt>
             <dd>
-              <button type="button" :disabled="!!downloading" @click="download(item)">
+              <button type="button" :disabled="!!downloading || stale" @click="download(item)">
                 {{
                   downloading === item.id ? text('正在下载…', 'Downloading…') : t('runs.download')
                 }}

@@ -11,6 +11,7 @@ import type { Project } from './api'
 import { locale, t, translateError } from './i18n'
 import { label } from './navigation'
 import { usePages } from './usePages'
+import { useVisibleRefresh } from './useVisibleRefresh'
 
 interface Deployment extends DeliverySnapshot {
   id: string
@@ -32,13 +33,16 @@ const { pipelineId, filter, scoped } = useDeliveryFilters()
 const choices = usePages<CDPipeline>(() => '/projects/' + props.project.id + '/cd_pipelines')
 const deliveryName = (row: Deployment) =>
   !row.cd_id || row.cd_id === 'default' ? label('默认发布|Default release') : row.cd_name
-const { items, knownPages, error, loading, reset, load, pageNumber } = usePages<Deployment>(() =>
-  scoped('/projects/' + props.project.id + '/deployments'),
-)
+const { items, knownPages, error, loading, reset, load, poll, stale, pageNumber } =
+  usePages<Deployment>(() => scoped('/projects/' + props.project.id + '/deployments'))
 function refresh() {
   void load()
   void choices.load('poll')
 }
+useVisibleRefresh(
+  () => (pageNumber.value === 1 && !loading.value ? 30000 : 0),
+  () => void poll(),
+)
 watch([pipelineId, filter], () => {
   reset()
   void load()
@@ -83,9 +87,11 @@ onBeforeUnmount(() => {
     <button @click="choices.load()">{{ t('shell.retry') }}</button>
   </p>
   <p v-if="error" class="error" role="alert">
-    {{ translateError(error) }} <button @click="load()">{{ t('shell.retry') }}</button>
+    <span v-if="stale">{{ t('workspace.stale') }}</span>
+    {{ translateError(error) }}
+    <button :disabled="loading" @click="stale ? poll() : load()">{{ t('shell.retry') }}</button>
   </p>
-  <p v-else-if="loading" role="status">{{ t('runs.loading') }}</p>
+  <p v-else-if="loading && !items.length" role="status">{{ t('runs.loading') }}</p>
   <section v-else-if="!items.length" class="card empty" role="status">
     <Rocket />
     <h2>{{ label('暂无部署记录|No deployments reported') }}</h2>
@@ -97,7 +103,7 @@ onBeforeUnmount(() => {
       }}
     </p>
   </section>
-  <section v-else class="card records-list deployments">
+  <section v-if="items.length" class="card records-list deployments">
     <div class="record labels">
       <span>{{ label('状态|Status') }}</span><span>{{ label('操作|Action') }}</span
       ><span>{{ label('发布 / 来源|Release / Source') }}</span>
