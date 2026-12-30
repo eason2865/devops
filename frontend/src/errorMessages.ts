@@ -1,4 +1,9 @@
+export const variablesConflict =
+  '项目变量与任务参数合并后超出限额。每个任务最多 16 个参数，整条流水线的任务配置最多 64 KiB。请减少参数或缩短变量值后重试。'
+
 export const errorMessages: Record<string, string> = {
+  [variablesConflict]:
+    'Merged project variables and task parameters exceed the limit of 16 parameters per task or 64 KiB of task settings per pipeline. Remove parameters or shorten values and retry.',
   请检查构建搜索条件: 'Check the build filters.',
   请检查审计搜索条件: 'Check the audit filters.',
   请检查令牌搜索条件: 'Check the token filters.',

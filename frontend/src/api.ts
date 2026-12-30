@@ -1,4 +1,5 @@
 import { t } from './i18n'
+import { variablesConflict } from './errorMessages'
 
 export const roles = {
   get observer() {
@@ -76,6 +77,7 @@ export interface Run {
   bundle_status?: 'retained' | 'pending' | 'purged'
   stages?: string[]
   pipeline_version?: string
+  variables_version?: string
   stage_status?: Record<string, string>
   id: string
   status: 'pending' | 'running' | 'succeeded' | 'failed' | 'canceled'
@@ -102,8 +104,10 @@ export class ApiError extends Error {
 }
 
 export function explain(err: unknown) {
-  if (err instanceof ApiError)
-    return err.message + (err.requestId ? '（请求编号 ' + err.requestId + '）' : '')
+  if (err instanceof ApiError) {
+    const message = err.code === 'variables_conflict' ? variablesConflict : err.message
+    return message + (err.requestId ? '（请求编号 ' + err.requestId + '）' : '')
+  }
   if (isRecord(err) && err.name === 'AbortError') return ''
   if (isRecord(err) && err.name === 'TimeoutError') return '请求超时，请稍后重试。'
   return '网络连接失败，请确认服务可用后重试。'

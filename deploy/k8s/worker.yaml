@@ -28,7 +28,7 @@ spec:
           args: ["worker"]
           env:
             - {name: DEVOPS_JOB_IMAGE, value: devops-job:local}
-            # Both zero disables cleanup. Set both positive to enable it.
+            # Zero keeps successful bundles. Failed and canceled outputs are always reclaimed.
             - {name: DEVOPS_BUNDLE_KEEP_COUNT, value: "0"}
             - {name: DEVOPS_BUNDLE_KEEP_DAYS, value: "0"}
           imagePullPolicy: IfNotPresent

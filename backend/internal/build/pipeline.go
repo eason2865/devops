@@ -255,6 +255,9 @@ func configuration(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	if !validNumber(in.Version, 0) || !in.valid(p) {
 		return nil, invalidPipeline()
 	}
+	if err = in.checkVariables(r.Context(), tx, id); err != nil {
+		return nil, err
+	}
 	var row pgx.Row
 	if in.Version == "0" {
 		row = tx.QueryRow(r.Context(), `INSERT INTO project_pipeline(project_id,kind,stages,version,stage_groups,group_names,task_options)
@@ -351,11 +354,11 @@ func saveNamed(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 			strings.IndexFunc(name, unicode.IsControl) >= 0 || !in.valid(p) {
 			return nil, invalidPipeline()
 		}
+		if err = in.checkVariables(ctx, tx, id); err != nil {
+			return nil, err
+		}
 		if create {
-			// Serialize only creation for this project so the cap holds across replicas.
-			if _, err = tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", id); err != nil {
-				return nil, err
-			}
+			// The configuration lock also protects the per-project count.
 			var count int
 			if err = tx.QueryRow(ctx, `SELECT count(*) FROM named_pipeline WHERE project_id=$1 AND kind=$2 AND NOT archived`, id, p.Kind).Scan(&count); err != nil {
 				return nil, err

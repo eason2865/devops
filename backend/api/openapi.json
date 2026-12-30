@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DevOps Kubernetes API",
-    "version": "1.0.0",
+    "version": "1.1.0",
     "description": "通过 Kubernetes 的 web 服务访问控制台 API，默认使用 kubectl port-forward 转发至回环地址。独立集群使用 HTTPS 域名和 __Secure-devops 会话 Cookie。所有写请求使用 X-Requested-With，除会话登录和退出外，写请求都需提供幂等键。请求体最大 64 KiB。错误结构描述 Go API 响应，网关拦截请求时可能直接返回非 JSON 内容。"
   },
   "servers": [
@@ -1912,6 +1912,96 @@
         }
       }
     },
+    "/api/projects/{id}/releases/{release_id}/claim": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        },
+        {
+          "$ref": "#/components/parameters/release_id"
+        }
+      ],
+      "post": {
+        "operationId": "claimProductionRelease",
+        "tags": [
+          "Deployments"
+        ],
+        "summary": "占用生产发布计划",
+        "description": "需要 deployments.report 权限。在操作集群前持久化随机操作标识及目标指纹，再以审批镜像占用计划。同一账号、操作和指纹可重试，普通占用每次重验环境和质量门禁或外部许可，含原幂等键重放。已上报、其他操作占用或目标不符返回 409 deployment_claim_conflict。审批或镜像不匹配返回 404。占用成功不会直接部署。",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Fetch"
+          },
+          {
+            "$ref": "#/components/parameters/Key"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewProductionClaim"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "生产计划已由当前操作占用。",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ProductionClaim"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          }
+        }
+      }
+    },
     "/api/projects/{id}/releases/{release_id}/download": {
       "parameters": [
         {
@@ -2207,8 +2297,8 @@
         "tags": [
           "Deployments"
         ],
-        "summary": "上报预发布或回退结果",
-        "description": "需要 deployments.report 权限。要求本项目已批准的申请，且关联构建成功。预发布须匹配摘要和模板，生产须精确匹配审批镜像。每份生产申请最多一次部署和一次回退，重复操作请使用原幂等键。申请、目标或镜像不匹配返回 404。上报 deploy 成功时要求当前制品最近一次复检通过，未复检返回 409 check_required，未通过返回 409 check_failed。失败记录及 rollback 回执不受复检结果限制。服务记录上报内容，不执行操作，也不独立验证目标运行状态。 同一项目的部署幂等键长期保留，重复上报需由原操作人提交相同内容。",
+        "summary": "上报部署或回退结果",
+        "description": "需要 deployments.report 权限。预发布须匹配已审批的构建、摘要和模板。生产须匹配审批镜像，先占用发布计划，使用占用账号上报，幂等键为 {operation_id}-{action}-{status}。同一计划最多一次生产部署和一次回退。回退后不得补报部署成功。升级前已完成部署的历史回退沿用原操作人和操作标识。部署成功时重验环境和质量门禁或外部镜像许可。失败及回退不要求门禁仍然有效。同一项目的回执幂等键长期保留，原操作人可用相同内容重试。服务记录上报结果，不直接操作集群。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -3907,7 +3997,7 @@
           "Builds"
         ],
         "summary": "更新默认流水线阶段与分组",
-        "description": "需要 pipeline.view 和 pipeline.edit。以当前版本作乐观锁，版本不符返回 409。仅绑定项目允许更新。stack 和 site 须保留所有步骤，archive 允许单独 build 或 test，site 的 bundle 必须先于 browser。不接受自定义命令。",
+        "description": "需要 pipeline.view 和 pipeline.edit。以当前版本作乐观锁，版本不符返回 409。仅绑定项目允许更新。stack 和 site 须保留所有步骤，archive 允许单独 build 或 test，site 的 bundle 必须先于 browser。不接受自定义命令。保存时若合并项目变量与任务参数后超过每个任务 16 项或任务配置总计 64 KiB，返回 409 variables_conflict。",
         "responses": {
           "200": {
             "description": "成功",
@@ -4792,7 +4882,7 @@
           "Builds"
         ],
         "summary": "创建命名流水线",
-        "description": "需要 pipeline.edit。按项目和模板限定最多 32 条活跃命名流水线，名称不可重复或使用保留名称。",
+        "description": "需要 pipeline.edit。按项目和模板限定最多 32 条活跃命名流水线，名称不可重复或使用保留名称。保存时若合并项目变量与任务参数后超过每个任务 16 项或任务配置总计 64 KiB，返回 409 variables_conflict。",
         "responses": {
           "400": {
             "$ref": "#/components/responses/Error400"
@@ -4887,7 +4977,7 @@
           "Builds"
         ],
         "summary": "编辑或归档命名流水线",
-        "description": "需要 pipeline.edit，必须提交当前版本。归档后禁止新建运行，保留原始记录、正在执行的任务和按快照重跑能力。",
+        "description": "需要 pipeline.edit，必须提交当前版本。归档后禁止新建运行，保留原始记录、正在执行的任务和按快照重跑能力。保存时若合并项目变量与任务参数后超过每个任务 16 项或任务配置总计 64 KiB，返回 409 variables_conflict。",
         "responses": {
           "200": {
             "description": "成功",
@@ -6902,7 +6992,8 @@
           {
             "$ref": "#/components/parameters/Key"
           }
-        ]
+        ],
+        "description": "需要 project.manage 权限，按版本替换全部变量并检查活动流水线。保存时若合并项目变量与任务参数后超过每个任务 16 项或任务配置总计 64 KiB，返回 409 variables_conflict。"
       }
     },
     "/api/projects/{id}/cd_pipelines/{cd_id}/images": {
@@ -8681,7 +8772,7 @@
             "type": "string",
             "maxLength": 512,
             "pattern": "^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$",
-            "description": "完整 OCI 镜像引用。生产申请必须从同一项目和构建的已登记镜像选择，生产回执必须匹配批准的引用。预发布不传，历史未绑定记录省略。"
+            "description": "已登记的构建镜像或获准的外部镜像。生产占用和回执必须与审批镜像完全一致，预发布不传。"
           }
         },
         "additionalProperties": false,
@@ -10386,6 +10477,58 @@
           "version",
           "items"
         ],
+        "additionalProperties": false
+      },
+      "ProductionClaim": {
+        "type": "object",
+        "required": [
+          "operation_id",
+          "target_fingerprint"
+        ],
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "description": "操作机生成并持久保存的随机操作标识。"
+          },
+          "target_fingerprint": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "绑定目标配置、工作负载和服务身份、原镜像的 SHA-256 指纹。"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewProductionClaim": {
+        "type": "object",
+        "required": [
+          "operation_id",
+          "target_fingerprint",
+          "image"
+        ],
+        "properties": {
+          "operation_id": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{32}$",
+            "description": "操作机生成并持久保存的随机操作标识。"
+          },
+          "target_fingerprint": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$",
+            "description": "绑定目标配置、工作负载和服务身份、原镜像的 SHA-256 指纹。"
+          },
+          "image": {
+            "type": "string",
+            "maxLength": 512,
+            "pattern": "^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$",
+            "description": "已登记的构建镜像或获准的外部镜像。生产占用和回执必须与审批镜像完全一致，预发布不传。"
+          },
+          "recovery_only": {
+            "type": "boolean",
+            "default": false,
+            "description": "仅供升级前已批准但未上报的计划补办恢复占用，无法用于新增部署成功回执。"
+          }
+        },
         "additionalProperties": false
       }
     }

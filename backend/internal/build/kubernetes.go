@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -91,8 +92,10 @@ func (c *jobClient) request(ctx context.Context, method, path string, data any, 
 	if out != nil {
 		return json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(out)
 	}
-	_, err = io.Copy(io.Discard, res.Body)
-	return err
+	// A 2xx status already acknowledges the mutation. A truncated response
+	// body must not turn an accepted create into a failed build.
+	_, _ = io.Copy(io.Discard, res.Body)
+	return nil
 }
 
 type jobStatus struct {
@@ -128,9 +131,31 @@ func (j jobStatus) terminal() bool {
 }
 
 func (c *jobClient) list(ctx context.Context) ([]jobStatus, error) {
-	var records struct{ Items []jobStatus }
-	err := c.request(ctx, "GET", "?labelSelector=app%3D"+jobLabel, nil, &records)
-	return records.Items, err
+	// Both containers carry the assignment. Finished Jobs awaiting TTL
+	// cleanup can easily exceed the per-response limit in aggregate.
+	query := url.Values{"labelSelector": {"app=" + jobLabel}, "limit": {"16"}}
+	var jobs []jobStatus
+	seen := make(map[string]bool)
+	for {
+		var page struct {
+			Items    []jobStatus
+			Metadata struct{ Continue string }
+		}
+		if err := c.request(ctx, "GET", "?"+query.Encode(), nil, &page); err != nil {
+			// Never infer missing Jobs from a partial Kubernetes snapshot.
+			return nil, err
+		}
+		jobs = append(jobs, page.Items...)
+		next := page.Metadata.Continue
+		if next == "" {
+			return jobs, nil
+		}
+		if seen[next] {
+			return nil, errors.New("repeated Kubernetes Job continuation token")
+		}
+		seen[next] = true
+		query.Set("continue", next)
+	}
 }
 
 func (c *jobClient) remove(ctx context.Context, name string) error {

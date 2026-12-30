@@ -50,7 +50,8 @@ export function stageName(stage: string) {
 
 export function taskName(stage: string, options?: Record<string, TaskOptions>) {
   const custom = options?.[stage]?.name
-  if (!custom) return stageName(stage)
+  // Freezing project defaults fills unconfigured task names with their instance IDs.
+  if (!custom || custom === stage) return stageName(stage)
   const type = taskType(stage)
   return custom + (type === stage ? '' : ' #' + stage.slice(type.length + 1))
 }

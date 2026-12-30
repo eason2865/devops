@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Two containers per build. Only the relay sees this attempt's callback credential."""
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import html
 from http.client import HTTPConnection, HTTPException
@@ -119,18 +120,25 @@ def unpack(data, dest):
 def bundle(binary, dist):
     # Only a Linux binary and static assets. Image assembly happens at promotion
     # using operator-owned recipes, never a Dockerfile from the source archive.
+    # rglob traverses a symlink supplied as its root. Check the full
+    # frontend output path before enumerating its children.
+    if any(path.is_symlink() for path in (dist.parent.parent, dist.parent, dist)):
+        raise ValueError('Invalid frontend output directory')
     files = [(binary, 'devops')]
     for f in sorted(dist.rglob('*')):
-        if f.is_symlink():
+        info = f.lstat()
+        if stat.S_ISDIR(info.st_mode):
+            continue
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise ValueError('Invalid frontend entry')
-        if f.is_file():
-            files.append((f, 'dist/' + f.relative_to(dist).as_posix()))
-    if not (dist/'index.html').is_file() or not binary.is_file() or binary.is_symlink():
+        files.append((f, 'dist/' + f.relative_to(dist).as_posix()))
+    if (not (dist/'index.html').is_file() or not binary.is_file()
+            or binary.is_symlink() or binary.stat().st_nlink != 1):
         raise ValueError('Incomplete build outputs')
     if len(files) > 4096 or sum(f.stat().st_size for f, _ in files) > 128*MIB:
         raise ValueError('Oversized build outputs')
     output = io.BytesIO()
-    with tarfile.open(fileobj=output, mode='w:gz', dereference=True) as archive:
+    with tarfile.open(fileobj=output, mode='w:gz', dereference=False) as archive:
         for f, name in files:
             archive.add(f, arcname=name, recursive=False)
     data = output.getvalue()
@@ -164,11 +172,22 @@ class Stage:
         self.checks = bytearray()
         self.changed = False
         self.complete = False
+        self.pending_tail = None
         self.start = time.monotonic()
         self.refresh = self.start + 3
 
-    def upload(self, final=False):
+    @staticmethod
+    def send_tail(data):
+        try:
+            callback('tail', data)
+        except (OSError, HTTPException, RuntimeError):
+            # Only the final log upload is mandatory.
+            pass
+
+    def upload(self, final=False, reporter=None):
         if self.complete:
+            return
+        if not final and self.pending_tail is not None and not self.pending_tail.done():
             return
         limit = (128 if final else 17) * 1024
         data = self.header + self.output[len(self.checks)-limit:] + self.checks
@@ -176,13 +195,17 @@ class Stage:
             callback('log', data)
             self.complete = True
         else:
-            try:
-                callback('tail', data)
-            except (OSError, HTTPException, RuntimeError):
-                # Only the final log upload is mandatory.
-                pass
+            if reporter is None:
+                self.send_tail(data)
+            else:
+                # Keep at most one outstanding immutable snapshot per task.
+                self.pending_tail = reporter.submit(self.send_tail, data)
             self.refresh = time.monotonic() + 3
             self.changed = False
+
+    def report_success(self):
+        self.upload(final=True)
+        progress(self.name, 'succeeded')
 
     def record(self, name, state):
         # Never forward repository check stdout, stderr or environment.
@@ -246,7 +269,10 @@ def progress(stage, status):
 
 def run_batch(batch, env, deadline, plan, source, elapsed):
     active = {}
-    with selectors.DefaultSelector() as stream:
+    # Serialize callbacks in stage-event order without blocking sibling
+    # stdout drains or timeout checks on the relay's network round trips.
+    reports = []
+    with selectors.DefaultSelector() as stream, ThreadPoolExecutor(max_workers=1) as reporter:
         try:
             for stage in batch:
                 progress(stage.name, 'running')
@@ -265,6 +291,9 @@ def run_batch(batch, env, deadline, plan, source, elapsed):
                     raise subprocess.TimeoutExpired(stage.name, stage.timeout or 1080)
                 stage.launch(stream, env)
             while active:
+                for stage, report in reports:
+                    if report.done():
+                        report.result()
                 now = time.monotonic()
                 stage = min(active.values(), key=lambda item: item.deadline)
                 if now >= stage.deadline:
@@ -276,7 +305,7 @@ def run_batch(batch, env, deadline, plan, source, elapsed):
                     if time.monotonic() >= stage.deadline:
                         raise subprocess.TimeoutExpired(stage.name, stage.timeout or 1080)
                     if stage.changed and time.monotonic() >= stage.refresh:
-                        stage.upload()
+                        stage.upload(reporter=reporter)
                     if not stage.child.stdout.closed or stage.child.poll() is None:
                         continue
                     code = stage.child.returncode
@@ -285,10 +314,12 @@ def run_batch(batch, env, deadline, plan, source, elapsed):
                     stage.stop()
                     if stage.launch(stream, env):
                         continue
-                    stage.upload(final=True)
                     elapsed[stage.name] = round(time.monotonic() - stage.start, 3)
-                    progress(stage.name, 'succeeded')
                     del active[stage.name]
+                    reports.append((stage, reporter.submit(stage.report_success)))
+            # The next group cannot start until every success is acknowledged.
+            for stage, report in reports:
+                report.result()
         except Exception as exc:
             failed = stage.name
             if isinstance(exc, subprocess.TimeoutExpired) and stage.timeout:
@@ -296,6 +327,8 @@ def run_batch(batch, env, deadline, plan, source, elapsed):
             # Stop all process groups before doing any potentially slow I/O.
             for item in active.values():
                 item.stop()
+            # A previously queued success must precede the failure event.
+            reporter.shutdown(wait=True)
             for item in sorted(active.values(), key=lambda x: x.name != failed):
                 status = 'failed' if item.name == failed else 'canceled'
                 item.output.extend(f'\n[{item.name}] {status}\n'.encode())

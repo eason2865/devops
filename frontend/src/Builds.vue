@@ -93,6 +93,8 @@ const status = {
   canceled: ['runs.canceled', Ban],
 } as const
 const controller = new AbortController()
+// A POST may finish after browser navigation. Only its original view may act on it.
+let scope = 0
 let timer: number
 let loadVersion = 0
 async function load(silent = false) {
@@ -162,17 +164,20 @@ function confirmAction(id: string, kind: Action) {
 async function applyAction() {
   const target = action.value
   if (busy.value || !target || !allowed.value || !validReason.value) return
+  const active = scope
   busy.value = true
   actionError.value = ''
   try {
     const result = await submitAction<Run>(path + '/runs/' + target.id + '/' + target.kind, {
       reason: reason.value.trim(),
     })
+    if (active !== scope) return
     receipt.value = { id: result.id, canceled: target.kind === 'cancel' }
     if (target.kind === 'rerun') history.reset()
     action.value = undefined
     await load()
   } catch (err) {
+    if (active !== scope) return
     actionError.value = explain(err)
     if (err instanceof ApiError && [403, 404, 409].includes(err.status)) await load()
   } finally {
@@ -205,6 +210,7 @@ async function choose(preferred = pipelineId.value || 'default') {
 async function run() {
   const pipeline = selected.value
   if (!canStart.value || busy.value || !validOptions.value || !pipeline) return
+  const active = scope
   busy.value = true
   try {
     const result = await submit<Run>(path + '/runs', {
@@ -216,6 +222,7 @@ async function run() {
         ? { archive_sha: selectedSource.value.sha }
         : {}),
     })
+    if (active !== scope) return
     receipt.value = { id: result.id, canceled: false }
     history.reset()
     open.value = false
@@ -223,6 +230,7 @@ async function run() {
       pipelineId.value = selectedPipeline.value
     else await load()
   } catch (err) {
+    if (active !== scope) return
     if (
       err instanceof ApiError &&
       ['pipeline_changed', 'pipeline_unavailable'].includes(err.code ?? '')
@@ -255,6 +263,7 @@ watch(query, () => {
   timer = window.setTimeout(() => void load(), 220)
 })
 watch(pipelineId, () => {
+  scope++
   rows.value = []
   history.reset()
   action.value = undefined
@@ -268,6 +277,7 @@ onMounted(() => {
   document.addEventListener('visibilitychange', resume)
 })
 onBeforeUnmount(() => {
+  scope++
   controller.abort()
   clearTimeout(timer)
   document.removeEventListener('visibilitychange', resume)
@@ -343,6 +353,10 @@ onBeforeUnmount(() => {
             {{ r.template_ref }}
             <small v-if="r.template_ref === archiveRef">{{ label(archiveNotice) }}</small>
           </dd>
+          <template v-if="r.variables_version">
+            <dt>{{ label('项目变量版本|Project variables version') }}</dt>
+            <dd>{{ r.variables_version }}</dd>
+          </template>
           <template v-for="extra in r.extra_sources" :key="extra.alias">
             <dt>{{ label('附加仓库|Extra repository') }}</dt>
             <dd>

@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
@@ -274,6 +275,50 @@ def run(client, target, release, rollback=False):
         return execute(client, target, release, rollback, actor, plan)
 
 
+def target_id(state):
+    # Include immutable Kubernetes identities and the original images. A
+    # replacement workload must not inherit an interrupted operation.
+    return fingerprint({key: state[key] for key in
+                        ('scope', 'stable', 'canary', 'service', 'before', 'idle')})
+
+
+def local_operation(state, *, create=False):
+    directory = ROOT / '.local/production/claims'
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    name = fingerprint([state['project'], state['release'], state['actor'], target_id(state)])
+    path = directory / name
+    if create and not path.exists():
+        # Publish the random ID durably before the server sees it. A timeout
+        # after commit must never generate a second claim on this host.
+        with tempfile.NamedTemporaryFile(dir=directory) as tmp:
+            tmp.write(uuid.uuid4().hex.encode())
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            try:
+                os.link(tmp.name, path)
+            except FileExistsError:
+                pass
+            fd = os.open(directory, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+    require(path.is_file() and not path.is_symlink(), 'Restore the original production claim journal')
+    key = path.read_text()
+    require(re.fullmatch('[0-9a-f]{32}', key), 'Corrupt production claim journal')
+    return key
+
+
+def reserve(client, target, state, recovery=False):
+    payload = dict(operation_id=state['key'], target_fingerprint=target_id(state), image=state['image'])
+    if recovery:
+        payload['recovery_only'] = True
+    # Use a fresh HTTP request key to recheck gates and previous receipts.
+    result = client.call(target.base + '/releases/' + state['release'] + '/claim', payload, expect=201)
+    require(result.get('operation_id') == state['key'] and
+            result.get('target_fingerprint') == payload['target_fingerprint'], 'Invalid production claim')
+
+
 def execute(client, target, release, rollback, actor, plan):
     config = target.config
     stable = target.get('stable')
@@ -289,15 +334,34 @@ def execute(client, target, release, rollback, actor, plan):
         service = target.check_pair(stable, canary)
         before = target.container(stable)[1]['image']
         require(before != plan['image'], 'Approved image already running')
-        new = dict(phase='canary', key=uuid.uuid4().hex, scope=scope, actor=actor, project=config['project'],
+        new = dict(phase='canary', claimed=True, scope=scope, actor=actor, project=config['project'],
                    release=release, image=plan['image'], before=before, idle=target.container(canary)[1]['image'],
                    stable=target.identity(stable, 'stable'), canary=target.identity(canary, 'canary'), service=service)
         require(target.healthy(new, False, previous=state), 'Existing stable endpoints are unhealthy')
+        new['key'] = local_operation(new, create=True)
+        reserve(client, target, new)
         state = target.advance(state, new)
     require(state['scope'] == scope and state['image'] == plan['image'] and state['actor'] == actor,
             'Use the original publisher and target configuration')
+    if state.get('claimed'):
+        require(local_operation(state) == state['key'], 'Another operator host owns this release')
+    elif state['phase'] not in TERMINAL:
+        # A pre-upgrade journal may already have a committed receipt. Replay
+        # that receipt instead of asking for a new reservation after rollback.
+        records = [d for d in client.entries(target.base + '/deployments')
+                   if d['release_id'] == release and d['target'] == 'production']
+        if not records:
+            closed = not eligible(plan) or plan.get('cd_ready') is False
+            reserve(client, target, state, rollback or closed or state['phase'] == 'restoring')
+            if closed and not rollback and state['phase'] != 'restoring':
+                state = target.advance(state, dict(state, phase='restoring', automatic=True))
     if rollback:
-        require(state['phase'] in ('report', 'done', 'restoring', 'rolled_back'), 'No rollout to restore')
+        require(state['phase'] in ('canary', 'promoting', 'report', 'done', 'restoring', 'rolled_back'),
+                'No rollout to restore')
+        if state['phase'] in ('canary', 'promoting'):
+            # The durable journal and stable image are written in one patch.
+            # Stop here even if the interrupted canary or new stable is healthy.
+            state = target.advance(state, dict(state, phase='restoring', automatic=False, aborted=True))
         if state['phase'] in ('report', 'done'):
             # An uncertain HTTP outcome must not strand a failing release.
             # Report only the explicit rollback, never infer the lost result.
@@ -335,7 +399,9 @@ def execute(client, target, release, rollback, actor, plan):
     if state['phase'] == 'restoring':
         target.scale_canary(state, False)
         target.wait(state, False)
-        if state['automatic']:
+        if state.get('aborted'):
+            report(client, target, state, 'deploy', False, 'Rollout aborted by publisher. Previous version restored.')
+        elif state['automatic']:
             report(client, target, state, 'deploy', False, 'Production gate or rollout failed. Previous version restored.')
         detail = 'Restored ' + state['before']
         if state.get('unconfirmed'):

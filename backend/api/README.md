@@ -34,6 +34,8 @@ Project settings writes are console-only. When `builds_paused` is true, new run 
 
 Use `q` on the runs collection to search across pages by run ID, pipeline, source, template or digest. Use `view=artifacts` on the runs collection to page over successful builds with an artifact. Use `view=release` for builds whose latest check passed. Release rows include `check_status`. A failed or missing check blocks a new request, approval, staging download or successful deployment report. A rollback or failure report remains possible. Deployment keys are unique per project and persist beyond the general request cache. Retry with the original identity.
 
+Before mutating a production target, persist a random operation ID and reserve the approved release with `POST /projects/{id}/releases/{release_id}/claim`. The publisher needs `deployments.report` and an OpenAPI rule allowing this path. Send the approved image and a stable target fingerprint. Retrying the same claim rechecks eligibility, even with the original HTTP key. Use `{operation_id}-{action}-{status}` as the production receipt key. The [production driver](../../docs/production.zh-CN.md) implements recovery for interrupted upgrades.
+
 ## Pipelines and sources
 
 Use `/projects/{id}/pipelines` for named CI pipelines and `/projects/{id}/pipeline` for the default. A pipeline stores ordered groups of up to three parallel tasks. Additional instances have stable suffixes such as `unit.2`. Optional `task_options` are keyed by instance ID. Never supply secrets in task parameters. Pass the selected `pipeline_id` to create or filter runs. Multi-repository submissions must also send `archive_sha` from the selected build source. Run history preserves the exact task settings and source revisions.

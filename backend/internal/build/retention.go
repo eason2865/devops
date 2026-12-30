@@ -104,7 +104,44 @@ func (c *controller) cleanBundles(ctx context.Context) error {
 	return nil
 }
 
+// A bundle can reach the PVC before the final receipt. Cancellation, expiry
+// or a failed receipt then leaves files that can never be published. Scan
+// terminal rows in bounded passes, retrying missed rows on the next pass.
+// These states are final; reruns allocate a new ID, and uploads recheck the
+// running state under the same row lock before publishing any file.
+func (c *controller) discardFailedOutputs(ctx context.Context, before int64) (int64, error) {
+	const batch = 128
+	rows, err := c.db.Query(ctx, `SELECT project_id,id FROM build_run b
+        WHERE ($1::bigint=0 OR id<$1) AND attempt>0 AND status IN ('failed','canceled')
+        AND NOT EXISTS(SELECT FROM release_plan WHERE project_id=b.project_id AND run_id=b.id)
+        AND NOT EXISTS(SELECT FROM run_image WHERE project_id=b.project_id AND run_id=b.id)
+        ORDER BY id DESC LIMIT $2`, before, batch)
+	if err != nil {
+		return before, err
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowToStructByPos[jobKey])
+	if err != nil {
+		return before, err
+	}
+	for _, key := range keys {
+		if err := ctx.Err(); err != nil {
+			return before, err
+		}
+		for _, name := range []string{"bundle.tar.gz", "build.json", "artifact.zip"} {
+			if err := os.Remove(c.output(key, name)); err != nil && !errors.Is(err, os.ErrNotExist) {
+				slog.Warn("failed build output cleanup pending", "run", key.Run, "file", name, "error", err)
+			}
+		}
+		before = key.Run
+	}
+	if len(keys) < batch {
+		return 0, nil
+	}
+	return before, nil
+}
+
 func (c *controller) retain(ctx context.Context) {
+	var before int64
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	for {
@@ -113,7 +150,14 @@ func (c *controller) retain(ctx context.Context) {
 			return
 		case <-ticker.C:
 			step, cancel := context.WithTimeout(ctx, 20*time.Second)
-			err := c.cleanBundles(step)
+			var err error
+			before, err = c.discardFailedOutputs(step, before)
+			cancel()
+			if err != nil && ctx.Err() == nil {
+				slog.Warn("failed build output sweep interrupted", "error", err)
+			}
+			step, cancel = context.WithTimeout(ctx, 20*time.Second)
+			err = c.cleanBundles(step)
 			cancel()
 			if err != nil && ctx.Err() == nil {
 				slog.Warn("bundle cleanup failed", "error", err)

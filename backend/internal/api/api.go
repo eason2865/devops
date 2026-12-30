@@ -212,6 +212,12 @@ func write(r *http.Request, tx pgx.Tx, a Actor, op string, h Handler, body []byt
 		if err == nil && !bytes.Equal(hash, sum[:]) {
 			return nil, 0, Fail(409, "idempotency_conflict", "同一请求键的内容已改变")
 		}
+		// A reservation grants permission to start a rollout. The original
+		// operation ID is durable, but its quality and release gates can close.
+		if err == nil && r.Pattern == "POST /api/projects/{id}/releases/{release_id}/claim" {
+			fresh, checkErr := h(r, tx, a)
+			return fresh, status, checkErr
+		}
 		return result, status, err
 	}
 	data, err := h(r, tx, a)
@@ -281,7 +287,7 @@ func canReplay(r *http.Request, tx pgx.Tx, a Actor) error {
 		permission = "checks.run"
 	case "POST /api/projects/{id}/releases":
 		permission = "release.create"
-	case "POST /api/projects/{id}/deployments", "POST /api/projects/{id}/runs/{run_id}/images":
+	case "POST /api/projects/{id}/releases/{release_id}/claim", "POST /api/projects/{id}/deployments", "POST /api/projects/{id}/runs/{run_id}/images":
 		permission = "deployments.report"
 	case "POST /api/projects/{id}/releases/{release_id}/review":
 		permission = "release.approve"

@@ -68,6 +68,8 @@ const failures: Record<string, string> = {
     '远程版本已变更，请重新测试连接，再选择版本。|The revision changed. Test the connection again and reselect the revision.',
   connection_failed:
     '连接失败，请检查仓库地址和连接器凭据。|Check the repository URL and connector credentials.',
+  too_many_refs:
+    '分支和标签合计最多 2000 条，引用列表不得超过 1 MiB。请清理后重新测试连接。|Up to 2,000 branches and tags combined, with a 1 MiB limit on the reference list. Reduce the list and test again.',
   source_too_large:
     '源码包过大，请缩减仓库内容。|Source archive too large. Reduce the repository size.',
   source_changed:
@@ -122,26 +124,37 @@ const fetching = ref(false)
 let epoch = 0
 let timer: number | undefined
 let binding: string | undefined
+let pending = false
+let retries = 0
 function suspend() {
   window.clearTimeout(timer)
 }
 async function load() {
   suspend()
   const generation = epoch
-  const waiting = items.value.some((row) => row.state === 'pending')
   await list.load('poll')
   if (generation !== epoch || busy.value || loading.value) return
   if (!error.value) {
+    retries = 0
+    pending = items.value.some((row) => row.state === 'pending')
+    if (mode.value === 'sync' && selected.value) {
+      const row = items.value.find((item) => item.id === selected.value?.id)
+      if (!row || row.version !== selected.value.version || !canSync(row)) {
+        close()
+        message.value = issue(row?.error || 'repository_changed')
+      }
+    }
     const current = items.value.find((row) => row.active)
     const key = current ? [current.id, current.commit, current.ref].join(':') : ''
     if (binding !== undefined && binding !== key) emit('synced')
     binding = key
   }
-  if (
-    !document.hidden &&
-    (items.value.some((row) => row.state === 'pending') || (waiting && error.value))
-  )
-    timer = window.setTimeout(load, 2500)
+  // A failed read clears visible rows. Keep tracking an accepted Git operation
+  // across transient outages without retrying the mutation itself.
+  if (!document.hidden && pending) {
+    if (error.value && ++retries > 4) return
+    timer = window.setTimeout(load, 2500 * 2 ** Math.max(0, retries - 1))
+  }
 }
 function visible() {
   if (document.hidden) suspend()
@@ -149,6 +162,8 @@ function visible() {
 }
 function reset() {
   epoch++
+  pending = false
+  retries = 0
   binding = undefined
   suspend()
   list.reset()
@@ -217,13 +232,12 @@ function edit(action: Action, row?: Repository) {
   else mode.value = action
 }
 function canSync(row: Repository) {
-  // A failed probe may still carry the references from a previous connection.
   return (
     row.enabled &&
     (row.ref_count ?? row.refs.length) > 0 &&
     row.state !== 'pending' &&
     !(row.operation === 'probe' && row.state === 'failed') &&
-    row.error !== 'ref_changed' &&
+    !['permission_revoked', 'ref_changed', 'too_many_refs'].includes(row.error) &&
     !syncing.value &&
     !props.extraSources
   )
@@ -232,7 +246,8 @@ function valid(action: Action) {
   const row = selected.value
   if (!manage.value || busy.value) return false
   if (action !== 'add' && (!row || row.state === 'pending')) return false
-  if (action === 'sync') return !!row && canSync(row) && !!chosen.value
+  if (action === 'sync')
+    return !loading.value && !error.value && !!row && canSync(row) && !!chosen.value
   if (action === 'remove') return !row?.active
   if (action === 'probe') return row?.enabled
   if (action === 'toggle') return true
@@ -267,6 +282,7 @@ async function save(action: Action) {
       )
     }
     if (generation !== epoch) return
+    if (action === 'probe' || action === 'sync') pending = true
     close()
     if (action === 'add') query.value = ''
   } catch (e) {
@@ -470,7 +486,12 @@ async function save(action: Action) {
                 <option value="" disabled>
                   {{ label('选择分支或标签|Select a branch or tag') }}
                 </option>
-                <option v-for="r in selected.refs" :key="r.ref" :value="r.ref">
+                <option
+                  v-for="r in selected.refs"
+                  :key="r.ref"
+                  :value="r.ref"
+                  :data-search="r.ref + ' ' + r.commit"
+                >
                   {{ refName(r.ref) }} · {{ r.commit.slice(0, 10) }}
                 </option>
               </select></label

@@ -17,6 +17,7 @@ import (
 
 func Register(m *http.ServeMux) {
 	api.Handle(m, "GET /api/projects/{id}/deployments", list)
+	api.Handle(m, "POST /api/projects/{id}/releases/{release_id}/claim", claim)
 	api.Handle(m, "POST /api/projects/{id}/deployments", create)
 }
 
@@ -128,6 +129,10 @@ func create(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	// A lost response may be retried after request_key has expired. An existing
 	// report is immutable, even if the gate has changed in the meantime.
 	key := r.Header.Get("Idempotency-Key")
+	a, err := lockApproval(r, tx, in.Release, in.Target, in.Image)
+	if err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(r.Context(), "SELECT "+fields+" FROM deployment_record WHERE project_id=$1 AND operation_key=$2", project, key)
 	if err != nil {
 		return nil, err
@@ -143,39 +148,21 @@ func create(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
 	}
-	var run, permit *int64
-	var digest string
-	err = tx.QueryRow(r.Context(), `SELECT p.run_id,p.artifact_digest,p.permit_id
-		FROM release_plan p LEFT JOIN build_run b ON b.project_id=p.project_id AND b.id=p.run_id
-		WHERE p.project_id=$1 AND p.id=$2 AND p.status='approved'
-			AND (p.permit_id IS NOT NULL OR (b.status='succeeded' AND b.artifact_digest=p.artifact_digest))
-			AND ((p.target='staging' AND (($3='devops' AND b.template_ref='local-stack@1')
-				OR ($3='site' AND b.template_ref='local-site@1')))
-				OR (p.target='production' AND $3='production' AND p.image=$4))`,
-		project, id, in.Target, in.Image).Scan(&run, &digest, &permit)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, api.Fail(404, "not_found", "未找到与部署目标匹配的已批准制品")
-	}
-	if err != nil {
-		return nil, err
-	}
-	// A failed check must not suppress failure reports or block recovery.
-	if in.Action == "deploy" && in.Status == "succeeded" {
-		if err := delivery.RequireCurrent(r.Context(), tx, project, in.Release); err != nil {
+	if in.Target == "production" {
+		if err := a.authorizeReport(r, tx, actor, in, key); err != nil {
 			return nil, err
 		}
-		if permit != nil {
-			if err := delivery.RequirePermit(r.Context(), tx, project, *permit); err != nil {
-				return nil, err
-			}
-		} else if _, err := quality.RequirePassed(r.Context(), tx, project, *run, digest); err != nil {
+	}
+	// Recovery must remain possible even after a gate has closed.
+	if in.Action == "deploy" && in.Status == "succeeded" {
+		if err := a.eligible(r, tx, in.Release); err != nil {
 			return nil, err
 		}
 	}
 	rows, err = tx.Query(r.Context(), `INSERT INTO deployment_record
 		(project_id,release_id,run_id,artifact_digest,action,status,target,detail,created_by,operation_key,permit_id)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT DO NOTHING RETURNING `+fields,
-		project, id, run, digest, in.Action, in.Status, in.Target, in.Detail, actor.ID, key, permit)
+		project, id, a.run, a.digest, in.Action, in.Status, in.Target, in.Detail, actor.ID, key, a.permit)
 	if err != nil {
 		return nil, err
 	}

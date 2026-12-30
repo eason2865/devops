@@ -8,7 +8,7 @@ For a separate cluster, see the [HTTPS gateway and external PostgreSQL installat
 
 ## Release and upgrades
 
-Use an annotated tag for a reproducible source version. Release 1.0.0 requires migrations 001–036. Keep the API, worker and build Job toolchain in sync. Before upgrading, [rehearse a database restore](docs/operations.zh-CN.md#验证备份) and review the [migration notes](docs/migrations.zh-CN.md). Keep separate backups of the delivery volume, operator state and secrets.
+Use an annotated tag for a reproducible source version. Release 1.1.0 requires migrations 001–037. Pause production releases and update every API replica and production driver together. Back up each operator’s production claim journal before the upgrade. Keep the API, worker and build Job toolchain in sync. Before upgrading, [rehearse a database restore](docs/operations.zh-CN.md#验证备份) and review the [migration notes](docs/migrations.zh-CN.md). Keep separate backups of the delivery volume, operator state and secrets.
 
 ## Start locally
 

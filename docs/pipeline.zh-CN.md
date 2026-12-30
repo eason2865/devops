@@ -29,7 +29,7 @@ Job 先准备并校验源码，按画布从左到右执行阶段，最后归档�
 | 超时时间 | 1 至 900 秒的整数。整个构建仍受总时间预算约束。 |
 | 任务参数 | 每个实例最多 16 个不重复的键。键符合 `^CI_[A-Z][A-Z0-9_]{0,31}$`，值为最多 256 个字符的单行文本。 |
 
-任务参数以环境变量传给该实例的内置命令，Git 中的前置检查单独使用下文的 `parameters`、`inputs` 和 `pass`。参数名中不能包含 PASSWORD、PASSWD、SECRET、TOKEN、CREDENTIAL、PRIVATE_KEY、API_KEY 等敏感关键词。任务配置保存在流水线和运行快照中，不能用于传递凭据。完整请求和序列化后的任务配置均不得超过 64 KiB。API 使用可选的 `task_options`，以实例 ID 为键。下面的配置仅作用于第二个单元测试任务。
+任务参数以环境变量传给该实例的内置命令，Git 中的前置检查单独使用下文的 `parameters`、`inputs` 和 `pass`。参数名中不能包含 PASSWORD、PASSWD、SECRET、TOKEN、CREDENTIAL、PRIVATE_KEY、API_KEY 等敏感关键词。任务配置保存在流水线和运行快照中，不能用于传递凭据。完整请求和序列化后的任务配置均不得超过 64 KiB。保存编排时也会与[项目变量](variables.zh-CN.md)合并检查，每个任务最多 16 项，同名任务参数优先。API 使用可选的 `task_options`，以实例 ID 为键。下面的配置仅作用于第二个单元测试任务。
 
 ```json
 {

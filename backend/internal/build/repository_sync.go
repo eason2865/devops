@@ -86,7 +86,9 @@ func (c *controller) processRepository(ctx context.Context, connector string) er
 			state = "failed"
 		}
 		_, err = tx.Exec(ctx, `UPDATE project_repository SET state=$2,error=$3,lease_until=NULL,
-    refs=CASE WHEN operation='probe' AND $2='succeeded' THEN $4::jsonb ELSE refs END,version=version+1 WHERE id=$1`,
+    refs=CASE WHEN operation='probe' AND $2='succeeded' THEN $4::jsonb
+              WHEN operation='probe' OR $3 IN ('ref_changed','permission_revoked','repository_not_allowed') THEN '[]'::jsonb
+              ELSE refs END,version=version+1 WHERE id=$1`,
 			work.ID, state, result.problem, result.refs)
 		return err
 	})
@@ -139,6 +141,9 @@ func (c *controller) fetchRepository(ctx context.Context, connector string, w re
 	case 409:
 		return remoteResult{problem: "ref_changed"}
 	case 413:
+		if w.Operation == "probe" {
+			return remoteResult{problem: "too_many_refs"}
+		}
 		return remoteResult{problem: "source_too_large"}
 	case 200:
 	default:

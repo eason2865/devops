@@ -36,6 +36,28 @@ def environment(project, url):
     return env
 
 
+def references(raw):
+    # The worker limits UTF-8 bytes. Strip Git's annotation marker before
+    # applying that limit, and don't let an unsupported name hide other refs.
+    refs = {}
+    for line in raw.split(b'\n'):
+        sha, _, name = line.partition(b'\t')
+        ref = name.removesuffix(b'^{}')
+        if (not ref.startswith((b'refs/heads/', b'refs/tags/')) or len(ref) > 240
+                or not re.fullmatch(b'[a-f0-9]{40}', sha)):
+            continue
+        try:
+            key = ref.decode()
+        except UnicodeDecodeError:
+            continue
+        if name != ref or key not in refs:
+            refs[key] = sha.decode()
+    if len(refs) > 2000:
+        raise Reject(413)
+    data = [{'ref': key, 'commit': val} for key, val in sorted(refs.items())]
+    return json.dumps(data, ensure_ascii=False).encode()
+
+
 def resolve(job):
     url = job['url']
     env = environment(job['project'], url)
@@ -65,20 +87,8 @@ def resolve(job):
                             pass
 
         if job['operation'] == 'probe':
-            refs = {}
-            for line in git('ls-remote', '--heads', '--tags', '--', url).decode().splitlines():
-                sha, ref = line.split('\t')
-                if not re.fullmatch('[a-f0-9]{40}', sha) or len(ref) > 240:
-                    continue
-                # Prefer the peeled commit over the annotated tag object.
-                if ref.endswith('^{}'):
-                    refs[ref[:-3]] = sha
-                else:
-                    refs.setdefault(ref, sha)
-            if len(refs) > 2000:
-                raise Reject(413)
-            data = [{'ref': key, 'commit': val} for key, val in sorted(refs.items())]
-            return json.dumps(data, ensure_ascii=False).encode(), {}
+            raw = git('ls-remote', '--heads', '--tags', '--', url)
+            return references(raw), {}
         ref = job['ref']
         if job['operation'] != 'sync' or not ref.startswith(('refs/heads/', 'refs/tags/')):
             raise Reject(400)

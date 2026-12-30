@@ -153,6 +153,12 @@ func (s sourceBinding) bind(ctx context.Context, db *pgxpool.Pool) error {
 		if busy {
 			return errors.New("cannot change binding with unfinished builds")
 		}
+		// A template or extra-source change can keep the same archive digest.
+		// Fence both queued syncs and leased responses under the binding lock.
+		if _, err = tx.Exec(ctx, `UPDATE project_repository SET state='failed', error='source_changed',
+            lease_until=NULL,version=version+1 WHERE project_id=$1 AND operation='sync' AND state='pending'`, s.Project); err != nil {
+			return err
+		}
 		_, err = tx.Exec(ctx, `INSERT INTO local_source(project_id,kind,git_commit,archive_sha,extra_sources)
             VALUES ($1,$2,$3,$4,$5) ON CONFLICT(project_id) DO UPDATE
             SET kind=EXCLUDED.kind,git_commit=EXCLUDED.git_commit,archive_sha=EXCLUDED.archive_sha,extra_sources=EXCLUDED.extra_sources,repository_id=NULL,source_ref=''`, s.Project, s.Kind, s.Commit, s.SHA, s.Extras)

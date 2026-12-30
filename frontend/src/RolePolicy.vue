@@ -36,14 +36,21 @@ interface Rule {
   title: string
 }
 const rules: Record<string, Rule> = {
-  'project.manage': { title: '编辑项目名称与构建开关|Edit project name and build access' },
+  'project.manage': {
+    title:
+      '管理项目设置、Git 仓库与触发器、变量、集群、主机和环境|Manage project settings, Git repositories and triggers, variables, clusters, hosts and environments',
+  },
   'members.view': { title: '查看项目成员|View project members' },
   'members.manage': {
     title: '管理成员并分配角色|Manage members and assign roles',
   },
-  'pipeline.view': { title: '查看流水线与执行记录|View pipelines and runs' },
+  'pipeline.view': {
+    title:
+      '查看流水线、执行日志、仓库和项目变量|View pipelines, run logs, repositories and project variables',
+  },
   'pipeline.edit': {
-    title: '编辑流水线编排|Edit pipeline configuration',
+    title:
+      '编辑 CI 编排，配合发布查看权限管理 CD 流水线|Edit CI pipelines and manage CD pipelines with release viewing access',
   },
   'pipeline.run': { title: '运行构建|Start builds' },
   'pipeline.cancel': { title: '取消本人发起的构建|Cancel own builds' },
@@ -65,10 +72,10 @@ const rules: Record<string, Rule> = {
   },
   'deployments.view': { title: '查看部署记录|View deployment history' },
   'deployments.report': {
-    title: '上报部署结果|Report deployment outcomes',
+    title: '占用生产发布计划并上报部署结果|Reserve production releases and report deployments',
   },
   'monitor.view': {
-    title: '查看交付统计与构建队列|View delivery metrics and build queue',
+    title: '查看交付统计、构建队列和服务状态|View delivery metrics, build queue and service health',
   },
   'announcement.manage': { title: '管理项目公告|Manage project announcements' },
 }

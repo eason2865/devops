@@ -66,6 +66,7 @@ def verify(directory):
             SELECT 'projects', count(*) FROM project;
             SELECT 'releases', count(*) FROM release_plan;
             SELECT 'deployments', count(*) FROM deployment_record;
+            SELECT 'production_claims', count(*) FROM production_claim;
             SET LOCAL ROLE devops_worker;
             SELECT 'builds', count(*) FROM build_run;
             SELECT 'repositories', count(*) FROM project_repository;

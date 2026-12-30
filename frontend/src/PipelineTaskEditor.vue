@@ -132,7 +132,7 @@ function apply() {
           </div>
           <small>{{
             label(
-              '仅填写非敏感值。参数随快照保存，仅传给本任务的内置命令。|Use non-sensitive values only. Saved with the run and passed only to this task’s built-in commands.',
+              '请勿填写敏感值。任务参数覆盖同名项目变量，合并后每个任务最多 16 个参数。|Do not enter secrets. Task parameters override matching project variables. Each task allows up to 16 parameters after merging.',
             )
           }}</small>
           <div ref="list">

@@ -81,6 +81,25 @@ func (v projectVariables) freeze(stages []string, options taskOptions) (taskOpti
 	return merged, nil
 }
 
+// Serialize both sides of the configuration check, including the first write
+// when neither table has a row to lock. Source bindings use negative IDs.
+func lockConfiguration(ctx context.Context, tx pgx.Tx, project int64) error {
+	_, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", project)
+	return err
+}
+
+func (o order) checkVariables(ctx context.Context, tx pgx.Tx, project int64) error {
+	if err := lockConfiguration(ctx, tx, project); err != nil {
+		return err
+	}
+	v, err := readVariables(ctx, tx, project)
+	if err != nil {
+		return err
+	}
+	_, err = v.freeze(o.Stages, o.TaskOptions)
+	return err
+}
+
 func (v projectVariables) preflight(ctx context.Context, tx pgx.Tx, id int64) error {
 	// Include unmodified defaults, which have no saved row yet.
 	for _, template := range []string{"local-stack@1", "local-site@1", "local-archive@1"} {
@@ -133,6 +152,9 @@ func variables(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	}
 	if !v.valid() {
 		return nil, api.Fail(422, "invalid_variables", "请检查变量名、重复项和内容格式")
+	}
+	if err := lockConfiguration(ctx, tx, id); err != nil {
+		return nil, err
 	}
 	if err := v.preflight(ctx, tx, id); err != nil {
 		return nil, err

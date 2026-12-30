@@ -90,9 +90,7 @@ func (w *Worker) Run(ctx context.Context) error {
 		var tasks sync.WaitGroup
 		tasks.Go(func() { w.controller.run(child) })
 		tasks.Go(func() { w.controller.syncRepositories(child) })
-		if w.controller.policy.count > 0 {
-			tasks.Go(func() { w.controller.retain(child) })
-		}
+		tasks.Go(func() { w.controller.retain(child) })
 		defer func() { stop(); tasks.Wait() }()
 	}
 	defer w.lastPoll.Store(nil)

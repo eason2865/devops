@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { Pencil, Plus, RefreshCw, Search, Trash2 } from '@lucide/vue'
 import { ApiError, explain, mutation, permits, request, type Project } from './api'
 import { t, translateError } from './i18n'
@@ -112,7 +112,10 @@ async function save() {
     editor.value = undefined
     if (!d.remove) {
       keyword.value = state.value = ''
-      pageNumber.value = 1 + Math.floor(items.findIndex((v) => v.name === d.item.name) / 10)
+      // Let the filter reset finish before jumping to the saved variable.
+      await nextTick()
+      if (session.signal.aborted) return
+      pageNumber.value = 1 + Math.floor(updated.items.findIndex((v) => v.name === d.item.name) / 10)
     }
   } catch (err) {
     if (session.signal.aborted) return
@@ -123,10 +126,6 @@ async function save() {
         error.value = label(
           '其他人已修改变量。已重新加载，请核对后再提交。|Variables changed. Review the refreshed list and submit again.',
         )
-    } else if (err instanceof ApiError && err.code === 'variables_conflict') {
-      issue.value = label(
-        '合并后每个任务最多 16 个参数，整条流水线任务配置最多 64 KiB。请减少参数或缩短值。|After merging, each task allows 16 parameters and the pipeline allows 64 KiB of task settings. Reduce their number or size.',
-      )
     } else issue.value = explain(err)
   } finally {
     if (!session.signal.aborted) busy.value = false
