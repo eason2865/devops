@@ -11,6 +11,7 @@ import sys
 import tempfile
 import time
 from typing import NamedTuple
+from xml.parsers import expat
 
 
 class InvalidPipeline(Exception):
@@ -220,6 +221,209 @@ def atom_commands(kind, repo, options):
     if kind == 'files':
         return repo, [['/usr/bin/test', flag, filename] for flag in ('-f', '-s')]
     return repo, [INTERPRETERS[SCRIPTS[kind]] + [filename]]
+
+
+def case_text(value):
+    require(isinstance(value, str), 'Invalid test case name or suite')
+    text = ' '.join(re.sub(r'[\u202a-\u202e\u2066-\u2069]', '', value).split())
+    require(single_line(text, 200) and not re.search(r'[\ud800-\udfff]', text),
+            'Expected at most 200 characters per test case name or suite')
+    return text
+
+
+def add_case(cases, name, suite, status, seconds):
+    require(len(cases) < 500, 'Report exceeds 500 test cases')
+    name = case_text(name)
+    require(name, 'Expected a nonempty test case name')
+    require(type(seconds) in (int, float) and 0 <= seconds <= 86400, 'Invalid test case duration')
+    cases.append(dict(name=name, suite=case_text(suite), status=status,
+                      duration_ms=round(seconds * 1000)))
+
+
+class GoTestEvents:
+    """Decode go test -json incrementally, keeping only completed tests and text output."""
+    outcomes = {'pass': 'passed', 'fail': 'failed', 'skip': 'skipped'}
+
+    def __init__(self):
+        self.cases = []
+        self.pending = bytearray()
+        self.dropping = False
+        self.error = ''
+        self.diagnostics = {}
+
+    def buffer(self, key, text):
+        # At most 32 active package/test tails, 16 KiB each, even with
+        # concurrently running packages and thousands of parallel subtests.
+        tail = self.diagnostics.pop(key, bytearray())
+        if len(self.diagnostics) == 32:
+            self.diagnostics.pop(next(iter(self.diagnostics)))
+        tail.extend(text)
+        del tail[:-16384]
+        self.diagnostics[key] = tail
+
+    def diagnostic(self, event, action):
+        # -json enables verbose output, including t.Log from passing tests.
+        # Release diagnostics only for failed tests in failed packages.
+        package, test = event.get('Package'), event.get('Test')
+        require(isinstance(package, str) and package.strip(), 'Missing Go test package')
+        require(test is None or isinstance(test, str), 'Invalid Go test name')
+        if len(package) > 1024 or test and len(test) > 1024:
+            return b''
+        key = (package, test)
+        if action == 'output':
+            output = event.get('Output')
+            require(isinstance(output, str), 'Invalid Go test output')
+            if event.get('OutputType') != 'frame':
+                self.buffer(key, output.encode())
+            return b''
+        tail = self.diagnostics.pop(key, b'')
+        if test is not None:
+            if action == 'fail':
+                self.buffer((package, None), f'--- FAIL: {test}\n'.encode() + tail)
+            return b''
+        if action == 'fail':
+            return tail + f'FAIL\t{package}\n'.encode()
+        if action == 'skip':
+            return f'?   \t{package}\t[no test files]\n'.encode()
+        return f'ok  \t{package}\n'.encode()
+
+    def line(self):
+        # The Go tool may write plain diagnostics to stderr before a build starts.
+        if not self.pending.lstrip().startswith(b'{'):
+            return self.pending + b'\n'
+        try:
+            event = json.loads(self.pending)
+            action = event.get('Action')
+            require(isinstance(action, str), 'Invalid Go test event')
+            if action == 'build-output':
+                output = event.get('Output')
+                require(isinstance(output, str), 'Invalid Go test output')
+                return output.encode()
+            if action != 'output' and action not in self.outcomes:
+                return b''
+            text = self.diagnostic(event, action)
+            # A parent and each subtest emit their own terminal event. Package
+            # totals and compiler failures do not have a Test and are not cases.
+            if not self.error and action in self.outcomes and 'Test' in event:
+                add_case(self.cases, event['Test'], event['Package'],
+                         self.outcomes[action], event.get('Elapsed', 0))
+            return text
+        except (ValueError, RecursionError):
+            self.error = 'Malformed Go test event'
+        except InvalidPipeline as exc:
+            self.error = str(exc)
+        return b''
+
+    def feed(self, block):
+        # Discard an oversized line through its newline, then resume log output.
+        # At EOF the caller passes an empty block to flush any trailing text.
+        output = bytearray()
+        parts = block.split(b'\n')
+        for i, part in enumerate(parts):
+            if len(self.pending) + len(part) > 65536:
+                self.error = 'Go test event exceeds 64 KiB'
+                self.dropping = True
+            if not self.dropping:
+                self.pending.extend(part)
+            if block and i == len(parts) - 1:
+                break
+            if not self.dropping and self.pending:
+                output.extend(self.line())
+            self.pending.clear()
+            self.dropping = False
+        return output
+
+    def report(self):
+        require(not self.error, self.error)
+        require(self.cases, 'No completed Go test cases')
+        return {'cases': self.cases}
+
+
+class JUnit:
+    """Stream only testcase identities and outcomes. Never retain failure text or properties."""
+    def __init__(self, node):
+        self.parents = []
+        self.cases = []
+        self.failures = 0
+        self.skipped = 0
+        self.node = node
+
+    def doctype(self, *_):
+        raise InvalidPipeline('JUnit must not contain DTDs or entity declarations')
+
+    @staticmethod
+    def status(attrs):
+        values = {attrs.get(key, '').strip().lower() for key in ('status', 'result')}
+        if 'error' in attrs or values & {'error', 'aborted', 'timeout', 'cancelled', 'canceled'}:
+            return 'error'
+        if 'failure' in attrs or values & {'fail', 'failed', 'failure'}:
+            return 'failed'
+        if values & {'skip', 'skipped', 'notrun', 'disabled', 'suppressed', 'todo'}:
+            return 'skipped'
+        require(values <= {'', 'pass', 'passed', 'success', 'run', 'completed', 'ok'},
+                'Unsupported JUnit case status or result')
+        return 'passed'
+
+    def start(self, tag, attrs):
+        tag = tag.rpartition(':')[2]
+        parent = self.parents[-1][0] if self.parents else None
+        require(len(self.parents) < 32, 'JUnit XML is too deeply nested')
+        suites = ('testsuites', 'testsuite')
+        require(parent or tag in suites, 'Expected a JUnit testsuite or testsuites document')
+        tests = failures = errors = skipped = disabled = 0
+        suite = ''
+        if tag in suites:
+            require(not parent or parent in suites, 'Invalid JUnit suite nesting')
+            suite = case_text(attrs.get('name', ''))
+            counts = [attrs.get(key, '0') for key in ('tests', 'failures', 'errors', 'skipped', 'disabled')]
+            require(all(re.fullmatch('[0-9]{1,9}', n) for n in counts), 'Invalid JUnit suite counts')
+            tests, failures, errors, skipped, disabled = map(int, counts)
+        elif tag == 'testcase':
+            # Node also emits top-level cases directly beneath testsuites.
+            require(parent in suites, 'Invalid JUnit testcase nesting')
+            self.node_skip = False
+            add_case(self.cases, attrs.get('name', ''), attrs.get('classname') or self.parents[-1][1],
+                     self.status(attrs), float(attrs.get('time', '0')))
+        elif tag in ('failure', 'error', 'skipped'):
+            require(parent == 'testcase', 'Expected a JUnit result inside a test case')
+            case = self.cases[-1]
+            if self.node and tag == 'skipped':
+                self.node_skip = True
+            if tag == 'error' or case['status'] not in ('failed', 'error'):
+                case['status'] = 'failed' if tag == 'failure' else tag
+        self.parents.append((tag, suite, self.failures + failures + errors,
+                             self.skipped + max(skipped, disabled), len(self.cases) + tests))
+
+    def end(self, _):
+        tag, _, minimum, skipped, tests = self.parents.pop()
+        if tag == 'testcase':
+            case = self.cases[-1]
+            if case['status'] in ('failed', 'error'):
+                self.failures += 1
+            # Node counts throwing TODO and skipped cases in XML failures
+            # even though the test runner classifies them as non-blocking.
+            if self.node_skip:
+                case['status'] = 'skipped'
+            if case['status'] == 'skipped':
+                self.skipped += 1
+        require(self.failures >= minimum and self.skipped >= skipped and len(self.cases) >= tests,
+                'JUnit is missing test cases or outcomes')
+
+
+def parse_junit(data, *, node=False):
+    result = JUnit(node)
+    # Leave namespace expansion off so large namespace URIs cannot multiply
+    # the memory cost of parsing a bounded report.
+    parser = expat.ParserCreate()
+    parser.StartDoctypeDeclHandler = result.doctype
+    parser.StartElementHandler = result.start
+    parser.EndElementHandler = result.end
+    try:
+        parser.Parse(data.decode('utf-8'), True)
+    except (expat.ExpatError, ValueError):
+        raise InvalidPipeline('Expected valid UTF-8 JUnit XML and numeric durations') from None
+    require(result.cases, 'JUnit contains no test cases')
+    return {'cases': result.cases}
 
 
 def parse_parameters(doc):

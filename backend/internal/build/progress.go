@@ -81,6 +81,10 @@ func (p progress) advance(groups [][]string, plan branchPlan, states map[string]
 }
 
 func (p progress) report(ctx context.Context, db *pgxpool.Pool) error {
+	return p.reportWithTests(ctx, db, nil)
+}
+
+func (p progress) reportWithTests(ctx context.Context, db *pgxpool.Pool, tests *taskTestReport) error {
 	if p.Attempt <= 0 || p.Stage == "" || p.Status == "" {
 		return errors.New("missing stage or attempt")
 	}
@@ -110,6 +114,12 @@ func (p progress) report(ctx context.Context, db *pgxpool.Pool) error {
 		}
 		if err = p.advance(groups, branches, statuses); err != nil {
 			return err
+		}
+		// A stale callback or expired lease must roll back both writes.
+		if tests != nil {
+			if err := tests.save(ctx, tx, p); err != nil {
+				return err
+			}
 		}
 		tag, err := tx.Exec(ctx, "UPDATE build_run SET stage_status=$2 WHERE id=$1 AND lease_until>clock_timestamp()", p.Run, statuses)
 		if err == nil && tag.RowsAffected() != 1 {

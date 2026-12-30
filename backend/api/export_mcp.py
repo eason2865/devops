@@ -39,6 +39,8 @@ ROUTES = {
     PROJECT + "/artifacts/{artifact_id}/download": ("get",),
     PROJECT + "/monitor": ("get",),
     PROJECT + "/checks": ("get", "post"),
+    PROJECT + "/test_reports": ("get",),
+    PROJECT + "/test_reports/{report}": ("get",),
     PROJECT + "/releases": ("get", "post"),
     PROJECT + "/releases/{release_id}/review": ("post",),
     PROJECT + "/releases/{release_id}/claim": ("post",),

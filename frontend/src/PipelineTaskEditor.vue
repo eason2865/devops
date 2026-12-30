@@ -4,7 +4,7 @@ import { Plus, Trash2, X } from '@lucide/vue'
 import type { TaskOptions } from './api'
 import Modal from './Modal.vue'
 import TaskArtifacts from './TaskArtifacts.vue'
-import { maxInputs } from './taskArtifacts'
+import { maxInputs, producesFile } from './taskArtifacts'
 import { label } from './navigation'
 import { tasks } from './pipelineTasks'
 import { atomicPaths, stageName, taskType, validTaskPath } from './stages'
@@ -206,6 +206,20 @@ function apply() {
               )
             }}</small>
           </template>
+          <small v-if="producesFile(task)">
+            {{ label('可将 JUnit XML 写入 |For test results, write JUnit XML to ')
+            }}<code>$DEVOPS_JUNIT</code
+            >{{
+              label(
+                '。用例失败或报告无效时任务失败。|. Failing cases or an invalid report fail this task.',
+              )
+            }}
+          </small>
+          <small v-else-if="['unit', 'nodetest', 'gotest'].includes(type)">{{
+            label(
+              '自动收集测试用例，运行后可在「质量报告 → 测试结果」查看。|Test cases appear automatically in Quality reports → Test results.',
+            )
+          }}</small>
         </div>
         <div class="settings">
           <label

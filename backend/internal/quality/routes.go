@@ -1,4 +1,4 @@
-// Package quality checks stored build artifacts without executing their contents.
+// Package quality serves CI test results and checks stored artifacts without executing them.
 package quality
 
 import (
@@ -14,6 +14,8 @@ import (
 func Register(m *http.ServeMux) {
 	api.Handle(m, "GET /api/projects/{id}/checks", list)
 	api.Handle(m, "POST /api/projects/{id}/checks", create)
+	api.Handle(m, "GET /api/projects/{id}/test_reports", listTestReports)
+	api.Handle(m, "GET /api/projects/{id}/test_reports/{report}", getTestReport)
 }
 
 type report struct {
@@ -46,6 +48,18 @@ func positive(s string) (int64, bool) {
 }
 
 func list(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
+	const query = "SELECT " + fields + ` FROM artifact_check c JOIN build_run b ON b.project_id=c.project_id AND b.id=c.run_id`
+	return reportPage(r, tx, actor, query, "c.artifact_digest", func(row pgx.CollectableRow) (report, error) {
+		var x report
+		err := row.Scan(&x.ID, &x.RunID, &x.CreatedBy, &x.CreatedAt, &x.Digest, &x.DigestOK, &x.ArchiveOK, &x.HTMLOK, &x.Format, &x.PipelineSnapshot)
+		x.CreatedAt = x.CreatedAt.UTC()
+		return x, err
+	}, func(x report) int64 { return x.ID })
+}
+
+// Both report lists use the report ID as a cursor, but # searches target
+// the build number, even when a build produced multiple task reports.
+func reportPage[T any](r *http.Request, tx pgx.Tx, actor api.Actor, query, searchField string, scan pgx.RowToFunc[T], key func(T) int64) (any, error) {
 	if err := authorize(r, tx, actor); err != nil {
 		return nil, err
 	}
@@ -63,32 +77,25 @@ func list(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	}
 	const size = 20
 	args := []any{r.PathValue("id"), before, size + 1, filter}
-	search, err := api.RecordFilter(r, "c.run_id", "c.id, b.pipeline_name,b.template_ref,b.source_ref,c.artifact_digest", &args)
+	search, err := api.RecordFilter(r, "c.run_id", "c.id,b.pipeline_name,b.template_ref,b.source_ref,"+searchField, &args)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := tx.Query(r.Context(), "SELECT "+fields+` FROM artifact_check c JOIN build_run b ON b.project_id=c.project_id AND b.id=c.run_id
+	rows, err := tx.Query(r.Context(), query+`
         WHERE c.project_id=$1 AND ($2::bigint IS NULL OR c.id<$2)
             AND ($4='' OR coalesce(b.pipeline_id::text,'default')=$4)
         `+search+` ORDER BY c.id DESC LIMIT $3`, args...)
 	if err != nil {
 		return nil, err
 	}
-	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (report, error) {
-		var x report
-		err := row.Scan(&x.ID, &x.RunID, &x.CreatedBy, &x.CreatedAt, &x.Digest, &x.DigestOK, &x.ArchiveOK, &x.HTMLOK, &x.Format, &x.PipelineSnapshot)
-		return x, err
-	})
+	items, err := pgx.CollectRows(rows, scan)
 	if err != nil {
 		return nil, err
 	}
 	next := ""
 	if len(items) > size {
 		items = items[:size]
-		next = strconv.FormatInt(items[size-1].ID, 10)
-	}
-	for i := range items {
-		items[i].CreatedAt = items[i].CreatedAt.UTC()
+		next = strconv.FormatInt(key(items[size-1]), 10)
 	}
 	return api.Page(items, next), nil
 }

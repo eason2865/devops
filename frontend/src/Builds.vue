@@ -459,6 +459,11 @@ onBeforeUnmount(() => {
               r.stage_status?.archive)
           "
           :run="r"
+          :initial-stage="
+            route?.query.inspect === r.id && typeof route.query.stage === 'string'
+              ? route.query.stage
+              : undefined
+          "
           :path="path"
           :pause-logs="!!logRun"
           :show-logs="permits(project, 'pipeline.view')"

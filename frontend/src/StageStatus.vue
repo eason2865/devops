@@ -22,6 +22,7 @@ import CellText from './CellText.vue'
 const props = defineProps<{
   run: Run
   path?: string
+  initialStage?: string
   pauseLogs?: boolean
   showLogs?: boolean
   compact?: boolean
@@ -86,7 +87,7 @@ const groups = computed(() => {
 const tasks = computed(() => groups.value.flatMap((group) => group.tasks))
 const detailId = useId()
 const timeline = ref<HTMLOListElement>()
-const chosen = ref('')
+const chosen = ref(props.initialStage ?? '')
 const selected = computed<string>((previous) => {
   if (!props.path || !props.showLogs) return ''
   const list = tasks.value

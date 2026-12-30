@@ -26,7 +26,7 @@ The [cluster profile](../../docs/cluster.zh-CN.md) serves the same routes at the
 
 Create a personal access token in the console and configure it in the adapter's secret store as a Bearer token. The server checks the token owner's current grants on each request. Use only the external `/openapi/` routes in the generated document. The internal browser endpoints require a session and reject Bearer credentials.
 
-The exported operations cover identity, project lookup, build options, Git trigger settings (read only), OCI image registration and lookup, pipeline configuration, runs, stage logs, artifact downloads, checks, releases, deployment reports and monitoring. Administration, membership, token issuance and session endpoints are excluded. Access rules can further restrict the available operations. A deny rule wins and unmatched requests are denied. A single `*` matches one path segment. A trailing `/**` includes the named path and its descendants.
+The exported operations cover identity, project lookup, build options, Git trigger settings (read only), OCI image registration and lookup, pipeline configuration, runs, stage logs, test results, artifact downloads, checks, releases, deployment reports and monitoring. Administration, membership, token issuance and session endpoints are excluded. Access rules can further restrict the available operations. A deny rule wins and unmatched requests are denied. A single `*` matches one path segment. A trailing `/**` includes the named path and its descendants.
 
 For writes, send one unique `Idempotency-Key` per command. Retry a lost response with the original key and identical request body. Submission of a build returns HTTP 202. Poll the project's runs for completion. A release approval records a decision. Deployment reporting records an outcome from a separate executor. ZIP downloads require binary response support in the client.
 
@@ -44,7 +44,7 @@ Send `POST /api/projects/{id}/runs` with the saved `template_ref`, `source_ref`,
 
 The response pins the chosen commits. A pending run with `runtime_sources` and an empty `sha` is waiting for the connector. Poll using the run ID. Search by branch or tag using `q`. If a ref moved, probe again and confirm a new selection. A failed fetch never falls back to the saved sources. One-off runs cannot be rerun, registered as deployment images or released. To promote a change, sync the reviewed refs to the binding and run a regular build.
 
-Before enabling this flow, drain builds and apply migration 043 with updated grants. Upgrade the Worker and Git connector, then all API replicas and the UI. Never leave an older Worker consuming this queue. Allow for source archives on the delivery volume. When enabled, stack bundle retention reserves separate slots for regular and one-off builds.
+Before enabling this flow, drain builds and apply migrations through 044 with updated grants. Upgrade the Worker and Git connector, then all API replicas and the UI. Never leave an older Worker consuming this queue. Allow for source archives on the delivery volume. When enabled, stack bundle retention reserves separate slots for regular and one-off builds.
 
 ## Pipelines and sources
 
@@ -59,6 +59,18 @@ For deployments, `environment_id` matches a release environment across its histo
 If a run has `snapshot_unavailable: true`, its stored plan could not be decoded or validated. Metadata and logs remain readable. Do not infer a serial plan from empty groups or reuse the cleared task options. The API disables reruns for this record.
 
 Run logs default to a 16 KiB tail for each task in the current attempt. When `extended` is true, request `GET /openapi/projects/{id}/runs/{run_id}/logs?view=retained` for up to 128 KiB per task. Check `truncated` for omitted earlier output and `complete` for final upload status. Existing logs keep their original limits.
+
+### Task test results
+
+Use `GET /openapi/projects/{id}/test_reports` with `checks.view`. Migration 044 adds no PAT allow rule. To enable both read endpoints, grant `GET /openapi/projects/*/test_reports/**` in the OpenAPI allowlist or narrow it to one project. Deny rules still take precedence. Keep these permissions separate from `pipeline.view`, which grants access to task logs.
+
+The list returns up to 20 summaries per page. Use `cursor`, `pipeline_id`, and `q` as for artifact checks. For example, `?q=%2319` returns task reports for run 19. Use the report's `id` in `GET /openapi/projects/{id}/test_reports/{report}` to fetch its cases. Read `task_status` separately from case counts. A command can exit unsuccessfully after passing every recorded test. Failed builds retain their reported cases even when no ZIP was produced. Artifact checks and release eligibility still apply separately.
+
+The Job collects Go tests, Node.js tests and Site unit tests automatically. Go packages identify suites. Completed parent tests and subtests each count once. Total duration sums case times, including overlapping tests. For Shell, Python, Node.js and Archive build/test scripts, direct the test runner to write one UTF-8 JUnit XML file to `$DEVOPS_JUNIT`. Use a regular file with a single link, a `testsuite` or `testsuites` root and no DTD. An invalid explicit report or a failed or errored case fails the task. Scripts should also return a nonzero exit code on failure.
+
+Limits per task are 1 MiB of XML, 32 levels, 500 cases, 200 characters per case name or suite, 86,400 seconds per case and 512 KiB for the progress message. Go events have a 64 KiB limit per line. If automatic collection is empty, invalid or over the limit, check the task log for a warning. The command exit code still applies. Absence of a report does not establish success. Keep secrets out of names and logs. Only the case name, suite, outcome and duration are stored per case.
+
+Drain builds before applying migration 044 and its grants. Roll out matching Job and Worker images, then update the API and console. Test with a new run. Older images do not collect reports and historical results are not backfilled. Drain again before reverting the application. A database backup includes the reports and the restore check prints the report count.
 
 ### Select a pipeline and run it
 

@@ -102,6 +102,7 @@ export const errorMessages: Record<string, string> = {
 
   // Build actions and downloads
   需要项目开发者角色: 'This action requires the project developer role.',
+  测试报告不存在或不可见: 'The test report does not exist or you do not have access.',
   运行不存在或不可见: 'The run does not exist or you do not have access.',
   '请填写 1 到 500 字的操作原因': 'Enter a reason between 1 and 500 characters.',
   运行尚未结束或原始构建输入已不可用:

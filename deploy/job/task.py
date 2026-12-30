@@ -26,12 +26,13 @@ from threading import Event, Lock
 import time
 import zipfile
 
-from pipeline import (ATOMS, InvalidPipeline, archive_commands, atom_commands, load_plan,
-                      isolated_command, run_group, stop_process, validate_atom_sources, validate_tasks)
+from pipeline import (ATOMS, SCRIPTS, GoTestEvents, InvalidPipeline, archive_commands, atom_commands,
+                      isolated_command, load_plan, parse_junit, run_group, stop_process,
+                      validate_atom_sources, validate_tasks)
 
 MIB = 1 << 20
 PORT = 9091
-LIMITS = {'source': 0, 'progress': 1024, 'log': MIB, 'tail': 18*1024,
+LIMITS = {'source': 0, 'progress': 512*1024, 'log': MIB, 'tail': 18*1024,
           'bundle': 96*MIB, 'finish': 3*MIB}
 
 
@@ -106,9 +107,13 @@ def relay():
             server.handle_request()
 
 
+def encode(data):
+    return json.dumps(data, ensure_ascii=False, separators=(',', ':')).encode()
+
+
 def callback(op, data=b''):
     if isinstance(data, dict):
-        data = json.dumps(data).encode()
+        data = encode(data)
     conn = HTTPConnection('127.0.0.1', PORT, timeout=40)
     try:
         for attempt in range(100):
@@ -215,7 +220,7 @@ def package(page, filename='index.html'):
 
 class Stage:
     """One bounded log and at most one active command per built-in stage."""
-    def __init__(self, name, commands, repo, options=None, workspace=None):
+    def __init__(self, name, commands, repo, options=None, workspace=None, *, test_reports=False):
         self.workspace = workspace
         self.name = name
         self.commands = iter(commands)
@@ -223,6 +228,14 @@ class Stage:
         self.parameters = (options or {}).get('parameters', {})
         self.inputs = (options or {}).get('inputs', [])
         self.timeout = (options or {}).get('timeout_seconds')
+        kind = name.partition('.')[0]
+        self.test_report = None
+        self.go_tests = GoTestEvents() if test_reports and kind == 'gotest' else None
+        self.auto_junit = test_reports and kind in ('unit', 'nodetest')
+        self.junit = None
+        if self.auto_junit or test_reports and (kind in SCRIPTS or kind in ('build', 'test')):
+            # Always outside of the checkout, in this instance's fresh directory.
+            self.junit = (workspace or repo.parent) / 'junit.xml'
         self.child = None
         self.header = ('\n=== ' + name + ' ===\n').encode()
         self.output = bytearray()
@@ -263,7 +276,42 @@ class Stage:
 
     def report_success(self):
         self.upload(final=True)
-        progress(self.name, 'succeeded')
+        progress(self.name, 'succeeded', self.test_report)
+
+    def read_junit(self):
+        try:
+            xml = read_regular(self.junit, MIB)
+        except FileNotFoundError:
+            if not self.auto_junit:
+                return None
+            raise InvalidPipeline('Node did not write JUnit output') from None
+        except OSError:
+            raise InvalidPipeline('Expected a regular, nonempty JUnit file up to 1 MiB') from None
+        return parse_junit(xml, node=self.auto_junit)
+
+    def collect_tests(self, exit_code):
+        if not self.junit and not self.go_tests:
+            return
+        label = 'Go test' if self.go_tests else 'JUnit'
+        try:
+            report = self.go_tests.report() if self.go_tests else self.read_junit()
+            if report is None:
+                return
+            if len(encode(dict(stage=self.name, status='succeeded', test_report=report))) > LIMITS['progress']:
+                raise InvalidPipeline('Test results exceed the 512 KiB progress limit')
+        except InvalidPipeline as exc:
+            # Automatic instrumentation must not break previously valid suites.
+            # A script that explicitly publishes a report opts into strict checks.
+            if not self.auto_junit and not self.go_tests:
+                raise InvalidPipeline(f'Invalid JUnit report: {exc}') from None
+            self.output.extend(f'\n{label} report skipped: {exc}\n'.encode())
+            return
+        self.test_report = report
+        if any(case['status'] in ('error', 'failed') for case in report['cases']):
+            message = f'{label} reported failed or errored test cases'
+            if not exit_code:
+                raise InvalidPipeline(message)
+            self.output.extend(f'\n{message}\n'.encode())
 
     def record(self, name, state):
         # Never forward repository check stdout, stderr or environment.
@@ -284,6 +332,11 @@ class Stage:
         cmd = next(self.commands, None)
         if cmd is None:
             return False
+        if self.auto_junit:
+            cmd = [*cmd, '--test-reporter=spec', '--test-reporter-destination=stdout',
+                   '--test-reporter=junit', f'--test-reporter-destination={self.junit}']
+        if self.go_tests:
+            cmd = [*cmd[:2], '-json', *cmd[2:]]
         if self.workspace is not None:
             # Repository tasks run with only the reviewed snapshot and declared
             # task arguments. Deny access to sibling outputs and the relay.
@@ -297,6 +350,8 @@ class Stage:
                    'DEVOPS_ARTIFACT': str(self.workspace / 'artifact.bin')}
             if self.inputs:
                 env['DEVOPS_INPUT_DIR'] = str(self.workspace / 'inputs')
+            if self.junit and not self.auto_junit:
+                env['DEVOPS_JUNIT'] = str(self.junit)
             cmd = isolated_command(self.workspace, cmd)
         try:
             self.child = subprocess.Popen(cmd, cwd=self.repo, env={**env, **self.parameters},
@@ -312,11 +367,12 @@ class Stage:
 
     def drain(self, stream):
         block = os.read(self.child.stdout.fileno(), 65536)
-        if block:
-            self.output.extend(block)
+        output = self.go_tests.feed(block) if self.go_tests else block
+        if output:
+            self.output.extend(output)
             del self.output[:-128*1024]
             self.changed = True
-        else:
+        if not block:
             stream.unregister(self.child.stdout)
             self.child.stdout.close()
 
@@ -327,8 +383,11 @@ class Stage:
             self.child = None
 
 
-def progress(stage, status):
-    callback('progress', {'stage': stage, 'status': status})
+def progress(stage, status, test_report=None):
+    data = {'stage': stage, 'status': status}
+    if test_report and status in ('succeeded', 'failed'):
+        data['test_report'] = test_report
+    callback('progress', data)
 
 
 def run_task(stage, env, deadline, checks, source, reporter, check_canceled):
@@ -357,11 +416,13 @@ def run_task(stage, env, deadline, checks, source, reporter, check_canceled):
                         stage.drain(stream)
                     if stage.changed and time.monotonic() >= stage.refresh:
                         stage.upload(reporter=reporter)
-                if stage.child.returncode:
+                exit_code, args = stage.child.returncode, stage.child.args
+                stage.stop()
+                stage.collect_tests(exit_code)
+                if exit_code:
                     if stage.name.partition('.')[0] == 'files':
                         stage.output.extend(b'Expected a nonempty file in the selected repository.\n')
-                    raise subprocess.CalledProcessError(stage.child.returncode, stage.child.args)
-                stage.stop()
+                    raise subprocess.CalledProcessError(exit_code, args)
     except subprocess.TimeoutExpired:
         if stage.timeout:
             stage.output.extend(b'\nTask execution timed out.\n')
@@ -428,7 +489,7 @@ def run_batch(batch, env, deadline, plan, source, elapsed, *, setup=nullcontext,
                     stage.output.extend(f'\n{exc}\n'.encode())
                 stage.output.extend(f'\n[{stage.name}] {status}\n'.encode())
                 stage.upload(final=True)
-                progress(stage.name, status)
+                progress(stage.name, status, stage.test_report)
         raise failures[0][1]
 
 
@@ -468,18 +529,23 @@ def site_page(repo):
     return page.read_bytes()
 
 
-def archive_file(path, limit=MIB):
+def read_regular(path, limit):
     # Never follow links or wait on a pipe. Read a bounded regular file through
     # the same descriptor that was inspected, including if scripts forked.
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as f:
+        info = os.fstat(f.fileno())
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= limit:
+            data = f.read(limit + 1)
+            after = os.fstat(f.fileno())
+            if (len(data) == info.st_size == after.st_size and after.st_nlink == 1
+                    and info.st_ctime_ns == after.st_ctime_ns):
+                return data
+    raise OSError('Expected a bounded regular file')
+
+
+def archive_file(path, limit=MIB):
     try:
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as f:
-            info = os.fstat(f.fileno())
-            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= limit:
-                data = f.read(limit + 1)
-                after = os.fstat(f.fileno())
-                if (len(data) == info.st_size == after.st_size and after.st_nlink == 1
-                        and info.st_ctime_ns == after.st_ctime_ns):
-                    return data
+        return read_regular(path, limit)
     except OSError:
         pass
     role = 'Primary task' if limit == MIB else 'Producer'
@@ -526,6 +592,7 @@ class TaskOutputs:
 
 
 def execute(job, work):
+    test_reports = job.get('test_reports') is True
     phases = 'groups' in job  # An older Worker only supports serial stage events.
     deadline = time.monotonic() + 1080
     if phases:
@@ -559,7 +626,7 @@ def execute(job, work):
     binary = work / 'devops'
     web = repo / 'frontend'
     env = {k: v for k, v in os.environ.items()
-           if k not in ('ASSIGNMENT', 'CALLBACK_TOKEN', 'DEVOPS_INPUT_DIR') and not k.startswith('CI_')}
+           if k not in ('ASSIGNMENT', 'CALLBACK_TOKEN', 'DEVOPS_INPUT_DIR', 'DEVOPS_JUNIT') and not k.startswith('CI_')}
     env.update(CGO_ENABLED='0', CI='true')
     elapsed = {}
 
@@ -576,7 +643,7 @@ def execute(job, work):
                 checkout.mkdir()
                 unpack(source, checkout, source_alias=item.get('source_alias', ''))
                 directory, cmds = atom_commands(kind, checkout, item)
-                yield Stage(task, cmds, directory, item, workspace)
+                yield Stage(task, cmds, directory, item, workspace, test_reports=test_reports)
                 return
             directory = repo
             if task != primary:
@@ -584,13 +651,13 @@ def execute(job, work):
                 directory.mkdir()
                 unpack(source, directory)
             if scripts:
-                yield Stage(task, scripts[kind], directory, item, directory.parent)
+                yield Stage(task, scripts[kind], directory, item, directory.parent, test_reports=test_reports)
                 return
             if kind == 'browser':
                 (directory / 'dist').mkdir(exist_ok=True)
                 (directory / 'dist/index.html').write_bytes(site_page(repo))
             output = binary if task == 'backend' else workspace / 'devops'
-            yield Stage(task, commands(kind, directory, output), directory, item)
+            yield Stage(task, commands(kind, directory, output), directory, item, test_reports=test_reports)
 
     outputs = TaskOutputs(options, primary) if with_inputs else None
     for phase in phases_plan:
@@ -612,6 +679,7 @@ def execute(job, work):
 
 def archive_outputs(job, elapsed, repo, binary, web, primary_output=None):
     report = {**job, 'seconds': elapsed}
+    report.pop('test_reports', None)
     if job['kind'] == 'archive':
         if 'build' in job['stages'] or 'test' in job['stages']:
             data = primary_output if primary_output is not None else archive_file(repo.parent / 'artifact.bin')

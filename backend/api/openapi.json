@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DevOps Kubernetes API",
-    "version": "1.6.0",
+    "version": "1.7.0",
     "description": "通过 Kubernetes 的 web 服务访问控制台 API，默认使用 kubectl port-forward 转发至回环地址。独立集群使用 HTTPS 域名和 __Secure-devops 会话 Cookie。所有写请求使用 X-Requested-With，除会话登录和退出外，写请求都需提供幂等键。请求体最大 64 KiB。错误结构描述 Go API 响应，网关拦截请求时可能直接返回非 JSON 内容。"
   },
   "servers": [
@@ -7370,6 +7370,156 @@
         ],
         "description": "需要 release.create。只有单环境且目标为 Kubernetes 生产环境的启用中命名 CD 流水线才返回匹配当前版本的有效许可。"
       }
+    },
+    "/api/projects/{id}/test_reports": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "get": {
+        "operationId": "listTestReports",
+        "tags": [
+          "Checks"
+        ],
+        "summary": "查询构建测试结果",
+        "description": "需要 checks.view 权限。按测试报告 ID 倒序分页，每页最多 20 个任务，也包含失败构建的已收集结果。未采集的任务不返回记录。",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "name": "pipeline_id",
+            "schema": {
+              "$ref": "#/components/schemas/PipelineId"
+            },
+            "in": "query"
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "description": "使用 # 加十进制构建编号精确定位构建，或搜索任务标识、任务名称、流水线名称。"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/TestReportPage"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          }
+        }
+      }
+    },
+    "/api/projects/{id}/test_reports/{report}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        },
+        {
+          "in": "path",
+          "name": "report",
+          "required": true,
+          "description": "测试报告 ID",
+          "schema": {
+            "$ref": "#/components/schemas/Id"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getTestReport",
+        "tags": [
+          "Checks"
+        ],
+        "summary": "查询单个任务的测试用例",
+        "description": "需要 checks.view 权限。仅返回指定项目中该次执行的用例名称、测试套件、结果和耗时。",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/TestReportDetail"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -11404,6 +11554,243 @@
           }
         },
         "description": "临时构建只允许使用当前绑定的仓库和别名，主仓和每个附加仓库必须提交已探测的完整分支或标签及对应提交。单仓传空数组。"
+      },
+      "TestReport": {
+        "type": "object",
+        "required": [
+          "id",
+          "run_id",
+          "created_at",
+          "pipeline_id",
+          "pipeline_name",
+          "pipeline_version",
+          "stage",
+          "total",
+          "failed",
+          "errors",
+          "skipped",
+          "duration_ms",
+          "task_status"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "run_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "pipeline_id": {
+            "$ref": "#/components/schemas/PipelineId"
+          },
+          "pipeline_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "pipeline_version": {
+            "$ref": "#/components/schemas/PipelineVersion"
+          },
+          "stage": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 500
+          },
+          "errors": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 500
+          },
+          "skipped": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 500
+          },
+          "duration_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 43200000000
+          },
+          "task_name": {
+            "type": "string",
+            "description": "运行快照中的自定义任务名称（如有）。"
+          },
+          "task_status": {
+            "type": "string",
+            "enum": [
+              "succeeded",
+              "failed",
+              "unknown"
+            ],
+            "description": "任务实例状态。脚本非零退出等情况会导致用例全部通过但任务失败。"
+          }
+        },
+        "additionalProperties": false,
+        "description": "每个任务实例一条。失败、错误、跳过互斥。通过数为总数减去这三项。耗时为用例耗时之和，可能超过实际运行时间。"
+      },
+      "TestCase": {
+        "type": "object",
+        "required": [
+          "name",
+          "suite",
+          "status",
+          "duration_ms"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "suite": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "passed",
+              "failed",
+              "error",
+              "skipped"
+            ]
+          },
+          "duration_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 86400000
+          }
+        },
+        "additionalProperties": false
+      },
+      "TestReportDetail": {
+        "type": "object",
+        "required": [
+          "id",
+          "run_id",
+          "created_at",
+          "pipeline_id",
+          "pipeline_name",
+          "pipeline_version",
+          "stage",
+          "total",
+          "failed",
+          "errors",
+          "skipped",
+          "duration_ms",
+          "cases",
+          "task_status"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "run_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "pipeline_id": {
+            "$ref": "#/components/schemas/PipelineId"
+          },
+          "pipeline_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "pipeline_version": {
+            "$ref": "#/components/schemas/PipelineVersion"
+          },
+          "stage": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 500
+          },
+          "errors": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 500
+          },
+          "skipped": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 500
+          },
+          "duration_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 43200000000
+          },
+          "cases": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/TestCase"
+            }
+          },
+          "task_name": {
+            "type": "string",
+            "description": "运行快照中的自定义任务名称（如有）。"
+          },
+          "task_status": {
+            "type": "string",
+            "enum": [
+              "succeeded",
+              "failed",
+              "unknown"
+            ],
+            "description": "任务实例状态。脚本非零退出等情况会导致用例全部通过但任务失败。"
+          }
+        },
+        "additionalProperties": false
+      },
+      "TestReportPage": {
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TestReport"
+            },
+            "maxItems": 20
+          },
+          "next_cursor": {
+            "type": "string",
+            "pattern": "^([1-9][0-9]{0,18})?$",
+            "description": "下一页的 cursor，末页为空字符串。"
+          }
+        },
+        "additionalProperties": false
       }
     }
   }
