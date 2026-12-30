@@ -15,24 +15,41 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+type cdDestination struct {
+	delivery.Destination
+	ApprovalMode string     `json:"approval_mode"`
+	Approvers    []approver `json:"approvers"`
+}
+
 type cdPipeline struct {
-	Destinations       []delivery.Destination `json:"destinations"`
-	ID                 string                 `json:"id"`
-	Name               string                 `json:"name"`
-	Version            string                 `json:"version"`
-	Enabled            bool                   `json:"enabled"`
-	EnvironmentID      string                 `json:"environment_id"`
-	EnvironmentName    string                 `json:"environment_name"`
-	EnvironmentVersion string                 `json:"environment_version"`
-	Target             string                 `json:"target"`
-	RolloutStrategy    string                 `json:"rollout_strategy,omitempty"`
-	Helm               *delivery.Helm         `json:"helm,omitempty"`
-	DeliveryMode       string                 `json:"delivery_mode"`
-	Ready              bool                   `json:"ready"`
+	Destinations       []cdDestination `json:"destinations"`
+	ID                 string          `json:"id"`
+	Name               string          `json:"name"`
+	Version            string          `json:"version"`
+	Enabled            bool            `json:"enabled"`
+	EnvironmentID      string          `json:"environment_id"`
+	EnvironmentName    string          `json:"environment_name"`
+	EnvironmentVersion string          `json:"environment_version"`
+	Target             string          `json:"target"`
+	RolloutStrategy    string          `json:"rollout_strategy,omitempty"`
+	Helm               *delivery.Helm  `json:"helm,omitempty"`
+	DeliveryMode       string          `json:"delivery_mode"`
+	Ready              bool            `json:"ready"`
+}
+
+// Promotion compares the deployment path with prior releases. Keep mutable
+// display names out of that comparison and snapshot only the chosen policy.
+func (line cdPipeline) path() []delivery.Destination {
+	path := make([]delivery.Destination, len(line.Destinations))
+	for i, d := range line.Destinations {
+		path[i] = d.Destination
+	}
+	return path
 }
 
 const cdFields = `SELECT (
-      SELECT jsonb_agg(jsonb_build_object('id',d.id::text,'name',d.name,'version',d.version::text,'target',d.target)
+      SELECT jsonb_agg(jsonb_build_object('id',d.id::text,'name',d.name,'version',d.version::text,'target',d.target,
+            'approval_mode',d.approval_mode,'approvers',environment_approvers(d.approver_ids))
             ORDER BY s.pos)
       FROM unnest(array_append(c.prerequisite_ids,c.environment_id)) WITH ORDINALITY s(id,pos)
       JOIN project_environment d ON d.project_id=c.project_id AND d.id=s.id
@@ -70,7 +87,15 @@ func cdList(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 		return nil, err
 	}
 	items, err := pgx.CollectRows(rows, pgx.RowToStructByPos[cdPipeline])
-	return api.Page(items, ""), err
+	if err != nil {
+		return nil, err
+	}
+	// An environment can protect a channel before its first CD is created.
+	var protected []string
+	err = tx.QueryRow(r.Context(), `SELECT ARRAY(
+	    SELECT lane FROM unnest(ARRAY['staging','production']) lane
+	    WHERE NOT default_target_open($1,lane))`, project).Scan(&protected)
+	return map[string]any{"items": items, "next_cursor": "", "protected_targets": protected}, err
 }
 
 func cdSave(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
@@ -261,13 +286,14 @@ func resolveCD(r *http.Request, tx pgx.Tx, target, cd, version, environment, env
 	if environment == "" {
 		environment = line.EnvironmentID
 	}
-	for index, d := range line.Destinations {
+	path := line.path()
+	for index, d := range path {
 		if d.ID != environment || d.Version != environmentVersion || d.Target != target {
 			continue
 		}
 		if index > 0 {
 			var ready bool
-			err = tx.QueryRow(ctx, `SELECT cd_can_promote($1,$2,$3,$4,$5,$6)`, project, cd, version, run, environment, line.Destinations).Scan(&ready)
+			err = tx.QueryRow(ctx, `SELECT cd_can_promote($1,$2,$3,$4,$5,$6)`, project, cd, version, run, environment, path).Scan(&ready)
 			if err != nil {
 				return s, err
 			}
@@ -275,7 +301,7 @@ func resolveCD(r *http.Request, tx pgx.Tx, target, cd, version, environment, env
 				return s, api.Fail(409, "promotion_required", "请先在前序环境按顺序成功部署同一构建")
 			}
 		}
-		s = delivery.Snapshot{CDID: line.ID, CDName: line.Name, CDVersion: line.Version, EnvironmentID: d.ID, EnvironmentName: d.Name, EnvironmentVersion: d.Version, Path: line.Destinations}
+		s = delivery.Snapshot{CDID: line.ID, CDName: line.Name, CDVersion: line.Version, EnvironmentID: d.ID, EnvironmentName: d.Name, EnvironmentVersion: d.Version, Path: path}
 		if d.Target == "production" {
 			s.RolloutStrategy = line.RolloutStrategy
 			s.Helm = line.Helm

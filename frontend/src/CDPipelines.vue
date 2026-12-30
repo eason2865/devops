@@ -1,7 +1,8 @@
 <script lang="ts">
 import type { HelmConfig, RolloutStrategy } from './rollout'
+import type { ApprovalPolicy } from './approval'
 
-export interface Destination {
+export interface Destination extends ApprovalPolicy {
   id: string
   name: string
   version: string
@@ -64,6 +65,7 @@ import ListPager from './ListPager.vue'
 import { usePages } from './usePages'
 import { t, translateError } from './i18n'
 import { label } from './navigation'
+import { approvalLabel } from './approval'
 import { helmDraft, helmSummary, rolloutLabel, validHelm } from './rollout'
 import HelmFields from './HelmFields.vue'
 import PipelineStart, { type PipelinePreset } from './PipelineStart.vue'
@@ -71,7 +73,7 @@ import Modal from './Modal.vue'
 import AdminList from './AdminList.vue'
 import CellText from './CellText.vue'
 
-interface Environment {
+interface Environment extends ApprovalPolicy {
   delivery_mode?: CDPipeline['delivery_mode']
   id: string
   name: string
@@ -527,6 +529,8 @@ onBeforeUnmount(reset)
                 <option v-for="e in available(i)" :key="e.id" :value="e.id">
                   {{ e.name }} · {{ environment(e.target)
                   }}<template v-if="e.delivery_mode"> · {{ modeName(e.delivery_mode) }}</template
+                  ><template v-if="e.approval_mode && e.approval_mode !== 'project'">
+                    · {{ approvalLabel(e.approval_mode) }}</template
                   >{{ e.enabled ? '' : label('（已停用）| (disabled)') }}
                 </option>
               </select>

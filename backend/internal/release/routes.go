@@ -29,26 +29,41 @@ func Register(m *http.ServeMux) {
 	api.Handle(m, "POST /api/projects/{id}/releases/{release_id}/withdraw", withdraw)
 }
 
+type approver struct {
+	ID   string `json:"id"`
+	Name string `json:"display_name"`
+}
+
+type vote struct {
+	By       string `json:"reviewed_by"`
+	At       string `json:"reviewed_at"`
+	Decision string `json:"decision"`
+	Note     string `json:"note"`
+}
+
 type plan struct {
 	quality.PipelineSnapshot
 	delivery.Snapshot
-	Ready          bool   `json:"cd_ready"`
-	ID             string `json:"id"`
-	Run            string `json:"run_id,omitempty"`
-	Digest         string `json:"artifact_digest"`
-	Target         string `json:"target"`
-	Image          string `json:"image,omitempty"`
-	Reason         string `json:"reason"`
-	Creator        string `json:"created_by"`
-	Created        string `json:"created_at"`
-	Status         string `json:"status"`
-	Deadline       string `json:"approval_deadline,omitempty"`
-	Closed         string `json:"closed_at,omitempty"`
-	WithdrawReason string `json:"withdraw_reason,omitempty"`
-	Reviewer       string `json:"reviewed_by"`
-	Reviewed       string `json:"reviewed_at"`
-	Note           string `json:"review_note"`
-	Check          string `json:"check_status"`
+	Ready          bool       `json:"cd_ready"`
+	ID             string     `json:"id"`
+	Run            string     `json:"run_id,omitempty"`
+	Digest         string     `json:"artifact_digest"`
+	Target         string     `json:"target"`
+	Image          string     `json:"image,omitempty"`
+	Reason         string     `json:"reason"`
+	Creator        string     `json:"created_by"`
+	Created        string     `json:"created_at"`
+	Status         string     `json:"status"`
+	Deadline       string     `json:"approval_deadline,omitempty"`
+	Closed         string     `json:"closed_at,omitempty"`
+	WithdrawReason string     `json:"withdraw_reason,omitempty"`
+	Reviewer       string     `json:"reviewed_by"`
+	Reviewed       string     `json:"reviewed_at"`
+	Note           string     `json:"review_note"`
+	ApprovalMode   string     `json:"approval_mode"`
+	Approvers      []approver `json:"approvers"`
+	Reviews        []vote     `json:"reviews"`
+	Check          string     `json:"check_status"`
 }
 
 const fields = `id::text,coalesce(run_id::text,''),artifact_digest,target,coalesce(image,''),reason,created_by::text,
@@ -58,6 +73,7 @@ const fields = `id::text,coalesce(run_id::text,''),artifact_digest,target,coales
     at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),''),
  coalesce(withdraw_reason,''),
  coalesce(reviewed_by::text,''),coalesce(to_char(reviewed_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),''),review_note,
+ approval_mode,approvers,reviews,
  CASE WHEN permit_id IS NOT NULL THEN
       CASE WHEN EXISTS(SELECT 1 FROM external_image_permit i WHERE i.id=release_plan.permit_id AND ` + delivery.PermitActive + `)
            THEN 'external' ELSE 'unavailable' END
@@ -66,12 +82,17 @@ const fields = `id::text,coalesce(run_id::text,''),artifact_digest,target,coales
       AND build_run.artifact_digest=release_plan.artifact_digest AND build_run.status='succeeded'
       AND ` + quality.ReleasableSQL + `), 'unavailable') END,
     coalesce((SELECT ` + quality.PipelineSQL + ` FROM build_run b WHERE b.project_id=release_plan.project_id AND b.id=release_plan.run_id),'{}'::jsonb),
-    ` + delivery.SnapshotSQL + `,(cd_id IS NULL OR EXISTS(` + delivery.CurrentSQL + `))`
+    ` + delivery.SnapshotSQL + `,CASE WHEN cd_id IS NULL THEN default_target_open(project_id,target)
+    ELSE EXISTS(` + delivery.CurrentSQL + `) END`
 
 func scan(row pgx.Row) (plan, error) {
 	var p plan
 	err := row.Scan(&p.ID, &p.Run, &p.Digest, &p.Target, &p.Image, &p.Reason, &p.Creator, &p.Created, &p.Status, &p.Deadline, &p.Closed, &p.WithdrawReason,
-		&p.Reviewer, &p.Reviewed, &p.Note, &p.Check, &p.PipelineSnapshot, &p.Snapshot, &p.Ready)
+		&p.Reviewer, &p.Reviewed, &p.Note, &p.ApprovalMode, &p.Approvers, &p.Reviews,
+		&p.Check, &p.PipelineSnapshot, &p.Snapshot, &p.Ready)
+	if p.ApprovalMode == "project" && p.Reviewer != "" {
+		p.Reviews = []vote{{By: p.Reviewer, At: p.Reviewed, Decision: p.Status, Note: p.Note}}
+	}
 	return p, err
 }
 
@@ -83,7 +104,8 @@ func list(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	case "mine":
 		filter = " AND created_by=$5"
 	case "inbox":
-		filter = " AND created_by<>$5 AND status='pending' AND release_status(status,approval_deadline)='pending'"
+		filter = ` AND created_by<>$5 AND status='pending' AND release_status(status,approval_deadline)='pending'
+            AND waiting_for_vote(project_id,approval_mode,approvers,reviews,$5)`
 		role = "release.approve"
 	case "history":
 		filter = " AND release_status(status,approval_deadline)<>'pending'"
@@ -232,14 +254,35 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
  VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'default')::bigint,$9,$10,NULLIF($11,'')::bigint,$12,$13,$14,COALESCE(NULLIF($15::jsonb,'null'),'[]'),NULLIF($16,''),$17,
  statement_timestamp(),statement_timestamp()+make_interval(mins=>$18::integer)) ON CONFLICT DO NOTHING RETURNING `+fields,
 		r.PathValue("id"), id, digest, in.Target, in.Reason, a.ID, in.Image, destination.CDID, destination.CDName, destination.CDVersion, destination.EnvironmentID, destination.EnvironmentName, destination.EnvironmentVersion, in.Permit, destination.Path, destination.RolloutStrategy, destination.Helm, timeout))
-	var dbErr *pgconn.PgError
-	if errors.As(err, &dbErr) && dbErr.Code == "55P03" {
-		return nil, api.Fail(409, "release_busy", "发布申请正在变更，请刷新后重试")
-	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, api.Fail(409, "duplicate_plan", "该制品在此环境已有待审批计划")
 	}
-	return p, err
+	return p, reviewError(err)
+}
+
+func reviewError(err error) error {
+	var dbErr *pgconn.PgError
+	if errors.As(err, &dbErr) {
+		switch dbErr.ConstraintName {
+		case "review_environment_changed":
+			return delivery.Changed()
+		case "approvers_unavailable":
+			return api.Fail(409, "approvers_unavailable", "指定审批人不可用，请检查环境审批设置及成员权限")
+		case "not_designated":
+			return notDesignated()
+		case "already_voted":
+			return alreadyVoted()
+		}
+	}
+	return delivery.AdmissionError(err)
+}
+
+func notDesignated() error {
+	return api.Fail(403, "not_designated", "你不是该申请的指定审批人")
+}
+
+func alreadyVoted() error {
+	return api.Fail(409, "already_voted", "你已审核此申请，请刷新")
 }
 
 func review(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
@@ -263,11 +306,14 @@ func review(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	var creator int64
 	var run, permit *int64
 	var state, digest string
-	var unbound bool
+	var unbound, designated, voted bool
 	var strategy string
 	err := tx.QueryRow(r.Context(), `SELECT created_by,release_status(status,approval_deadline),run_id,permit_id,artifact_digest,target='production' AND image IS NULL,
-        coalesce(rollout_strategy,'') FROM release_plan
-		WHERE project_id=$1 AND id=$2 FOR UPDATE`, project, id).Scan(&creator, &state, &run, &permit, &digest, &unbound, &strategy)
+        coalesce(rollout_strategy,''),
+        approval_mode='project' OR approvers @> jsonb_build_array(jsonb_build_object('id',$3::bigint::text)),
+        reviews @> jsonb_build_array(jsonb_build_object('reviewed_by',$3::bigint::text))
+        FROM release_plan WHERE project_id=$1 AND id=$2 FOR UPDATE`, project, id, a.ID).
+		Scan(&creator, &state, &run, &permit, &digest, &unbound, &strategy, &designated, &voted)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, api.Fail(404, "not_found", "发布计划不存在或不可见")
 	}
@@ -277,8 +323,14 @@ func review(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	if creator == a.ID {
 		return nil, api.Fail(403, "self_review", "不能审批本人提交的计划")
 	}
+	if !designated {
+		return nil, notDesignated()
+	}
 	if state != "pending" {
 		return nil, alreadyClosed()
+	}
+	if voted {
+		return nil, alreadyVoted()
 	}
 	if in.RolloutStrategy != "" && (strategy == "" || in.Decision != "approved") {
 		return nil, api.Fail(422, "invalid_review", "仅批准生产发布时可确认发布策略")
@@ -314,14 +366,15 @@ func download(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	project := r.PathValue("id")
 	var run int64
 	var digest string
-	err := tx.QueryRow(r.Context(), `SELECT run_id,artifact_digest FROM release_plan
+	err := tx.QueryRow(r.Context(), `SELECT run_id,artifact_digest,
+		CASE WHEN cd_id IS NULL THEN require_default_target(project_id,target) END FROM release_plan
 		WHERE project_id=$1 AND id=$2 AND status='approved' AND target='staging'`,
-		project, r.PathValue("release_id")).Scan(&run, &digest)
+		project, r.PathValue("release_id")).Scan(&run, &digest, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, api.Fail(404, "not_found", "未找到已批准的预发布制品")
 	}
 	if err != nil {
-		return nil, err
+		return nil, delivery.AdmissionError(err)
 	}
 	if _, err := quality.RequirePassed(r.Context(), tx, project, run, digest); err != nil {
 		return nil, err

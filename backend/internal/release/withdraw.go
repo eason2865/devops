@@ -21,7 +21,7 @@ func decisionResult(row pgx.Row) (any, error) {
 	if errors.Is(err, pgx.ErrNoRows) || (errors.As(err, &dbErr) && dbErr.ConstraintName == "release_closed") {
 		return nil, alreadyClosed()
 	}
-	return p, err
+	return p, reviewError(err)
 }
 
 func withdraw(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {

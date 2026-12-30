@@ -236,7 +236,7 @@ export async function page<T>(path: string, cursor = '', signal?: AbortSignal): 
   ) {
     throw new ApiError(200, '列表响应格式异常，请检查接口地址。', 'invalid_response')
   }
-  return { items: data.items, next_cursor: data.next_cursor || '' }
+  return { ...data, next_cursor: data.next_cursor || '' }
 }
 
 // randomUUID may be unavailable in embedded browsers or on a local test network.

@@ -1,6 +1,8 @@
 export const variablesConflict =
   '项目变量与任务参数合并后超出限额。每个任务最多 16 个参数，整条流水线的任务配置最多 64 KiB。请减少参数或缩短变量值后重试。'
 
+export const protectedTarget = '此发布通道已有指定审批环境，请选择命名的 CD 流水线'
+
 export const errorMessages: Record<string, string> = {
   [variablesConflict]:
     'Merged project variables and task parameters exceed the limit of 16 parameters per task or 64 KiB of task settings per pipeline. Remove parameters or shorten values and retry.',
@@ -39,6 +41,16 @@ export const errorMessages: Record<string, string> = {
   该规则已存在: 'This rule already exists.',
   接口规则不存在: 'Rule not found.',
 
+  请检查审批方式并选择具有审批权限的项目成员:
+    'Check the approval policy and choose project members with approval permission.',
+  '指定审批人不可用，请检查环境审批设置及成员权限':
+    'Designated approvers are unavailable. Check environment settings and member permissions.',
+  你不是该申请的指定审批人: 'You are not a designated approver for this request.',
+  '你已审核此申请，请刷新': 'You have already reviewed this request. Refresh to see its status.',
+  [protectedTarget]:
+    'This channel has an environment with designated approvers. Choose a CD pipeline bound to the environment.',
+  '同一部署目标已有启用的环境，请先停用重复环境再配置指定审批':
+    'An active environment already uses this deployment target. Disable the duplicate environment before designating approvers.',
   缺少发布或审批权限: 'Publisher or approver access is required.',
   外部镜像许可已失效或与发布目标不匹配:
     'The image permit has expired, was revoked or does not match this destination.',
@@ -61,6 +73,7 @@ export const errorMessages: Record<string, string> = {
   不能审批本人提交的计划: 'You cannot review your own request.',
   '计划已审批，请刷新': 'The request has already been reviewed. Refresh the list.',
   '申请已结束，请刷新': 'This request is closed. Refresh the list.',
+  '审批权限正在变更，请刷新后重试': 'Approval permissions are changing. Refresh and try again.',
   '发布申请正在变更，请刷新后重试': 'This request is changing. Refresh and try again.',
   仅申请人可撤回发布申请: 'Only the requester can withdraw a release request.',
   '撤回理由须为 1 至 500 个字符': 'Enter a withdrawal reason between 1 and 500 characters.',

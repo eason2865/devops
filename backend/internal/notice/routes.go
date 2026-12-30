@@ -72,6 +72,7 @@ WITH membership AS (
  FROM release_plan p JOIN membership m USING(project_id)
  WHERE p.status='pending' AND release_status(p.status,p.approval_deadline)='pending'
  AND p.created_by<>$1 AND 'release.approve'=ANY(m.grants) AND 'release.view'=ANY(m.grants)
+ AND waiting_for_vote(p.project_id,p.approval_mode,p.approvers,p.reviews,$1)
  UNION ALL
  SELECT 'review',p.id,p.project_id,release_status(p.status,p.approval_deadline),'',coalesce(p.reviewed_at,p.closed_at,p.approval_deadline)
  FROM release_plan p JOIN membership m USING(project_id)
@@ -90,7 +91,10 @@ WITH membership AS (
  SELECT 'deployment',d.id,d.project_id,d.status,d.action,d.created_at
  FROM deployment_record d JOIN membership m USING(project_id)
  JOIN release_plan p ON p.id=d.release_id AND p.project_id=d.project_id
- WHERE d.created_by<>$1 AND (p.created_by=$1 OR p.reviewed_by=$1) AND 'deployments.view'=ANY(m.grants)
+ WHERE d.created_by<>$1 AND (p.created_by=$1 OR p.reviewed_by=$1
+    OR (jsonb_array_length(p.reviews)>1 AND
+        jsonb_path_query_array(p.reviews,'$[*].reviewed_by') ? $1::bigint::text))
+ AND 'deployments.view'=ANY(m.grants)
 ), messages AS (
  SELECT v.category||':'||v.id AS key, v.*, r.notice_key IS NOT NULL AS seen
  FROM visible v LEFT JOIN notice_read r ON r.principal_id=$1 AND r.notice_key=v.category||':'||v.id

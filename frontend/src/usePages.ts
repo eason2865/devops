@@ -19,6 +19,7 @@ export function usePages<T>(
   key?: string,
 ) {
   const items = shallowRef<T[]>([])
+  const metadata = shallowRef<Record<string, unknown>>({})
   const history = useCursorPages(key)
   const loading = ref(false)
   const error = ref('')
@@ -30,6 +31,7 @@ export function usePages<T>(
     stale.value = false
     error.value = ''
     items.value = []
+    metadata.value = {}
     loading.value = false
   }
   async function load(direction: PageTarget = 'refresh', keepOnFailure = false) {
@@ -41,6 +43,7 @@ export function usePages<T>(
     if (direction !== 'poll') {
       stale.value = false
       items.value = []
+      metadata.value = {}
       error.value = ''
     }
     try {
@@ -51,14 +54,20 @@ export function usePages<T>(
         if (!history.accept(result)) continue
         stale.value = false
         error.value = ''
-        items.value = result.items.filter(include)
+        // Keep endpoint-specific fields in sync with the accepted page only.
+        const { items: rows, next_cursor: _cursor, ...fields } = result
+        metadata.value = fields
+        items.value = rows.filter(include)
         return
       }
     } catch (err) {
       if (!signal.aborted) {
         stale.value =
           keepOnFailure && direction === 'poll' && !!items.value.length && transientReadError(err)
-        if (!stale.value) items.value = []
+        if (!stale.value) {
+          items.value = []
+          metadata.value = {}
+        }
         error.value = explain(err)
       }
     } finally {
@@ -67,6 +76,7 @@ export function usePages<T>(
   }
   return {
     items,
+    metadata,
     next: history.next,
     previous: history.previous,
     pageNumber: history.pageNumber,

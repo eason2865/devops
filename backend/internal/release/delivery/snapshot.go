@@ -8,6 +8,7 @@ import (
 
 	"devops/internal/api"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // RequestedStrategy distinguishes omitted legacy input from explicit null,
@@ -121,4 +122,17 @@ func RequireCurrent(ctx context.Context, tx pgx.Tx, project, id string) error {
 
 func Changed() error {
 	return api.Fail(409, "delivery_changed", "发布流水线或环境已变更，请重新申请")
+}
+
+func AdmissionError(err error) error {
+	var pg *pgconn.PgError
+	if errors.As(err, &pg) {
+		if pg.Code == "55P03" {
+			return api.Fail(409, "release_busy", "发布申请正在变更，请刷新后重试")
+		}
+		if pg.ConstraintName == "protected_target" {
+			return api.Fail(409, "protected_target", "此发布通道已有指定审批环境，请选择命名的 CD 流水线")
+		}
+	}
+	return err
 }

@@ -29,13 +29,23 @@ import { usePages, withSearch } from './usePages'
 import { useRecordSearch } from './useSearchQuery'
 import Modal from './Modal.vue'
 import BuildSelector from './BuildSelector.vue'
+import ApprovalSummary from './ApprovalSummary.vue'
+import { protectedTarget } from './errorMessages'
+import {
+  approvalBlock,
+  approvalProgress,
+  assigned,
+  type ApprovalPolicy,
+  type Review,
+} from './approval'
 
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ project: Project; me: User; tool: string }>()
 type Target = 'staging' | 'production'
 type Decision = 'approved' | 'rejected'
 type CheckStatus = 'external' | 'passed' | 'unchecked' | 'failed' | 'unavailable'
-interface Release extends DeliverySnapshot {
+interface Release extends DeliverySnapshot, ApprovalPolicy {
+  reviews?: Review[]
   cd_ready: boolean
   id: string
   run_id?: string
@@ -115,11 +125,14 @@ function checkLabel(status: CheckStatus) {
       )
   }
 }
+const voted = (item: Release) => item.reviews?.some((review) => review.reviewed_by === props.me.id)
 const canReview = (item: Release) =>
   approver.value &&
   item.status === 'pending' &&
   !!item.created_by &&
-  item.created_by !== props.me.id
+  item.created_by !== props.me.id &&
+  assigned(item, props.me.id) &&
+  !voted(item)
 const canWithdraw = (item: Release) =>
   canCreate.value && item.status === 'pending' && item.created_by === props.me.id
 const disclaimer = computed(() =>
@@ -140,6 +153,33 @@ const stages = computed(() => chosen.value?.destinations ?? [])
 const multi = computed(() => stages.value.length > 1)
 const destination = computed(() => stages.value.find((step) => step.id === stageId.value))
 const readyLines = computed(() => lines.value.filter((x) => x.ready))
+// Also remember 409s when the policy changes after the directory loaded.
+const protectedChannels = ref(new Set<Target>())
+const blockedChannels = computed(() => {
+  const result = new Set(protectedChannels.value)
+  const targets = choices.metadata.value.protected_targets
+  if (Array.isArray(targets)) {
+    for (const lane of targets)
+      if (lane === 'staging' || lane === 'production') result.add(lane)
+    return result
+  }
+  // Older directories only expose policies via linked stages.
+  for (const line of readyLines.value)
+    for (const step of line.destinations ?? [])
+      if (step.approval_mode === 'any' || step.approval_mode === 'all') result.add(step.target)
+  return result
+})
+function defaultBlocked(item: Release) {
+  return (
+    (!item.cd_id || item.cd_id === 'default') &&
+    (item.cd_ready === false || blockedChannels.value.has(item.target))
+  )
+}
+const approvalHint = computed(() =>
+  cdId.value === 'default' && blockedChannels.value.has(target.value)
+    ? translateError(protectedTarget)
+    : approvalBlock(destination.value, props.me.id),
+)
 // A named destination must never silently turn into a default release.
 const unavailable = computed(
   () =>
@@ -283,6 +323,7 @@ const requestHelm = computed(
 function approvable(item: Release) {
   return (
     item.cd_ready !== false &&
+    !defaultBlocked(item) &&
     gatePassed(item) &&
     (item.target === 'staging' || !!item.image) &&
     (item.rollout_strategy !== 'helm' || validHelm(item.helm))
@@ -315,7 +356,7 @@ async function verifyDeadline() {
     const result = await page<Release>(pathForID, '', signal)
     if (signal.aborted) return
     const current = result.items.find((row) => row.id === item.id)
-    if (current?.status === 'pending') {
+    if (current?.status === 'pending' && (canReview(current) || canWithdraw(current))) {
       selected.value = current
       deadlineCheck.value = undefined
       return
@@ -324,7 +365,14 @@ async function verifyDeadline() {
     close()
     refreshNotices()
     await list.load()
-    if (active === generation && !error.value) closedRequest.value = item.id
+    if (active === generation && !error.value) {
+      if (current?.status === 'pending')
+        error.value = text(
+          '该申请已移出待审批列表。',
+          'This request is no longer awaiting your review.',
+        )
+      else closedRequest.value = item.id
+    }
   } catch (err) {
     if (signal.aborted) return
     deadlineCheck.value = 'failed'
@@ -355,6 +403,7 @@ watch([items, modal, selected, busy, loading, stale, deadlineCheck], (_, __, onC
 const hiddenByFilters = computed(
   () =>
     notice.value &&
+    view.value !== 'inbox' &&
     ((filter.value && filter.value !== (notice.value.cd_id || 'default')) ||
       (pipelineId.value && notice.value.source === 'external') ||
       (search.value &&
@@ -388,6 +437,7 @@ const ready = computed(() => {
     )
   return (
     modal.value === 'create' &&
+    !approvalHint.value &&
     timeoutMinutes.value !== null &&
     canCreate.value &&
     (external.value || (canSeeBuilds.value && !!run.value && !runsLoading.value)) &&
@@ -449,11 +499,15 @@ function refreshList(direction: PageTarget = 'refresh') {
   closedRequest.value = ''
   notice.value = undefined
   void list.load(direction)
-  if (direction === 'refresh' && permits(props.project, 'release.view')) void choices.load('poll')
+  if (direction === 'refresh') {
+    protectedChannels.value.clear()
+    if (permits(props.project, 'release.view')) void choices.load('poll')
+  }
 }
 async function download(item: Release) {
   if (
     item.cd_ready === false ||
+    defaultBlocked(item) ||
     downloading.value ||
     item.check_status !== 'passed' ||
     !permits(props.project, 'release.download')
@@ -475,6 +529,8 @@ async function download(item: Release) {
     setTimeout(() => URL.revokeObjectURL(link.href), 1000)
   } catch (err) {
     if (active !== generation) return
+    if (err instanceof ApiError && err.code === 'protected_target')
+      protectedChannels.value.add(item.target)
     if (err instanceof ApiError && [403, 404, 409].includes(err.status)) await list.load()
     if (active === generation && !error.value) error.value = explain(err)
   } finally {
@@ -528,7 +584,10 @@ async function save() {
     await list.load()
   } catch (err) {
     if (active !== generation) return
-    if (err instanceof ApiError && err.code === 'promotion_required') {
+    if (err instanceof ApiError && err.code === 'protected_target') {
+      protectedChannels.value.add(item?.target ?? target.value)
+      decision.value = undefined
+    } else if (err instanceof ApiError && err.code === 'promotion_required') {
       formError.value = text(
         '请按顺序在前序环境成功部署同一构建后再申请。',
         'Deploy the same build to each earlier environment in order before requesting this stage.',
@@ -564,6 +623,7 @@ async function save() {
         )
     } else if (item && err instanceof ApiError && [403, 404, 409].includes(err.status)) {
       close()
+      refreshNotices()
       await list.load()
       if (active === generation && !error.value) error.value = explain(err)
     } else {
@@ -604,6 +664,7 @@ function reset() {
   expanded.value = ''
   list.reset()
   choices.reset()
+  protectedChannels.value.clear()
   notice.value = undefined
 }
 watch(
@@ -681,7 +742,18 @@ onBeforeUnmount(reset)
     </p>
     <p v-if="notice" role="status" class="success">
       {{ text('申请', 'Request') }} #{{ notice.id }} ·
-      {{ notice.status === 'pending' ? text('已提交', 'Submitted') : outcome(notice.status) }}
+      <template v-if="notice.status === 'pending' && voted(notice)">
+        {{
+          text(
+            '已记录同意意见，等待其他审批人',
+            'Your approval was recorded. Waiting for other reviewers',
+          )
+        }}
+        · {{ approvalProgress(notice) }}
+      </template>
+      <template v-else>{{
+        notice.status === 'pending' ? text('已提交', 'Submitted') : outcome(notice.status)
+      }}</template>
       <button
         v-if="hiddenByFilters"
         type="button"
@@ -739,6 +811,9 @@ onBeforeUnmount(reset)
           <strong :id="'request-' + item.id"
             >#{{ item.id }} · {{ environment(item.target) }}
             <small><CellText :text="deliveryName(item)" :detail="stamp(item)" /></small>
+            <small v-if="item.approval_mode && item.approval_mode !== 'project'">{{
+              approvalProgress(item)
+            }}</small>
             <small v-if="item.cd_ready === false" class="danger">{{
               text('配置已变更', 'Configuration changed')
             }}</small></strong
@@ -808,7 +883,17 @@ onBeforeUnmount(reset)
             <dd>#{{ item.run_id }}</dd>
           </template>
           <dt>{{ text('发布流水线', 'CD pipeline') }}</dt>
-          <dd>{{ stamp(item) }}</dd>
+          <dd>
+            {{ stamp(item) }}
+            <small
+              v-if="
+                defaultBlocked(item) && (item.status === 'pending' || item.status === 'approved')
+              "
+              class="danger"
+            >
+              {{ translateError(protectedTarget) }}
+            </small>
+          </dd>
           <dt>{{ text('申请人', 'Requester') }}</dt>
           <dd>
             {{ actor(item.created_by) }}
@@ -846,6 +931,29 @@ onBeforeUnmount(reset)
           </dd>
           <dt>{{ text('申请理由', 'Reason') }}</dt>
           <dd>{{ item.reason }}</dd>
+          <template v-if="item.approval_mode || item.reviews?.length">
+            <dt>{{ text('审批方式', 'Approval policy') }}</dt>
+            <dd>
+              <ApprovalSummary :policy="item" />
+              <small
+                v-if="
+                  approver &&
+                  item.status === 'pending' &&
+                  item.created_by !== me.id &&
+                  !canReview(item)
+                "
+              >
+                {{
+                  voted(item)
+                    ? text('你已审核此申请', 'You have already reviewed this request.')
+                    : text(
+                        '你不是该申请的指定审批人',
+                        'You are not a designated approver for this request.',
+                      )
+                }}
+              </small>
+            </dd>
+          </template>
           <template v-if="item.approval_deadline">
             <dt>{{ text('审批截止', 'Approval deadline') }}</dt>
             <dd>{{ date(item.approval_deadline) }}</dd>
@@ -862,7 +970,11 @@ onBeforeUnmount(reset)
               {{ text('审批超时，需重新申请。', 'Approval timed out. Submit a new request.') }}
             </dd>
           </template>
-          <template v-else-if="item.status === 'approved' || item.status === 'rejected'">
+          <template
+            v-else-if="
+              !item.reviews?.length && (item.status === 'approved' || item.status === 'rejected')
+            "
+          >
             <dt>{{ text('审批人', 'Reviewer') }}</dt>
             <dd>{{ actor(item.reviewed_by) }} · {{ date(item.reviewed_at) }}</dd>
             <dt>{{ text('审批意见', 'Review note') }}</dt>
@@ -873,6 +985,7 @@ onBeforeUnmount(reset)
               item.status === 'approved' &&
               item.target === 'staging' &&
               item.cd_ready !== false &&
+              !defaultBlocked(item) &&
               item.check_status === 'passed' &&
               permits(project, 'release.download')
             "
@@ -938,6 +1051,7 @@ onBeforeUnmount(reset)
           <span v-if="selected.run_id">{{ text('构建', 'Build') }} #{{ selected.run_id }}</span>
           <code v-else>{{ selected.image }}</code>
           <p>{{ text('申请理由', 'Reason') }} · {{ selected.reason }}</p>
+          <ApprovalSummary :policy="selected" />
         </template>
         <template v-else-if="selected">
           <span v-if="selected.source === 'external'"
@@ -947,7 +1061,16 @@ onBeforeUnmount(reset)
           >
           <span v-else>CI · {{ ciStamp(selected) }}</span>
           <span>CD · {{ stamp(selected) }}</span>
-          <p v-if="selected.cd_ready === false" role="alert" class="error">
+          <p v-if="defaultBlocked(selected)" role="alert" class="error">
+            {{ translateError(protectedTarget) }}
+            {{
+              text(
+                '此申请只能驳回或由申请人撤回。',
+                'Reject this request or ask the requester to withdraw it.',
+              )
+            }}
+          </p>
+          <p v-else-if="selected.cd_ready === false" role="alert" class="error">
             {{
               text(
                 '配置已变更，只能驳回并重新申请。',
@@ -985,6 +1108,7 @@ onBeforeUnmount(reset)
             }}</span>
           </div>
           <p>{{ text('申请理由', 'Reason') }} · {{ selected.reason }}</p>
+          <ApprovalSummary :policy="selected" />
           <p :class="{ danger: !gatePassed(selected) }">
             {{ approvalStatus(selected) }}
             <template v-if="selected.check_status === 'unavailable'">
@@ -1067,6 +1191,12 @@ onBeforeUnmount(reset)
               chosen.environment_version
             }}</small
           >
+          <ApprovalSummary
+            v-if="destination || !approvalHint"
+            :policy="destination"
+            :requester="me.id"
+          />
+          <small v-if="approvalHint" role="alert" class="error">{{ approvalHint }}</small>
           <label v-if="!multi && chosen?.target === 'production'"
             >{{ text('制品来源', 'Artifact source') }}
             <select v-searchable name="source" v-model="source">

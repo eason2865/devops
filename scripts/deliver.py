@@ -126,6 +126,23 @@ class Refused(ValueError):
     """Preconditions or an unresolved operation prevented an attempted rollout."""
 
 
+def check_approvals(plan, environment):
+    """Check the frozen votes against the bound environment before a new deployment."""
+    mode = environment.get('approval_mode', 'project')
+    if mode != plan.get('approval_mode', 'project'):
+        raise Refused('The approval policy has changed')
+    if mode == 'project':
+        return
+    roster = {p['id'] for p in environment['approvers']}
+    votes = plan.get('reviews', [])
+    voters = {vote['reviewed_by'] for vote in votes}
+    if (not voters or len(voters) != len(votes) or plan['created_by'] in voters
+            or roster != {p['id'] for p in plan.get('approvers', [])}
+            or not voters <= roster or any(vote['decision'] != 'approved' for vote in votes)
+            or not (mode == 'any' and len(voters) == 1 or mode == 'all' and voters == roster)):
+        raise Refused('Missing or inconsistent designated approvals')
+
+
 def check_environment(client, base, plan, destination, *, recovery=False):
     """Only a trusted operator supplies coordinates. Never run a target from the API."""
     environment_id = plan.get('environment_id', '')
@@ -134,6 +151,8 @@ def check_environment(client, base, plan, destination, *, recovery=False):
             or (not recovery and (plan.get('cd_ready', not named) is not True))):
         raise Refused('The approved CD pipeline or target environment has changed')
     if not named:
+        if not recovery:
+            check_approvals(plan, {})
         return
     item = next((e for e in client.entries(base+'/environments') if e['id'] == environment_id), None)
     if (not item or item['target'] != plan['target'] or
@@ -144,6 +163,8 @@ def check_environment(client, base, plan, destination, *, recovery=False):
     if not recovery and (not item['enabled'] or item['version'] != plan['environment_version']
                          or item['name'] != plan['environment_name']):
         raise Refused('The approved environment is disabled or has changed')
+    if not recovery:
+        check_approvals(plan, item)
     return item
 
 

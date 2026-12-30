@@ -100,7 +100,7 @@ func claim(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	tag, err := tx.Exec(ctx, `INSERT INTO production_claim(project_id,release_id,operation_id,target_fingerprint,created_by,recovery_only,rollout_strategy)
  VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`, project, id, in.Operation, in.Fingerprint, actor.ID, in.Recovery, a.strategy)
 	if err != nil {
-		return nil, err
+		return nil, delivery.AdmissionError(err)
 	}
 	if tag.RowsAffected() == 0 {
 		var same bool

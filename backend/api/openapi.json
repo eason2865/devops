@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DevOps Kubernetes API",
-    "version": "1.12.0",
+    "version": "1.13.0",
     "description": "通过 Kubernetes 的 web 服务访问控制台 API，默认使用 kubectl port-forward 转发至回环地址。独立集群使用 HTTPS 域名和 __Secure-devops 会话 Cookie。所有写请求使用 X-Requested-With，除会话登录和退出外，写请求都需提供幂等键。请求体最大 64 KiB。错误结构描述 Go API 响应，网关拦截请求时可能直接返回非 JSON 内容。"
   },
   "servers": [
@@ -1710,7 +1710,7 @@
           "Releases"
         ],
         "summary": "查询项目发布计划",
-        "description": "需要 release.view 权限。inbox 视图需要 release.approve 权限。按计划 ID 倒序，每页最多 20 条。check_status 为查询时该计划所固定制品的最新复检状态。无效视图或游标返回 400。inbox 仅含仍可审批的其他人申请。history 包含已批准、驳回、撤回和超时的申请。",
+        "description": "需要 release.view 权限。inbox 视图需要 release.approve 权限。按计划 ID 倒序，每页最多 20 条。check_status 为查询时该计划所固定制品的最新复检状态。无效视图或游标返回 400。inbox 仅含仍可审批的其他人申请。history 包含已批准、驳回、撤回和超时的申请。指定审批人时 inbox 排除未指定或已投票的账号。",
         "parameters": [
           {
             "$ref": "#/components/parameters/View"
@@ -1794,7 +1794,7 @@
           "Releases"
         ],
         "summary": "提交发布计划",
-        "description": "需要 release.create 权限。项目构建须成功且最新复检通过，未复检返回 409 check_required，未通过返回 409 check_failed。生产须指定本次构建登记的镜像或获准的外部镜像，预发布不能指定镜像。前置环境必须按顺序成功部署同一构建和同一 CD 版本。前序部署缺失、乱序、被回退或替换时返回 409 promotion_required。同一制品在同一环境已有待审批计划时返回 409 duplicate_plan。新计划为 pending，审批和部署分别进行。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。可设置审批时限，省略时不限时。已撤回或超时后可用新幂等键重新申请。重提时原申请被锁返回 409 release_busy，可稍后用本次幂等键和原请求体重试。",
+        "description": "需要 release.create 权限。项目构建须成功且最新复检通过，未复检返回 409 check_required，未通过返回 409 check_failed。生产须指定本次构建登记的镜像或获准的外部镜像，预发布不能指定镜像。前置环境必须按顺序成功部署同一构建和同一 CD 版本。前序部署缺失、乱序、被回退或替换时返回 409 promotion_required。同一制品在同一环境已有待审批计划时返回 409 duplicate_plan。新计划为 pending，审批和部署分别进行。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。可设置审批时限，省略时不限时。已撤回或超时后可用新幂等键重新申请。重提时原申请被锁返回 409 release_busy，可稍后用本次幂等键和原请求体重试。申请固定当次环境的审批策略。指定名单已失效或无法满足禁止自审的要求时返回 409 approvers_unavailable。启用指定审批后，同通道默认发布无法新建、批准、下载或开始部署，返回 409 protected_target。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -1884,7 +1884,7 @@
           "Releases"
         ],
         "summary": "审批发布计划",
-        "description": "需要 release.approve 权限。不能审批本人提交的计划。仅可决定 pending 计划，已审批或被其他审批人抢先处理返回 409。批准时重验 CD 版本、环境、前序部署和构建质量或外部许可，驳回不受这些条件限制。审批不触发部署。未绑定镜像的历史生产申请只能驳回。批准滚动升级或 Helm 升级必须回传申请中的 rollout_strategy，缺失或不匹配返回 409 strategy_mismatch。驳回时省略该字段。申请已撤回或已过审批时限时返回 409 already_reviewed。",
+        "description": "需要 release.approve 权限。不能审批本人提交的计划。仅可决定 pending 计划，已结束返回 409。批准时重验 CD 版本、环境、前序部署和构建质量或外部许可，驳回不受这些条件限制。审批不触发部署。未绑定镜像的历史生产申请只能驳回。批准滚动升级或 Helm 升级必须回传申请中的 rollout_strategy，缺失或不匹配返回 409 strategy_mismatch。驳回时省略该字段。申请已撤回或已过审批时限时返回 409 already_reviewed。指定模式下，未获指定返回 403 not_designated，待审批时重复投票返回 409 already_voted，名单资格不足返回 409 approvers_unavailable。会签的每次成功投票都返回 200，必须检查 status，pending 仍需其他人审批。启用指定审批后，同通道默认发布无法新建、批准、下载或开始部署，返回 409 protected_target。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -2064,7 +2064,7 @@
           "Deployments"
         ],
         "summary": "占用生产发布计划",
-        "description": "需要 deployments.report 权限。在操作集群前持久化随机操作标识及目标指纹，再以审批镜像占用计划。同一账号、操作和指纹可重试，普通占用每次重验环境和质量门禁或外部许可，含原幂等键重放。已上报、其他操作占用或目标不符返回 409 deployment_claim_conflict。审批或镜像不匹配返回 404。占用成功不会直接部署。",
+        "description": "需要 deployments.report 权限。在操作集群前持久化随机操作标识及目标指纹，再以审批镜像占用计划。同一账号、操作和指纹可重试，普通占用每次重验环境和质量门禁或外部许可，含原幂等键重放。已上报、其他操作占用或目标不符返回 409 deployment_claim_conflict。审批或镜像不匹配返回 404。占用成功不会直接部署。启用指定审批后，同通道默认发布无法新建、批准、下载或开始部署，返回 409 protected_target。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -2154,7 +2154,7 @@
           "Releases"
         ],
         "summary": "下载已批准的预发布制品",
-        "description": "需要 release.download 权限。仅返回已批准的 staging 申请关联的成功构建，制品摘要必须与申请一致。其他目标和未批准申请返回 404。未复检返回 409 check_required，最近一次未通过返回 409 check_failed。下载前写入审计，不表示已经部署。",
+        "description": "需要 release.download 权限。仅返回已批准的 staging 申请关联的成功构建，制品摘要必须与申请一致。其他目标和未批准申请返回 404。未复检返回 409 check_required，最近一次未通过返回 409 check_failed。下载前写入审计，不表示已经部署。启用指定审批后，同通道默认发布无法新建、批准、下载或开始部署，返回 409 protected_target。",
         "responses": {
           "200": {
             "description": "成功",
@@ -6137,6 +6137,86 @@
         }
       }
     },
+    "/api/projects/{id}/approvers": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "get": {
+        "operationId": "listEligibleApprovers",
+        "tags": [
+          "Projects"
+        ],
+        "summary": "查询环境可指定的审批人",
+        "description": "需要 project.manage。仅列出本项目内已启用、同时拥有查看和审批权限的成员。按账号编号倒序分页。仅控制台可用。",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "description": "按名称模糊搜索，或用 #账号编号精确查找。"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ApproverPage"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          }
+        }
+      }
+    },
     "/api/projects/{id}/environments": {
       "parameters": [
         {
@@ -6318,6 +6398,18 @@
                   },
                   "namespace": {
                     "type": "string"
+                  },
+                  "approval_mode": {
+                    "$ref": "#/components/schemas/ApprovalMode"
+                  },
+                  "approver_ids": {
+                    "type": "array",
+                    "maxItems": 20,
+                    "uniqueItems": true,
+                    "items": {
+                      "$ref": "#/components/schemas/Id"
+                    },
+                    "description": "project 使用空数组。any 或 all 指定 1 至 20 个不同的合格成员账号编号。"
                   }
                 },
                 "required": [
@@ -6327,12 +6419,44 @@
                   "target",
                   "namespace"
                 ],
-                "additionalProperties": false
+                "additionalProperties": false,
+                "dependentRequired": {
+                  "approval_mode": [
+                    "approver_ids"
+                  ],
+                  "approver_ids": [
+                    "approval_mode"
+                  ]
+                },
+                "if": {
+                  "required": [
+                    "approval_mode"
+                  ],
+                  "properties": {
+                    "approval_mode": {
+                      "const": "project"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "approver_ids": {
+                      "maxItems": 0
+                    }
+                  }
+                },
+                "else": {
+                  "properties": {
+                    "approver_ids": {
+                      "minItems": 1
+                    }
+                  }
+                }
               }
             }
           }
         },
-        "description": "生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。"
+        "description": "生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。需要 project.manage。审批方式和人员须成对提交。省略时新建使用 project，编辑保留原配置。无效名单返回 422 invalid_approvers。同一项目、资源、通道和命名空间下，存在指定审批时不能同时启用两个环境，冲突返回 409 approval_conflict。"
       }
     },
     "/api/projects/{id}/environments/{environment_id}": {
@@ -6458,6 +6582,18 @@
                   },
                   "version": {
                     "$ref": "#/components/schemas/Id"
+                  },
+                  "approval_mode": {
+                    "$ref": "#/components/schemas/ApprovalMode"
+                  },
+                  "approver_ids": {
+                    "type": "array",
+                    "maxItems": 20,
+                    "uniqueItems": true,
+                    "items": {
+                      "$ref": "#/components/schemas/Id"
+                    },
+                    "description": "project 使用空数组。any 或 all 指定 1 至 20 个不同的合格成员账号编号。"
                   }
                 },
                 "required": [
@@ -6468,12 +6604,44 @@
                   "namespace",
                   "version"
                 ],
-                "additionalProperties": false
+                "additionalProperties": false,
+                "dependentRequired": {
+                  "approval_mode": [
+                    "approver_ids"
+                  ],
+                  "approver_ids": [
+                    "approval_mode"
+                  ]
+                },
+                "if": {
+                  "required": [
+                    "approval_mode"
+                  ],
+                  "properties": {
+                    "approval_mode": {
+                      "const": "project"
+                    }
+                  }
+                },
+                "then": {
+                  "properties": {
+                    "approver_ids": {
+                      "maxItems": 0
+                    }
+                  }
+                },
+                "else": {
+                  "properties": {
+                    "approver_ids": {
+                      "minItems": 1
+                    }
+                  }
+                }
               }
             }
           }
         },
-        "description": "需要 project.manage。提交当前 version，资源、部署通道和命名空间不可变。须先停用所有引用此环境的 CD 流水线，包括将它作为前置环境的流水线。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。"
+        "description": "需要 project.manage。提交当前 version，资源、部署通道和命名空间不可变。须先停用所有引用此环境的 CD 流水线，包括将它作为前置环境的流水线。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。审批方式和人员须成对提交。省略时新建使用 project，编辑保留原配置。无效名单返回 422 invalid_approvers。同一项目、资源、通道和命名空间下，存在指定审批时不能同时启用两个环境，冲突返回 409 approval_conflict。"
       }
     },
     "/api/projects/{id}/resources/kubeconfig_key": {
@@ -9047,6 +9215,81 @@
         "pattern": "\\S",
         "description": "去除首尾空白后须为 1 到 500 字，不含空字符。"
       },
+      "Approver": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "display_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "display_name"
+        ],
+        "additionalProperties": false
+      },
+      "ApproverPage": {
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Approver"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "pattern": "^([1-9][0-9]{0,18})?$",
+            "description": "下一页的 cursor，末页为空字符串。"
+          }
+        },
+        "additionalProperties": false
+      },
+      "ApprovalMode": {
+        "type": "string",
+        "enum": [
+          "project",
+          "any",
+          "all"
+        ],
+        "description": "project 沿用项目审批权限，any 指定任一人批准，all 指定全部人批准。任一有效驳回立即结束。申请人均不能自审。"
+      },
+      "ReleaseReview": {
+        "type": "object",
+        "properties": {
+          "reviewed_by": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "reviewed_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "approved",
+              "rejected"
+            ]
+          },
+          "note": {
+            "$ref": "#/components/schemas/ReleaseText"
+          }
+        },
+        "required": [
+          "reviewed_by",
+          "reviewed_at",
+          "decision",
+          "note"
+        ],
+        "additionalProperties": false
+      },
       "NewRelease": {
         "type": "object",
         "required": [
@@ -9446,6 +9689,24 @@
           },
           "withdraw_reason": {
             "$ref": "#/components/schemas/ReleaseText"
+          },
+          "approval_mode": {
+            "$ref": "#/components/schemas/ApprovalMode"
+          },
+          "approvers": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/Approver"
+            }
+          },
+          "reviews": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/ReleaseReview"
+            },
+            "description": "按投票顺序保留审批决定。会签期间 status 仍为 pending，最后一票通过或任一票驳回才写入顶层审批结果。旧幂等回执可能无此字段。"
           }
         },
         "additionalProperties": false,
@@ -11117,6 +11378,16 @@
             },
             "version": {
               "$ref": "#/components/schemas/Id"
+            },
+            "approval_mode": {
+              "$ref": "#/components/schemas/ApprovalMode"
+            },
+            "approvers": {
+              "type": "array",
+              "maxItems": 20,
+              "items": {
+                "$ref": "#/components/schemas/Approver"
+              }
             }
           },
           "additionalProperties": false
@@ -11364,6 +11635,15 @@
           },
           "next_cursor": {
             "const": ""
+          },
+          "protected_targets": {
+            "type": "array",
+            "uniqueItems": true,
+            "maxItems": 2,
+            "items": {
+              "$ref": "#/components/schemas/ReleaseTarget"
+            },
+            "description": "有启用指定审批环境的通道，即使尚未关联 CD 也需要绑定具体环境后才能发布。"
           }
         },
         "additionalProperties": false
@@ -11667,6 +11947,16 @@
               "unsupported"
             ],
             "description": "按当前内置驱动校验环境及整条晋级路径的制品类型。unsupported 无法发布。此字段不表示已验证网络连通性。"
+          },
+          "approval_mode": {
+            "$ref": "#/components/schemas/ApprovalMode"
+          },
+          "approvers": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/Approver"
+            }
           }
         },
         "required": [

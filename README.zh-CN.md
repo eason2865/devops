@@ -91,6 +91,8 @@ Go 测试、Node.js 测试和 Site 单元测试会自动上报。Shell、Python 
 
 Kubernetes 生产阶段支持三种策略。一个 Deployment 选择「滚动升级」，稳定组与金丝雀组共用一个 Service 时选择「金丝雀发布」。已有 Helm Release 且仅管理一个单容器 Deployment 和一个 Service 时，可用[「Helm 升级」](docs/production.zh-CN.md#helm-升级)。内部构建需要通过制品复检并登记镜像，外部镜像需要有效许可。两条路径都固定镜像摘要，申请人不能审批自己的发布。
 
+每个发布阶段使用目标环境的[审批方式](docs/operations.zh-CN.md#环境审批)。可沿用项目审批人，也可指定人员或签、会签。任一人驳回即结束。
+
 申请时可以设置[审批时限](docs/operations.zh-CN.md#审批时限与撤回)，默认不限时。需要修改申请时，原申请人可在「审批中心 → 我的申请」填写理由，撤回待审批申请后重新提交。审批记录保留新旧申请。
 
 ```mermaid
@@ -101,10 +103,13 @@ sequenceDiagram
     participant D as 操作机
     participant K as Kubernetes
     P->>A: 提交目标环境、发布策略和镜像摘要
-    break 审批前撤回或超时
+    break 最终批准前驳回、撤回或超时
         A-->>P: 关闭申请，保留记录
     end
-    R->>A: 审核并批准
+    loop 直到满足目标环境的审批要求
+        R->>A: 确认策略并批准
+        A-->>R: 返回待审批或已批准
+    end
     D->>A: 核对目标并领取已批准的计划
     alt 滚动升级
         D->>K: 更新单个 Deployment 的镜像
@@ -153,7 +158,7 @@ make forward
 | `dev01` | `developer` | 开发者、发布者 |
 | `qa01` | `tester` | 测试人员、审批人 |
 
-内置管理员拥有所有项目的全部权限。普通账号需要加入项目才能访问交付数据。所有账号均禁止自审。
+内置管理员拥有所有项目的全部权限。普通账号需要加入项目才能访问交付数据。所有账号均禁止自审。指定审批时，管理员也须在名单中才能审批。
 
 ### 运行第一条流水线
 
@@ -199,7 +204,7 @@ python3 scripts/deliver.py 1 1 --rollback < "$PUBLISHER_TOKEN_FILE"
 
 ## 版本与升级
 
-使用附注标签固定发布版本。1.12.0 需要数据库迁移 001 至 049。先排空构建，完成迁移和授权，再更新 Worker 和 Job 镜像。生产环境仅支持 Kubernetes，已有不兼容的 CD 需要重新配置。创建过带时限的申请或已撤回申请后，回退时需保留兼容迁移 049 的 API。详见[迁移与回退](docs/migrations.zh-CN.md#升级到-049)。
+使用附注标签固定发布版本。1.13.0 需要数据库迁移 001 至 050。先排空构建，完成迁移和授权，再更新 Worker 和 Job 镜像。生产环境仅支持 Kubernetes，已有不兼容的 CD 需要重新配置。使用指定审批后，回退时保留兼容迁移 050 的 API、前端和操作机脚本。详见[迁移与回退](docs/migrations.zh-CN.md#升级到-050)。
 
 升级期间暂停仓库同步和生产发布，统一更新控制台、全部 API 副本、Worker、构建 Job 镜像、已启用的 Git 连接器和操作机发布驱动。备份各操作机的生产发布领取记录。升级前先[备份并演练恢复](docs/operations.zh-CN.md#验证备份)，再按[迁移手册](docs/migrations.zh-CN.md)的顺序升级。内置流程面向受信任的仓库与操作机。Docker Desktop 可[同时备份交付文件](docs/operations.zh-CN.md#同时备份交付文件)。密钥、镜像和外部存储另行备份。独立集群需自行提供数据库、证书、密钥和持久卷保障。
 

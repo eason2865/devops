@@ -13,6 +13,8 @@ import Modal from './Modal.vue'
 import CellText from './CellText.vue'
 import EnvironmentReceipt from './EnvironmentReceipt.vue'
 import ResourceProbe from './ResourceProbe.vue'
+import ApproverPicker from './ApproverPicker.vue'
+import { approvalLabel, approverName, type ApprovalPolicy } from './approval'
 import {
   type ProbeResource,
   probeLabels,
@@ -22,7 +24,7 @@ import {
 } from './resourceProbe'
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ project: Project; tool: string }>()
-interface Entry extends ProbeResource {
+interface Entry extends ProbeResource, ApprovalPolicy {
   name: string
   resource_id?: string
   resource_name?: string
@@ -194,6 +196,9 @@ const filtered = computed(() =>
           targetName(x),
           categoryOf(x),
           categoryName(categoryOf(x)),
+          ...(env
+            ? [approvalLabel(x.approval_mode), ...(x.approvers ?? []).map(approverName)]
+            : []),
         ]),
       ]
         .join(' ')
@@ -282,6 +287,8 @@ const formHint = computed(() => {
         Object.values(presets).some((s) => s.split('|')[0] === key))
     )
       return label('该名称已是预设类型，请直接选择。|Choose this built-in type from the list.')
+    if (x.approval_mode && x.approval_mode !== 'project' && !x.approvers?.length)
+      return label('请选择至少一名审批人。|Choose at least one approver.')
     if (!selected.value) return label('请选择部署资源。|Choose a deployment resource.')
     if (x.target === 'production' && selected.value.kind === 'vm' && (!x.id || x.enabled))
       return label(
@@ -324,6 +331,21 @@ const formHint = computed(() => {
   }
   return ''
 })
+function approvalFields(entry: Entry) {
+  const original = entries.value.find((row) => row.id === entry.id)
+  const mode = entry.approval_mode ?? 'project'
+  const ids = mode === 'project' ? [] : (entry.approvers ?? []).map((person) => person.id)
+  // A disabled account in an unchanged policy must not prevent disabling the environment.
+  if (
+    !entry.enabled &&
+    original &&
+    mode === (original.approval_mode ?? 'project') &&
+    ids.length === (original.approvers?.length ?? 0) &&
+    (original.approvers ?? []).every((person) => ids.includes(person.id))
+  )
+    return {}
+  return { approval_mode: mode, approver_ids: ids }
+}
 async function save() {
   const x = draft.value
   if (!x || saving.value || formHint.value) return
@@ -338,6 +360,7 @@ async function save() {
         ...(x.id ? { version: x.version } : {}),
         ...(env
           ? {
+              ...approvalFields(x),
               resource_id: x.resource_id,
               namespace: selected.value?.kind === 'vm' ? '' : x.namespace.trim(),
               target: x.target,
@@ -510,6 +533,12 @@ async function save() {
           <div v-if="env">
             <CellText :text="categoryName(categoryOf(r))" />
             <small>{{ targetName(r) }}</small>
+            <small v-if="r.approval_mode && r.approval_mode !== 'project'">
+              <CellText
+                :text="approvalLabel(r.approval_mode)"
+                :detail="r.approvers?.map(approverName).join(' · ')"
+              />
+            </small>
           </div>
           <div v-else class="bindings">
             <CellText
@@ -598,6 +627,11 @@ async function save() {
           </div>
           <div v-if="r.ca_sha256">
             <small>CA SHA-256</small><code>{{ r.ca_sha256 }}</code>
+          </div>
+          <div v-if="env">
+            <small>{{ label('审批方式|Approval policy') }}</small>
+            {{ approvalLabel(r.approval_mode) }}
+            <div v-if="r.approvers?.length">{{ r.approvers.map(approverName).join(' · ') }}</div>
           </div>
           <div v-if="env && r.namespace">
             <small>{{ label('命名空间|Namespace') }}</small><code>{{ r.namespace }}</code>
@@ -741,6 +775,11 @@ async function save() {
               required
               pattern="[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?"
           /></label>
+          <ApproverPicker
+            :project-id="project.id"
+            v-model:mode="draft.approval_mode"
+            v-model:people="draft.approvers"
+          />
           <small v-if="draft.id">{{
             label(
               '保存后不可更改部署通道、资源和命名空间。|The deployment channel, resource and namespace are fixed after creation.',
