@@ -91,6 +91,8 @@ Go 测试、Node.js 测试和 Site 单元测试会自动上报。Shell、Python 
 
 Kubernetes 生产阶段支持三种策略。一个 Deployment 选择「滚动升级」，稳定组与金丝雀组共用一个 Service 时选择「金丝雀发布」。已有 Helm Release 且仅管理一个单容器 Deployment 和一个 Service 时，可用[「Helm 升级」](docs/production.zh-CN.md#helm-升级)。内部构建需要通过制品复检并登记镜像，外部镜像需要有效许可。两条路径都固定镜像摘要，申请人不能审批自己的发布。
 
+申请时可以设置[审批时限](docs/operations.zh-CN.md#审批时限与撤回)，默认不限时。需要修改申请时，原申请人可在「审批中心 → 我的申请」填写理由，撤回待审批申请后重新提交。审批记录保留新旧申请。
+
 ```mermaid
 sequenceDiagram
     participant P as 发布人
@@ -99,6 +101,9 @@ sequenceDiagram
     participant D as 操作机
     participant K as Kubernetes
     P->>A: 提交目标环境、发布策略和镜像摘要
+    break 审批前撤回或超时
+        A-->>P: 关闭申请，保留记录
+    end
     R->>A: 审核并批准
     D->>A: 核对目标并领取已批准的计划
     alt 滚动升级
@@ -194,7 +199,7 @@ python3 scripts/deliver.py 1 1 --rollback < "$PUBLISHER_TOKEN_FILE"
 
 ## 版本与升级
 
-使用附注标签固定发布版本。1.11.0 对应数据库迁移 001 至 048。迁移 048 保存每个资源最近一次探测结果，采集器按需启用。迁移 047 保存 Helm 发布配置快照，绑定 Chart、版本、Values 摘要和镜像键。迁移 046 保存生产 CD、申请与占用的发布策略，历史生产记录沿用金丝雀发布。迁移 045 增加可选的任务覆盖率门禁。迁移 044 保存任务级测试结果。先排空构建并应用迁移和授权，再配套升级 Job 镜像和 Worker。迁移 043 保存临时构建的仓库引用并保护发布入口。启用任务产物传递前，请先升级 Job 镜像和 Worker，再更新 API 和控制台。迁移 039 保存 CI 分支和执行快照，040 增加环境分类、CD 阶段和发布路径快照。041 保存命名 CI 首次同步请求，042 为任务增加按需读取的扩展日志。生产环境仅支持 Kubernetes，已有不兼容的 CD 需要重新配置。
+使用附注标签固定发布版本。1.12.0 需要数据库迁移 001 至 049。先排空构建，完成迁移和授权，再更新 Worker 和 Job 镜像。生产环境仅支持 Kubernetes，已有不兼容的 CD 需要重新配置。创建过带时限的申请或已撤回申请后，回退时需保留兼容迁移 049 的 API。详见[迁移与回退](docs/migrations.zh-CN.md#升级到-049)。
 
 升级期间暂停仓库同步和生产发布，统一更新控制台、全部 API 副本、Worker、构建 Job 镜像、已启用的 Git 连接器和操作机发布驱动。备份各操作机的生产发布领取记录。升级前先[备份并演练恢复](docs/operations.zh-CN.md#验证备份)，再按[迁移手册](docs/migrations.zh-CN.md)的顺序升级。内置流程面向受信任的仓库与操作机。Docker Desktop 可[同时备份交付文件](docs/operations.zh-CN.md#同时备份交付文件)。密钥、镜像和外部存储另行备份。独立集群需自行提供数据库、证书、密钥和持久卷保障。
 

@@ -3,6 +3,7 @@
 package release
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	"devops/internal/quality"
 	"devops/internal/release/delivery"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func Register(m *http.ServeMux) {
@@ -24,29 +26,37 @@ func Register(m *http.ServeMux) {
 	api.Handle(m, "GET /api/projects/{id}/releases", list)
 	api.Handle(m, "POST /api/projects/{id}/releases", create)
 	api.Handle(m, "POST /api/projects/{id}/releases/{release_id}/review", review)
+	api.Handle(m, "POST /api/projects/{id}/releases/{release_id}/withdraw", withdraw)
 }
 
 type plan struct {
 	quality.PipelineSnapshot
 	delivery.Snapshot
-	Ready    bool   `json:"cd_ready"`
-	ID       string `json:"id"`
-	Run      string `json:"run_id,omitempty"`
-	Digest   string `json:"artifact_digest"`
-	Target   string `json:"target"`
-	Image    string `json:"image,omitempty"`
-	Reason   string `json:"reason"`
-	Creator  string `json:"created_by"`
-	Created  string `json:"created_at"`
-	Status   string `json:"status"`
-	Reviewer string `json:"reviewed_by"`
-	Reviewed string `json:"reviewed_at"`
-	Note     string `json:"review_note"`
-	Check    string `json:"check_status"`
+	Ready          bool   `json:"cd_ready"`
+	ID             string `json:"id"`
+	Run            string `json:"run_id,omitempty"`
+	Digest         string `json:"artifact_digest"`
+	Target         string `json:"target"`
+	Image          string `json:"image,omitempty"`
+	Reason         string `json:"reason"`
+	Creator        string `json:"created_by"`
+	Created        string `json:"created_at"`
+	Status         string `json:"status"`
+	Deadline       string `json:"approval_deadline,omitempty"`
+	Closed         string `json:"closed_at,omitempty"`
+	WithdrawReason string `json:"withdraw_reason,omitempty"`
+	Reviewer       string `json:"reviewed_by"`
+	Reviewed       string `json:"reviewed_at"`
+	Note           string `json:"review_note"`
+	Check          string `json:"check_status"`
 }
 
 const fields = `id::text,coalesce(run_id::text,''),artifact_digest,target,coalesce(image,''),reason,created_by::text,
- to_char(created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),status,
+ to_char(created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),release_status(status,approval_deadline),
+ coalesce(to_char(approval_deadline at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),''),
+ coalesce(to_char((CASE WHEN release_status(status,approval_deadline)='expired' THEN approval_deadline ELSE closed_at END)
+    at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),''),
+ coalesce(withdraw_reason,''),
  coalesce(reviewed_by::text,''),coalesce(to_char(reviewed_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),''),review_note,
  CASE WHEN permit_id IS NOT NULL THEN
       CASE WHEN EXISTS(SELECT 1 FROM external_image_permit i WHERE i.id=release_plan.permit_id AND ` + delivery.PermitActive + `)
@@ -60,7 +70,8 @@ const fields = `id::text,coalesce(run_id::text,''),artifact_digest,target,coales
 
 func scan(row pgx.Row) (plan, error) {
 	var p plan
-	err := row.Scan(&p.ID, &p.Run, &p.Digest, &p.Target, &p.Image, &p.Reason, &p.Creator, &p.Created, &p.Status, &p.Reviewer, &p.Reviewed, &p.Note, &p.Check, &p.PipelineSnapshot, &p.Snapshot, &p.Ready)
+	err := row.Scan(&p.ID, &p.Run, &p.Digest, &p.Target, &p.Image, &p.Reason, &p.Creator, &p.Created, &p.Status, &p.Deadline, &p.Closed, &p.WithdrawReason,
+		&p.Reviewer, &p.Reviewed, &p.Note, &p.Check, &p.PipelineSnapshot, &p.Snapshot, &p.Ready)
 	return p, err
 }
 
@@ -72,10 +83,10 @@ func list(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	case "mine":
 		filter = " AND created_by=$5"
 	case "inbox":
-		filter = " AND created_by<>$5 AND status='pending'"
+		filter = " AND created_by<>$5 AND status='pending' AND release_status(status,approval_deadline)='pending'"
 		role = "release.approve"
 	case "history":
-		filter = " AND status<>'pending'"
+		filter = " AND release_status(status,approval_deadline)<>'pending'"
 	default:
 		return nil, api.Fail(400, "invalid_view", "发布视图无效")
 	}
@@ -104,7 +115,7 @@ func list(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	if view == "mine" || view == "inbox" {
 		args = append(args, a.ID)
 	}
-	search, err := api.RecordFilter(r, "release_plan.id", "cd_name,environment_name,run_id,status,target,rollout_strategy,reason,review_note,image,artifact_digest", &args)
+	search, err := api.RecordFilter(r, "release_plan.id", "cd_name,environment_name,run_id,release_status(status,approval_deadline),target,rollout_strategy,reason,review_note,withdraw_reason,image,artifact_digest", &args)
 	if err != nil {
 		return nil, err
 	}
@@ -152,9 +163,18 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 		RolloutStrategy    delivery.RequestedStrategy `json:"rollout_strategy"`
 		Image              *string                    `json:"image"`
 		Reason             string                     `json:"reason"`
+		Timeout            json.RawMessage            `json:"approval_timeout_minutes"`
 	}
 	if err := api.Decode(r, &in); err != nil {
 		return nil, err
+	}
+	var timeout *int
+	if in.Timeout != nil {
+		minutes, err := strconv.Atoi(string(in.Timeout))
+		if err != nil || minutes < 1 || minutes > 43200 {
+			return nil, api.Fail(422, "invalid_release", "审批时限须为 1 至 43200 的整数分钟")
+		}
+		timeout = &minutes
 	}
 	in.Reason = strings.TrimSpace(in.Reason)
 	external := in.Source == "external"
@@ -208,9 +228,14 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	// Let the partial unique indexes arbitrate concurrent submissions:
 	// named destinations use the environment ID, default ones the target.
 	p, err := scan(tx.QueryRow(r.Context(), `INSERT INTO release_plan(project_id,run_id,artifact_digest,target,reason,created_by,image,
- cd_id,cd_name,cd_version,environment_id,environment_name,environment_version,permit_id,cd_path,rollout_strategy,helm)
- VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'default')::bigint,$9,$10,NULLIF($11,'')::bigint,$12,$13,$14,COALESCE(NULLIF($15::jsonb,'null'),'[]'),NULLIF($16,''),$17) ON CONFLICT DO NOTHING RETURNING `+fields,
-		r.PathValue("id"), id, digest, in.Target, in.Reason, a.ID, in.Image, destination.CDID, destination.CDName, destination.CDVersion, destination.EnvironmentID, destination.EnvironmentName, destination.EnvironmentVersion, in.Permit, destination.Path, destination.RolloutStrategy, destination.Helm))
+ cd_id,cd_name,cd_version,environment_id,environment_name,environment_version,permit_id,cd_path,rollout_strategy,helm,created_at,approval_deadline)
+ VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'default')::bigint,$9,$10,NULLIF($11,'')::bigint,$12,$13,$14,COALESCE(NULLIF($15::jsonb,'null'),'[]'),NULLIF($16,''),$17,
+ statement_timestamp(),statement_timestamp()+make_interval(mins=>$18::integer)) ON CONFLICT DO NOTHING RETURNING `+fields,
+		r.PathValue("id"), id, digest, in.Target, in.Reason, a.ID, in.Image, destination.CDID, destination.CDName, destination.CDVersion, destination.EnvironmentID, destination.EnvironmentName, destination.EnvironmentVersion, in.Permit, destination.Path, destination.RolloutStrategy, destination.Helm, timeout))
+	var dbErr *pgconn.PgError
+	if errors.As(err, &dbErr) && dbErr.Code == "55P03" {
+		return nil, api.Fail(409, "release_busy", "发布申请正在变更，请刷新后重试")
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, api.Fail(409, "duplicate_plan", "该制品在此环境已有待审批计划")
 	}
@@ -240,7 +265,7 @@ func review(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	var state, digest string
 	var unbound bool
 	var strategy string
-	err := tx.QueryRow(r.Context(), `SELECT created_by,status,run_id,permit_id,artifact_digest,target='production' AND image IS NULL,
+	err := tx.QueryRow(r.Context(), `SELECT created_by,release_status(status,approval_deadline),run_id,permit_id,artifact_digest,target='production' AND image IS NULL,
         coalesce(rollout_strategy,'') FROM release_plan
 		WHERE project_id=$1 AND id=$2 FOR UPDATE`, project, id).Scan(&creator, &state, &run, &permit, &digest, &unbound, &strategy)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -253,7 +278,7 @@ func review(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 		return nil, api.Fail(403, "self_review", "不能审批本人提交的计划")
 	}
 	if state != "pending" {
-		return nil, api.Fail(409, "already_reviewed", "计划已审批，请刷新")
+		return nil, alreadyClosed()
 	}
 	if in.RolloutStrategy != "" && (strategy == "" || in.Decision != "approved") {
 		return nil, api.Fail(422, "invalid_review", "仅批准生产发布时可确认发布策略")
@@ -276,10 +301,9 @@ func review(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 			return nil, err
 		}
 	}
-	p, err := scan(tx.QueryRow(r.Context(), `UPDATE release_plan SET status=$3,reviewed_by=$4,reviewed_at=clock_timestamp(),review_note=$5,
+	return decisionResult(tx.QueryRow(r.Context(), `UPDATE release_plan SET status=$3,reviewed_by=$4,reviewed_at=clock_timestamp(),review_note=$5,
     confirmed_strategy=NULLIF($6,'')
  WHERE project_id=$1 AND id=$2 AND status='pending' RETURNING `+fields, project, id, in.Decision, a.ID, in.Note, in.RolloutStrategy))
-	return p, err
 }
 
 // Production promotions use the reviewed OCI digest, never a downloaded ZIP.

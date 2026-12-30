@@ -91,6 +91,8 @@ Open **Quality reports → Coverage** to compare each task with the threshold sa
 
 For a production Kubernetes stage, choose **Rolling update** for one Deployment, **Canary** for two Deployments behind one Service, or [**Helm upgrade**](backend/api/README.md#helm-upgrades) for an existing release with one Deployment and one Service. An internal build needs a passing artifact check and a registered image. An external image needs a valid permit. Both paths pin an OCI digest and require a reviewer other than the requester.
 
+A publisher can set an [approval deadline](backend/api/README.md#approval-deadlines-and-withdrawal) or leave it open. To correct a pending request, go to **Approvals → Requests**, withdraw it with a reason and submit a new request. The history retains both records.
+
 ```mermaid
 sequenceDiagram
     participant P as Publisher
@@ -99,6 +101,9 @@ sequenceDiagram
     participant D as Operator host
     participant K as Kubernetes
     P->>A: Submit target, strategy and OCI digest
+    break Withdrawn or expired before review
+        A-->>P: Close request and retain history
+    end
     R->>A: Review and approve
     D->>A: Validate target and claim approved plan
     alt Rolling update
@@ -194,7 +199,7 @@ Administrators can create users and rotate sign-in credentials. Resetting a cred
 
 ## Release and upgrades
 
-Use an annotated tag for a reproducible source version. Release 1.11.0 requires migrations 001–048. Migration 048 stores the latest operator probe for each resource. Starting the collector is optional. Migration 047 binds the approved Helm release, chart, version, image key and file digests to the production plan. Migration 046 records the rollout strategy on production pipelines, releases and claims. Existing production records use canary. Migration 045 adds optional [task coverage gates](backend/api/README.md#task-coverage-gates). Migration 044 stores per-task test results. Drain active builds and apply the new grants before rolling out the Job image and Worker together. Migration 043 stores one-off source selections and prevents their promotion. Upgrade the Job image and Worker before enabling task inputs in the API and console. Migration 039 stores CI branches and their run snapshots. Migration 040 adds environment categories, ordered CD stages and release path snapshots. Migration 041 records initial source requests for named pipelines. Migration 042 retains longer task logs for on-demand retrieval. Production requires Kubernetes. Reconfigure any incompatible CD pipelines before releasing.
+Use an annotated tag for a reproducible source version. Release 1.12.0 requires migrations 001–049. Drain builds and apply the migrations and grants before upgrading the Worker and Job image. Production targets require Kubernetes. Reconfigure incompatible CD pipelines before resuming releases. Once a request has a deadline or has been withdrawn, keep an API compatible with migration 049 when rolling back. See [approval deadlines and withdrawal](backend/api/README.md#approval-deadlines-and-withdrawal).
 
 Pause repository syncs and production releases during the upgrade. Update the console, all API replicas, worker, build Job toolchain, optional Git connector and production drivers together. Back up each operator’s production claim journal. Before upgrading, [rehearse a database restore](docs/operations.zh-CN.md#验证备份) and review the [migration notes](docs/migrations.zh-CN.md). On Docker Desktop, [back up delivery data](docs/operations.zh-CN.md#同时备份交付文件) with `python3 scripts/backup.py --include-delivery`. Back up secrets, images and external storage separately.
 

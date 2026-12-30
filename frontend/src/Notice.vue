@@ -54,11 +54,13 @@ onMounted(() => {
   void refresh()
   document.addEventListener('visibilitychange', refresh)
   window.addEventListener('notice-count', sync)
+  window.addEventListener('notice-refresh', refresh)
 })
 onBeforeUnmount(() => {
   stop()
   document.removeEventListener('visibilitychange', refresh)
   window.removeEventListener('notice-count', sync)
+  window.removeEventListener('notice-refresh', refresh)
 })
 </script>
 <template>

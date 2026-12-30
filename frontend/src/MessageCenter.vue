@@ -20,7 +20,7 @@ const categories = {
   unread: '未读|Unread',
   announcement: '公告|Announcements',
   approval: '待审批|Pending reviews',
-  review: '审批结果|Decisions',
+  review: '申请结果|Request outcomes',
   build: '构建|Builds',
   deployment: '部署|Deployments',
 }
@@ -46,11 +46,17 @@ interface Page {
   unread: number
   managed_projects: { id: string; name: string }[]
 }
+const outcomes: Record<string, string> = {
+  approved: '发布已批准|Release approved',
+  rejected: '发布已驳回|Release rejected',
+  withdrawn: '发布申请已撤回|Release request withdrawn',
+  expired: '发布申请已过期|Release request expired',
+}
 function subject(n: Notice) {
   if (n.category === 'announcement') return n.title
   const names = {
     approval: '发布待审批|Review requested',
-    review: n.status === 'approved' ? '发布已批准|Release approved' : '发布已驳回|Release rejected',
+    review: outcomes[n.status] ?? categories.review,
     build: n.status === 'succeeded' ? '构建成功|Build succeeded' : '构建失败|Build failed',
     deployment:
       n.action === 'rollback'
@@ -86,6 +92,7 @@ const confirm = ref(false)
 const busy = ref(false)
 const loading = ref(false)
 const error = ref('')
+const removedApproval = ref(false)
 const formError = ref('')
 const submit = mutation()
 const canPublish = computed(() => props.me.is_admin || !!page.value?.managed_projects.length)
@@ -115,6 +122,7 @@ function schedule() {
 async function load() {
   stop()
   loading.value = true
+  removedApproval.value = false
   read = new AbortController()
   const { signal } = read
   const params = new URLSearchParams()
@@ -194,6 +202,13 @@ async function write(path: string, data?: unknown, method = 'POST') {
     else reset()
   } catch (e) {
     if (current !== generation) return
+    if (selected.value?.category === 'approval' && e instanceof ApiError && e.status === 404) {
+      // A request can be closed after the feed loads but before it is marked read.
+      close()
+      await load()
+      if (current === generation && !error.value) removedApproval.value = true
+      return
+    }
     if (e instanceof ApiError && [401, 403, 404].includes(e.status)) {
       close()
       page.value = undefined
@@ -293,6 +308,9 @@ onBeforeUnmount(() => {
     </div>
     <p v-if="error" role="alert" class="error">
       {{ translateError(error) }} <button @click="load">{{ t('shell.retry') }}</button>
+    </p>
+    <p v-else-if="removedApproval" role="status">
+      {{ label('该申请已移出待审批列表。|This request is no longer awaiting your review.') }}
     </p>
     <AdminList
       v-if="page?.items.length"

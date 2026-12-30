@@ -15,8 +15,10 @@ import {
   ApiError,
   explain,
   mutation,
+  page,
   permits,
   request,
+  serverTime,
   type Project,
   type Run,
   type User,
@@ -44,7 +46,10 @@ interface Release extends DeliverySnapshot {
   reason: string
   created_by: string
   created_at: string
-  status: 'pending' | Decision
+  status: 'pending' | Decision | 'withdrawn' | 'expired'
+  approval_deadline?: string
+  closed_at?: string
+  withdraw_reason?: string
   reviewed_by: string
   reviewed_at: string
   review_note: string
@@ -72,11 +77,13 @@ const outcome = (s: Release['status']) =>
     pending: text('待审批', 'Pending'),
     approved: text('已批准', 'Approved'),
     rejected: text('已驳回', 'Rejected'),
+    withdrawn: text('已撤回', 'Withdrawn'),
+    expired: text('已过期', 'Expired'),
   })[s]
 const environment = (target: Target) =>
   target === 'production' ? text('生产', 'Production') : text('预发布', 'Staging')
-const date = (value: string) =>
-  value ? new Date(value).toLocaleString(locale.value, { hour12: false }) : '—'
+const date = (value?: string) =>
+  value ? new Date(value).toLocaleString(locale.value, { hourCycle: 'h23' }) : '—'
 const actor = (id: string) => (id === props.me.id ? t('members.self') : '#' + id)
 const path = computed(() => '/projects/' + props.project.id)
 const approver = computed(() => permits(props.project, 'release.approve'))
@@ -113,6 +120,8 @@ const canReview = (item: Release) =>
   item.status === 'pending' &&
   !!item.created_by &&
   item.created_by !== props.me.id
+const canWithdraw = (item: Release) =>
+  canCreate.value && item.status === 'pending' && item.created_by === props.me.id
 const disclaimer = computed(() =>
   text(
     '审批只记录决定，不会触发部署。',
@@ -207,8 +216,17 @@ const builds = useChoicePages<Run & { check_status: CheckStatus }>(
 )
 const { items: runs, loading: runsLoading, error: runsError } = builds
 
-const modal = ref<'create' | 'review'>()
+const modal = ref<'create' | 'review' | 'withdraw'>()
 const selected = ref<Release>()
+const timeoutPreset = ref('')
+const timeoutCustom = ref('')
+const timeoutMinutes = computed(() => {
+  if (!timeoutPreset.value) return undefined
+  const minutes =
+    timeoutPreset.value === 'custom' ? timeoutCustom.value.trim() : timeoutPreset.value
+  const value = Number(minutes)
+  return /^\d+$/.test(minutes) && value >= 1 && value <= 43200 ? value : null
+})
 const runId = builds.selection
 const run = computed(() => runs.value.find((r) => r.id === runId.value))
 const target = ref<Target>('staging')
@@ -278,6 +296,62 @@ const downloading = ref('')
 let downloadController: AbortController | undefined
 const formError = ref('')
 const notice = ref<Release>()
+const closedRequest = ref('')
+const refreshNotices = () => window.dispatchEvent(new Event('notice-refresh'))
+const deadlineCheck = ref<'checking' | 'failed'>()
+let deadlineController: AbortController | undefined
+
+// A request may move to another page or leave the current search while the
+// dialog is open. Check just that ID, independently of the list and cursor.
+async function verifyDeadline() {
+  const item = selected.value
+  if (!item || deadlineCheck.value === 'checking' || busy.value) return
+  deadlineController = new AbortController()
+  const { signal } = deadlineController
+  deadlineCheck.value = 'checking'
+  formError.value = ''
+  try {
+    const pathForID = withSearch(path.value + '/releases?view=' + view.value, '#' + item.id)
+    const result = await page<Release>(pathForID, '', signal)
+    if (signal.aborted) return
+    const current = result.items.find((row) => row.id === item.id)
+    if (current?.status === 'pending') {
+      selected.value = current
+      deadlineCheck.value = undefined
+      return
+    }
+    const active = generation
+    close()
+    refreshNotices()
+    await list.load()
+    if (active === generation && !error.value) closedRequest.value = item.id
+  } catch (err) {
+    if (signal.aborted) return
+    deadlineCheck.value = 'failed'
+    formError.value = explain(err)
+  }
+}
+
+watch([items, modal, selected, busy, loading, stale, deadlineCheck], (_, __, onCleanup) => {
+  if (busy.value || deadlineCheck.value || (!modal.value && (loading.value || stale.value))) return
+  // A different row reaching its deadline must not interrupt an open draft.
+  const rows = modal.value ? (selected.value ? [selected.value] : []) : items.value
+  const deadlines = rows.flatMap((row) =>
+    row.status === 'pending' && row.approval_deadline ? [Date.parse(row.approval_deadline)] : [],
+  )
+  const delay = Math.min(...deadlines) - serverTime()
+  if (!Number.isFinite(delay)) return
+  const timer = window.setTimeout(
+    async () => {
+      if (selected.value) return verifyDeadline()
+      const active = generation
+      await list.poll()
+      if (active === generation) refreshNotices()
+    },
+    Math.min(2_147_483_647, delay > 0 ? Math.ceil(delay) : 3000),
+  )
+  onCleanup(() => window.clearTimeout(timer))
+})
 const hiddenByFilters = computed(
   () =>
     notice.value &&
@@ -303,6 +377,8 @@ useVisibleRefresh(
 )
 const ready = computed(() => {
   if (busy.value || length.value < 1 || length.value > 500) return false
+  if (deadlineCheck.value) return false
+  if (modal.value === 'withdraw') return !!selected.value && canWithdraw(selected.value)
   if (modal.value === 'review')
     return (
       !!selected.value &&
@@ -312,6 +388,7 @@ const ready = computed(() => {
     )
   return (
     modal.value === 'create' &&
+    timeoutMinutes.value !== null &&
     canCreate.value &&
     (external.value || (canSeeBuilds.value && !!run.value && !runsLoading.value)) &&
     (cdId.value === 'default' || chosen.value?.ready === true) &&
@@ -323,6 +400,8 @@ const ready = computed(() => {
 let submit = mutation()
 let generation = 0
 function close() {
+  deadlineController?.abort()
+  deadlineCheck.value = undefined
   images.reset()
   builds.reset()
   modal.value = undefined
@@ -330,14 +409,16 @@ function close() {
   cdId.value = 'default'
   selected.value = undefined
   decision.value = undefined
+  timeoutPreset.value = timeoutCustom.value = ''
   target.value = 'staging'
   runId.value = comment.value = formError.value = ''
 }
 function open(item?: Release) {
-  if (item ? !canReview(item) : !canOpen.value) return
+  if (item ? stale.value || !(canReview(item) || canWithdraw(item)) : !canOpen.value) return
+  closedRequest.value = ''
   notice.value = undefined
   selected.value = item
-  modal.value = item ? 'review' : 'create'
+  modal.value = !item ? 'create' : canWithdraw(item) ? 'withdraw' : 'review'
   if (!item) {
     cdId.value = filter.value || 'default'
     changeLine()
@@ -365,6 +446,7 @@ function refreshBuilds() {
   void builds.load()
 }
 function refreshList(direction: PageTarget = 'refresh') {
+  closedRequest.value = ''
   notice.value = undefined
   void list.load(direction)
   if (direction === 'refresh' && permits(props.project, 'release.view')) void choices.load('poll')
@@ -407,33 +489,42 @@ async function save() {
   busy.value = true
   formError.value = ''
   try {
-    const result = item
-      ? await submit<Release>(url + '/' + item.id + '/review', {
-          decision: decision.value,
-          note: comment.value.trim(),
-          ...(decision.value === 'approved' ? confirmStrategy(item.target, item) : {}),
-        })
-      : await submit<Release>(url, {
-          ...(external.value
-            ? { source: 'external', permit_id: chosenImage.value?.id }
-            : { run_id: runId.value }),
-          ...(chosen.value
-            ? {
-                cd_id: chosen.value.id,
-                cd_version: chosen.value.version,
-                ...(multi.value ? { environment_id: stageId.value } : {}),
-                environment_version: destination.value?.version ?? chosen.value.environment_version,
-              }
-            : {}),
-          target: target.value,
-          ...confirmStrategy(target.value, chosen.value),
-          ...(target.value === 'production' ? { image: chosenImage.value?.image } : {}),
-          reason: comment.value.trim(),
-        })
+    let result: Release
+    if (!item) {
+      result = await submit<Release>(url, {
+        ...(external.value
+          ? { source: 'external', permit_id: chosenImage.value?.id }
+          : { run_id: runId.value }),
+        ...(chosen.value
+          ? {
+              cd_id: chosen.value.id,
+              cd_version: chosen.value.version,
+              ...(multi.value ? { environment_id: stageId.value } : {}),
+              environment_version: destination.value?.version ?? chosen.value.environment_version,
+            }
+          : {}),
+        target: target.value,
+        ...confirmStrategy(target.value, chosen.value),
+        ...(target.value === 'production' ? { image: chosenImage.value?.image } : {}),
+        approval_timeout_minutes: timeoutMinutes.value,
+        reason: comment.value.trim(),
+      })
+    } else if (modal.value === 'withdraw') {
+      result = await submit<Release>(url + '/' + item.id + '/withdraw', {
+        reason: comment.value.trim(),
+      })
+    } else {
+      result = await submit<Release>(url + '/' + item.id + '/review', {
+        decision: decision.value,
+        note: comment.value.trim(),
+        ...(decision.value === 'approved' ? confirmStrategy(item.target, item) : {}),
+      })
+    }
     if (active !== generation) return
     notice.value = result
+    if (item) refreshNotices()
     close()
-    list.reset()
+    if (!item) list.reset()
     await list.load()
   } catch (err) {
     if (active !== generation) return
@@ -456,6 +547,8 @@ async function save() {
         refreshImages()
         formError.value = explain(err)
       }
+    } else if (err instanceof ApiError && err.code === 'release_busy') {
+      formError.value = explain(err)
     } else if (err instanceof ApiError && err.code === 'strategy_mismatch') {
       formError.value = text(
         '请刷新审批页并核对生产发布策略。',
@@ -499,6 +592,7 @@ async function save() {
 }
 function resetActions() {
   generation++
+  closedRequest.value = ''
   downloadController?.abort()
   downloading.value = ''
   close()
@@ -581,8 +675,13 @@ onBeforeUnmount(reset)
         )
       }}
     </p>
+    <p v-if="closedRequest" role="alert">
+      {{ text('申请', 'Request') }} #{{ closedRequest }}
+      {{ text('已结束。', 'is closed.') }}
+    </p>
     <p v-if="notice" role="status" class="success">
-      {{ text('申请', 'Request') }} #{{ notice.id }} · {{ outcome(notice.status) }}
+      {{ text('申请', 'Request') }} #{{ notice.id }} ·
+      {{ notice.status === 'pending' ? text('已提交', 'Submitted') : outcome(notice.status) }}
       <button
         v-if="hiddenByFilters"
         type="button"
@@ -661,21 +760,28 @@ onBeforeUnmount(reset)
                 text('申请人', 'Requester') + ' ' + actor(item.created_by),
                 item.reason,
                 item.review_note,
+                item.withdraw_reason,
               ]
                 .filter(Boolean)
                 .join('\n')
             "
           />
-          <time :datetime="item.created_at">{{ date(item.created_at) }}</time>
+          <div class="timestamps">
+            <time :datetime="item.created_at">{{ date(item.created_at) }}</time>
+            <small v-if="item.approval_deadline && item.status === 'pending'">
+              {{ text('审批截止', 'Due') }}
+              <time :datetime="item.approval_deadline">{{ date(item.approval_deadline) }}</time>
+            </small>
+          </div>
           <div class="actions">
             <button
-              v-if="canReview(item)"
-              :disabled="stale"
+              v-if="canReview(item) || canWithdraw(item)"
+              :disabled="stale || loading"
               class="text"
               :aria-describedby="'request-' + item.id"
               @click="open(item)"
             >
-              {{ text('审核', 'Review') }}
+              {{ canWithdraw(item) ? text('撤回', 'Withdraw') : text('审核', 'Review') }}
             </button>
             <button
               class="text"
@@ -740,7 +846,23 @@ onBeforeUnmount(reset)
           </dd>
           <dt>{{ text('申请理由', 'Reason') }}</dt>
           <dd>{{ item.reason }}</dd>
-          <template v-if="item.status !== 'pending'">
+          <template v-if="item.approval_deadline">
+            <dt>{{ text('审批截止', 'Approval deadline') }}</dt>
+            <dd>{{ date(item.approval_deadline) }}</dd>
+          </template>
+          <template v-if="item.status === 'withdrawn'">
+            <dt>{{ text('撤回时间', 'Withdrawn at') }}</dt>
+            <dd>{{ date(item.closed_at) }}</dd>
+            <dt>{{ text('撤回理由', 'Withdrawal reason') }}</dt>
+            <dd>{{ item.withdraw_reason }}</dd>
+          </template>
+          <template v-else-if="item.status === 'expired'">
+            <dt>{{ text('申请结果', 'Outcome') }}</dt>
+            <dd>
+              {{ text('审批超时，需重新申请。', 'Approval timed out. Submit a new request.') }}
+            </dd>
+          </template>
+          <template v-else-if="item.status === 'approved' || item.status === 'rejected'">
             <dt>{{ text('审批人', 'Reviewer') }}</dt>
             <dd>{{ actor(item.reviewed_by) }} · {{ date(item.reviewed_at) }}</dd>
             <dt>{{ text('审批意见', 'Review note') }}</dt>
@@ -777,10 +899,16 @@ onBeforeUnmount(reset)
   </template>
   <Modal
     v-if="modal"
-    :class="{ 'helm-dialog': selected?.rollout_strategy === 'helm' || requestHelm }"
+    :class="{
+      'helm-dialog': (modal === 'review' && selected?.rollout_strategy === 'helm') || requestHelm,
+    }"
     :title="
       selected
-        ? text('审核申请', 'Review request') + ' #' + selected.id
+        ? (modal === 'withdraw'
+            ? text('撤回申请', 'Withdraw request')
+            : text('审核申请', 'Review request')) +
+          ' #' +
+          selected.id
         : text('新建发布申请', 'New request')
     "
     :busy
@@ -790,7 +918,28 @@ onBeforeUnmount(reset)
     <form @submit.prevent="save">
       <fieldset :disabled="busy">
         <strong>{{ project.name }} · {{ project.slug }}</strong>
-        <template v-if="selected">
+        <button
+          v-if="deadlineCheck === 'failed'"
+          class="retry-deadline"
+          type="button"
+          @click="verifyDeadline"
+        >
+          {{ text('重新核验审批状态', 'Check request status again') }}
+        </button>
+        <small v-else-if="deadlineCheck === 'checking'" role="status">
+          {{ text('正在核验审批状态…', 'Checking request status…') }}
+        </small>
+        <span v-if="selected?.approval_deadline">
+          {{ text('审批截止', 'Approval deadline') }} ·
+          {{ date(selected.approval_deadline) }}
+        </span>
+        <template v-if="selected && modal === 'withdraw'">
+          <span>CD · {{ stamp(selected) }} · {{ environment(selected.target) }}</span>
+          <span v-if="selected.run_id">{{ text('构建', 'Build') }} #{{ selected.run_id }}</span>
+          <code v-else>{{ selected.image }}</code>
+          <p>{{ text('申请理由', 'Reason') }} · {{ selected.reason }}</p>
+        </template>
+        <template v-else-if="selected">
           <span v-if="selected.source === 'external'"
             >{{ text('外部镜像许可', 'External image permit') }} #{{ selected.permit_id }} ·
             {{ selected.permit_evidence }} · {{ text('到期', 'Expires') }}
@@ -1052,11 +1201,56 @@ onBeforeUnmount(reset)
               >
             </label>
           </template>
+          <div class="approval-timeout">
+            <label>
+              {{ text('审批时限', 'Approval window') }}
+              <select v-searchable name="approval_timeout" v-model="timeoutPreset">
+                <option value="">{{ text('不限时', 'No deadline') }}</option>
+                <option value="30">{{ text('30 分钟', '30 minutes') }}</option>
+                <option value="60">{{ text('1 小时', '1 hour') }}</option>
+                <option value="1440">{{ text('24 小时', '24 hours') }}</option>
+                <option value="4320">{{ text('3 天', '3 days') }}</option>
+                <option value="custom">{{ text('自定义', 'Custom') }}</option>
+              </select>
+            </label>
+            <label v-if="timeoutPreset === 'custom'">
+              {{ text('分钟', 'Minutes') }}
+              <input
+                name="approval_timeout_minutes"
+                required
+                type="text"
+                inputmode="numeric"
+                placeholder="1–43200"
+                v-model="timeoutCustom"
+                :aria-invalid="timeoutMinutes === null"
+                aria-describedby="timeout-help"
+              />
+            </label>
+          </div>
+          <small v-if="timeoutPreset" id="timeout-help" :class="{ danger: timeoutMinutes === null }">
+            {{
+              timeoutMinutes === null
+                ? text(
+                    '请输入 1 至 43200 的整数分钟。',
+                    'Enter a whole number of minutes between 1 and 43,200.',
+                  )
+                : text(
+                    '提交后开始计时，超时未审批的申请将自动过期。',
+                    'The window starts at submission. Pending requests expire when it ends.',
+                  )
+            }}
+          </small>
         </template>
         <label
-          >{{ selected ? text('审批意见', 'Review note') : text('申请理由', 'Reason') }}
+          >{{
+            modal === 'withdraw'
+              ? text('撤回理由', 'Withdrawal reason')
+              : selected
+                ? text('审批意见', 'Review note')
+                : text('申请理由', 'Reason')
+          }}
           <textarea
-            :name="selected ? 'note' : 'reason'"
+            :name="modal === 'review' ? 'note' : 'reason'"
             rows="3"
             v-model="comment"
             required
@@ -1067,19 +1261,32 @@ onBeforeUnmount(reset)
         <small id="length-help" :class="{ danger: length > 500 }">{{
           t('runs.reasonLimit', { count: length })
         }}</small>
-        <small>{{ disclaimer }}</small>
+        <small v-if="modal === 'withdraw'">{{
+          text(
+            '撤回后这条申请将关闭。如需发布，请重新申请。',
+            'Withdrawal closes this request. Submit a new one to release later.',
+          )
+        }}</small>
+        <small v-else>{{ disclaimer }}</small>
       </fieldset>
       <div class="actions">
-        <button type="button" :disabled="busy" @click="close">{{ t('workspace.cancel') }}</button>
-        <button :class="decision === 'rejected' ? 'destructive' : 'primary'" :disabled="!ready">
+        <button type="button" :disabled="busy" @click="close">
+          {{ t('workspace.cancel') }}
+        </button>
+        <button
+          :class="decision === 'rejected' || modal === 'withdraw' ? 'destructive' : 'primary'"
+          :disabled="!ready"
+        >
           {{
             !selected
               ? text('提交申请', 'Submit request')
-              : decision === 'approved'
-                ? text('确认批准', 'Confirm approval')
-                : decision === 'rejected'
-                  ? text('确认驳回', 'Confirm rejection')
-                  : text('提交决定', 'Submit decision')
+              : modal === 'withdraw'
+                ? text('确认撤回', 'Confirm withdrawal')
+                : decision === 'approved'
+                  ? text('确认批准', 'Confirm approval')
+                  : decision === 'rejected'
+                    ? text('确认驳回', 'Confirm rejection')
+                    : text('提交决定', 'Submit decision')
           }}
         </button>
       </div>
@@ -1094,10 +1301,22 @@ onBeforeUnmount(reset)
   margin-top: 3px;
 }
 .release-list {
-  --columns: 1fr 1.3fr 0.6fr 1.8fr 1.5fr auto;
+  --columns: minmax(90px, 1fr) 1.3fr 0.6fr 1.8fr 1.5fr 66px;
 }
 .release-list:has([aria-describedby]:first-child:not(:last-child)) {
-  --columns: 1fr 1.25fr 0.6fr 1.4fr 1.55fr 124px;
+  --columns: minmax(90px, 1fr) 1.25fr 0.6fr 1.4fr 1.7fr var(--action-width, 98px);
+}
+.release-list:lang(en) {
+  --action-width: 152px;
+}
+.timestamps {
+  display: grid;
+}
+.approval-timeout {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 12px;
 }
 .record > :last-child {
   min-width: 64px;
@@ -1124,19 +1343,21 @@ article dl {
     grid-column: 1/-1;
     grid-row: 3;
   }
-  .record time {
+  .timestamps {
     justify-self: end;
+    text-align: end;
   }
   .record .actions {
     grid-column: 1/-1;
   }
 }
 article dl {
-  grid-template-columns: minmax(80px, 115px) minmax(0, 1fr);
+  grid-template-columns: minmax(80px, 128px) minmax(0, 1fr);
   align-items: start;
 }
 dd,
-code {
+code,
+fieldset > :is(span, p, strong) {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }

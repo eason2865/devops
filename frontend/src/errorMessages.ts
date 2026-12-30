@@ -60,6 +60,11 @@ export const errorMessages: Record<string, string> = {
   发布计划不存在或不可见: 'Release plan not found or inaccessible.',
   不能审批本人提交的计划: 'You cannot review your own request.',
   '计划已审批，请刷新': 'The request has already been reviewed. Refresh the list.',
+  '申请已结束，请刷新': 'This request is closed. Refresh the list.',
+  '发布申请正在变更，请刷新后重试': 'This request is changing. Refresh and try again.',
+  仅申请人可撤回发布申请: 'Only the requester can withdraw a release request.',
+  '撤回理由须为 1 至 500 个字符': 'Enter a withdrawal reason between 1 and 500 characters.',
+  '审批时限须为 1 至 43200 的整数分钟': 'Enter a whole number of minutes between 1 and 43,200.',
   未找到已批准的预发布制品: 'No approved staging artifact was found.',
   // Session and request handling
   仅限本机访问: 'Access is limited to this machine.',

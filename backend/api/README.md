@@ -36,6 +36,24 @@ Use `q` on the runs collection to search across pages by run ID, pipeline, sourc
 
 Before mutating a production target, persist a random operation ID and reserve the approved release with `POST /openapi/projects/{id}/releases/{release_id}/claim`. The publisher needs `deployments.report` and an OpenAPI rule allowing this path. Send the approved image and a stable target fingerprint. Retrying the same claim rechecks eligibility, even with the original HTTP key. Use `{operation_id}-{action}-{status}` as the production receipt key. The [production driver](../../docs/production.zh-CN.md) implements recovery for interrupted upgrades.
 
+## Approval deadlines and withdrawal
+
+Add `"approval_timeout_minutes": 120` to `POST /openapi/projects/{id}/releases` for a two-hour window. Use a whole number from 1 to 43,200 or omit the field for no deadline. The API rejects null, zero and fractional values. The database clock determines `approval_deadline`. Each stage has its own request. The approval window does not extend an external image permit or limit the lifetime of a completed approval.
+
+To withdraw a pending request, send `POST /openapi/projects/{id}/releases/{release_id}/withdraw` with a new `Idempotency-Key` and a JSON body such as `{"reason":"Incorrect image digest"}`. The reason must contain 1–500 characters after trimming. Only the requester with current `release.create` permission may withdraw. An administrator cannot withdraw on someone else's behalf. Check that the OpenAPI rules allow this method and path.
+
+| Outcome | What to do |
+| --- | --- |
+| HTTP 200 | Keep the returned `withdrawn` record. Use a fresh key to submit a corrected request. |
+| HTTP 403 | Check the token owner, project role and access rules. |
+| HTTP 409 `already_reviewed` | Another action or the deadline closed the request. Read its current status. |
+| HTTP 409 `release_busy` on resubmission | A concurrent update holds the expired request. Retry after it finishes using the same key and body. |
+| HTTP 409 `duplicate_plan` on resubmission | A pending request already holds this destination for the same artifact. |
+
+Use `GET /openapi/projects/{id}/releases?view=history&q=%2319` to check closed request 19. Replaying a successful write returns its original receipt. Both `expired` and `withdrawn` return `closed_at` and empty review fields. Only `withdrawn` includes `withdraw_reason`. Neither can be approved, downloaded for staging or claimed for production.
+
+Apply migration 049 and its grants, then upgrade every API replica before enabling these operations. Existing pending requests have no deadline. For operational queries, use `release_status(status, approval_deadline)` on `release_plan`. The stored status of an expired request can remain `pending` until the destination is reused. Older APIs do not understand these states and can fail when listing notifications. Once deadlines or withdrawals are in use, roll forward with a compatible API or restore a verified pre-upgrade backup after reconciling subsequent writes.
+
 ## One-off builds
 
 A browser session with `pipeline.view`, `pipeline.run` and `project.manage` can select refs for one build. A PAT or push event cannot override sources. Read `build_options` for the chosen CI. Use `GET /api/projects/{id}/repositories?summary=true` for its effective binding, adding `pipeline_id` **only for an independent binding**. Query `?repository_id=…` for each repository's probed refs.
@@ -44,7 +62,7 @@ Send `POST /api/projects/{id}/runs` with the saved `template_ref`, `source_ref`,
 
 The response pins the chosen commits. A pending run with `runtime_sources` and an empty `sha` is waiting for the connector. Poll using the run ID. Search by branch or tag using `q`. If a ref moved, probe again and confirm a new selection. A failed fetch never falls back to the saved sources. One-off runs cannot be rerun, registered as deployment images or released. To promote a change, sync the reviewed refs to the binding and run a regular build.
 
-Before enabling this flow, drain builds and apply migrations through 048 with updated grants. Upgrade the Job image, Worker and Git connector, then all API replicas and the UI. Never leave an older Worker consuming this queue. Allow for source archives on the delivery volume. When enabled, stack bundle retention reserves separate slots for regular and one-off builds.
+Before enabling this flow, drain builds and apply migrations through 049 with updated grants. Upgrade the Job image, Worker and Git connector, then all API replicas and the UI. Never leave an older Worker consuming this queue. Allow for source archives on the delivery volume. When enabled, stack bundle retention reserves separate slots for regular and one-off builds.
 
 ## Pipelines and sources
 
@@ -86,7 +104,7 @@ Read `GET /openapi/projects/{id}/coverage_reports` with `checks.view`. Migration
 
 ### Upgrading report collection
 
-Drain builds and apply migrations through 048 with updated grants. Deploy matching Job and Worker images, then update all API replicas and the console. Verify both report types with a new run. Earlier runs keep their original results without backfilling. A database backup includes both report tables and the restore check prints their counts. Before reverting to a version without coverage support, remove coverage settings from active pipelines and drain builds. Avoid rerunning builds with a saved coverage gate on older versions.
+Drain builds and apply migrations through 049 with updated grants. Deploy matching Job and Worker images, then update all API replicas and the console. Verify both report types with a new run. Earlier runs keep their original results without backfilling. A database backup includes both report tables and the restore check prints their counts. Before reverting to a version without coverage support, remove coverage settings from active pipelines and drain builds. Avoid rerunning builds with a saved coverage gate on older versions.
 
 ### Select a pipeline and run it
 
@@ -203,7 +221,7 @@ The `delivery_mode` on an environment or CD pipeline describes the required arti
 
 The [operator probe](../../scripts/resource_probe.py) reads one registered cluster or Linux VM per invocation. The API never connects to an address supplied by a browser. Reports describe the operator's view of the target and do not authorize deployments.
 
-1. Apply migration 048 and its grants. Open **Resources → Clusters** or **Virtual machines**, expand a row and check its project, ID, address and current version. Members with `project.manage` or `deployments.view` see summaries and can request details. A member with only `release.view` sees the inventory without probe data.
+1. Apply migrations through 049 and their grants. Open **Resources → Clusters** or **Virtual machines**, expand a row and check its project, ID, address and current version. Members with `project.manage` or `deployments.view` see summaries and can request details. A member with only `release.view` sees the inventory without probe data.
 2. Allow GET and POST on the exact path, such as `/openapi/projects/1/resources/2/probe`. Both bearer operations require `project.manage`. Existing deny rules take precedence. Migration 048 adds no allow rule. Use an account with minimal project access. The token inherits the account's other grants. Rules are global. These operator endpoints are excluded from the MCP tool export.
 3. Create one private operator inventory outside the repository. The JSON, token and SSH files should be regular files owned by the operator with mode `0600`. Review changes before updating the local version. The probe refuses disabled or mismatched targets.
 
@@ -247,7 +265,7 @@ The collector uses the GET response's `server_time` as POST `observed_at`. Use a
 
 ### Production rollout strategy
 
-Apply migrations through 048 and upgrade all API replicas, Worker, console and operator scripts before enabling Helm upgrades. Pause production writes during the upgrade and reload open console tabs afterwards. Existing production records and the default pipeline use `canary`. Keep the original operator file unchanged for retries and rollbacks.
+Apply migrations through 049 and upgrade all API replicas, Worker, console and operator scripts before enabling Helm upgrades. Pause production writes during the upgrade and reload open console tabs afterwards. Existing production records and the default pipeline use `canary`. Keep the original operator file unchanged for retries and rollbacks.
 
 Set `rollout_strategy` on a named CD pipeline ending in Kubernetes production. Omitting it on create selects `canary`. When editing an existing production pipeline, omission preserves the strategy. A strategy change creates a new CD revision. Repeat earlier promotions or obtain a permit for that revision.
 

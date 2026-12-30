@@ -231,7 +231,8 @@ func write(r *http.Request, tx pgx.Tx, a Actor, op string, h Handler, body []byt
 		switch r.Pattern {
 		case "POST /api/projects/{id}/repositories/{repository_id}/probe", "POST /api/projects/{id}/repositories/{repository_id}/sync", "POST /api/projects/{id}/runs", "POST /api/projects/{id}/runs/{run_id}/rerun":
 			status = 202
-		case "POST /api/projects/{id}/runs/{run_id}/cancel", "POST /api/projects/{id}/releases/{release_id}/review":
+		case "POST /api/projects/{id}/runs/{run_id}/cancel", "POST /api/projects/{id}/releases/{release_id}/review",
+			"POST /api/projects/{id}/releases/{release_id}/withdraw":
 			status = 200
 		}
 	case "DELETE":
@@ -285,7 +286,7 @@ func canReplay(r *http.Request, tx pgx.Tx, a Actor) error {
 		permission = "pipeline.edit"
 	case "POST /api/projects/{id}/checks":
 		permission = "checks.run"
-	case "POST /api/projects/{id}/releases":
+	case "POST /api/projects/{id}/releases", "POST /api/projects/{id}/releases/{release_id}/withdraw":
 		permission = "release.create"
 	case "POST /api/projects/{id}/releases/{release_id}/claim", "POST /api/projects/{id}/deployments", "POST /api/projects/{id}/runs/{run_id}/images":
 		permission = "deployments.report"

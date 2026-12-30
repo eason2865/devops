@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DevOps Kubernetes API",
-    "version": "1.11.0",
+    "version": "1.12.0",
     "description": "通过 Kubernetes 的 web 服务访问控制台 API，默认使用 kubectl port-forward 转发至回环地址。独立集群使用 HTTPS 域名和 __Secure-devops 会话 Cookie。所有写请求使用 X-Requested-With，除会话登录和退出外，写请求都需提供幂等键。请求体最大 64 KiB。错误结构描述 Go API 响应，网关拦截请求时可能直接返回非 JSON 内容。"
   },
   "servers": [
@@ -1710,7 +1710,7 @@
           "Releases"
         ],
         "summary": "查询项目发布计划",
-        "description": "需要 release.view 权限。inbox 视图需要 release.approve 权限。按计划 ID 倒序，每页最多 20 条。check_status 为查询时该计划所固定制品的最新复检状态。无效视图或游标返回 400。",
+        "description": "需要 release.view 权限。inbox 视图需要 release.approve 权限。按计划 ID 倒序，每页最多 20 条。check_status 为查询时该计划所固定制品的最新复检状态。无效视图或游标返回 400。inbox 仅含仍可审批的其他人申请。history 包含已批准、驳回、撤回和超时的申请。",
         "parameters": [
           {
             "$ref": "#/components/parameters/View"
@@ -1794,7 +1794,7 @@
           "Releases"
         ],
         "summary": "提交发布计划",
-        "description": "需要 release.create 权限。项目构建须成功且最新复检通过，未复检返回 409 check_required，未通过返回 409 check_failed。生产须指定本次构建登记的镜像或获准的外部镜像，预发布不能指定镜像。前置环境必须按顺序成功部署同一构建和同一 CD 版本。前序部署缺失、乱序、被回退或替换时返回 409 promotion_required。同一制品在同一环境已有待审批计划时返回 409 duplicate_plan。新计划为 pending，审批和部署分别进行。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。",
+        "description": "需要 release.create 权限。项目构建须成功且最新复检通过，未复检返回 409 check_required，未通过返回 409 check_failed。生产须指定本次构建登记的镜像或获准的外部镜像，预发布不能指定镜像。前置环境必须按顺序成功部署同一构建和同一 CD 版本。前序部署缺失、乱序、被回退或替换时返回 409 promotion_required。同一制品在同一环境已有待审批计划时返回 409 duplicate_plan。新计划为 pending，审批和部署分别进行。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。可设置审批时限，省略时不限时。已撤回或超时后可用新幂等键重新申请。重提时原申请被锁返回 409 release_busy，可稍后用本次幂等键和原请求体重试。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -1884,7 +1884,7 @@
           "Releases"
         ],
         "summary": "审批发布计划",
-        "description": "需要 release.approve 权限。不能审批本人提交的计划。仅可决定 pending 计划，已审批或被其他审批人抢先处理返回 409。批准时重验 CD 版本、环境、前序部署和构建质量或外部许可，驳回不受这些条件限制。审批不触发部署。未绑定镜像的历史生产申请只能驳回。批准滚动升级或 Helm 升级必须回传申请中的 rollout_strategy，缺失或不匹配返回 409 strategy_mismatch。驳回时省略该字段。",
+        "description": "需要 release.approve 权限。不能审批本人提交的计划。仅可决定 pending 计划，已审批或被其他审批人抢先处理返回 409。批准时重验 CD 版本、环境、前序部署和构建质量或外部许可，驳回不受这些条件限制。审批不触发部署。未绑定镜像的历史生产申请只能驳回。批准滚动升级或 Helm 升级必须回传申请中的 rollout_strategy，缺失或不匹配返回 409 strategy_mismatch。驳回时省略该字段。申请已撤回或已过审批时限时返回 409 already_reviewed。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -1899,6 +1899,96 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/ReviewRelease"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/Release"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          }
+        }
+      }
+    },
+    "/api/projects/{id}/releases/{release_id}/withdraw": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        },
+        {
+          "$ref": "#/components/parameters/release_id"
+        }
+      ],
+      "post": {
+        "operationId": "withdrawRelease",
+        "tags": [
+          "Releases"
+        ],
+        "summary": "撤回本人的待审批申请",
+        "description": "需要 release.create 权限。仅原申请人可撤回。非本人返回 403 not_requester，已审批、已撤回或超时返回 409 already_reviewed。撤回保留申请历史并释放待审批占位。",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Fetch"
+          },
+          {
+            "$ref": "#/components/parameters/Key"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WithdrawRelease"
               }
             }
           }
@@ -7911,7 +8001,7 @@
         "in": "query",
         "name": "view",
         "required": false,
-        "description": "all 显示全部计划，mine 显示本人提交的计划，inbox 仅显示其他人提交的待审批计划，history 显示项目内所有已批准或拒绝的计划。",
+        "description": "all 显示全部计划，mine 显示本人提交的计划，inbox 仅显示其他人提交的待审批计划，history 显示项目内已批准、驳回、撤回或超时的申请。",
         "schema": {
           "type": "string",
           "enum": [
@@ -9010,6 +9100,12 @@
               "helm"
             ],
             "description": "仅生产阶段可指定，必须与所选 CD 的生产策略一致。rolling 和 helm 必须显式传入。省略时按 canary 处理。默认 CD 只支持 canary。"
+          },
+          "approval_timeout_minutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 43200,
+            "description": "自创建时起的审批时限，单位为分钟。省略时不限时，不能传 null。已批准的申请不受此时限影响。"
           }
         },
         "additionalProperties": false,
@@ -9168,6 +9264,18 @@
           }
         }
       },
+      "WithdrawRelease": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/ReleaseText"
+          }
+        },
+        "additionalProperties": false
+      },
       "Release": {
         "type": "object",
         "required": [
@@ -9231,20 +9339,22 @@
             "enum": [
               "pending",
               "approved",
-              "rejected"
+              "rejected",
+              "withdrawn",
+              "expired"
             ]
           },
           "reviewed_by": {
             "type": "string",
-            "description": "审批账号 ID，待审批时为空字符串。"
+            "description": "审批账号 ID，待审批、已撤回或已超时时为空字符串。"
           },
           "reviewed_at": {
             "type": "string",
-            "description": "审批时间，待审批时为空字符串。"
+            "description": "审批时间，待审批、已撤回或已超时时为空字符串。"
           },
           "review_note": {
             "type": "string",
-            "description": "审批意见，待审批时为空字符串。"
+            "description": "审批意见，待审批、已撤回或已超时时为空字符串。"
           },
           "image": {
             "type": "string",
@@ -9323,13 +9433,30 @@
           },
           "helm": {
             "$ref": "#/components/schemas/HelmConfig"
+          },
+          "approval_deadline": {
+            "type": "string",
+            "format": "date-time",
+            "description": "有审批时限时返回服务端计算的截止时间。"
+          },
+          "closed_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "撤回时间或超时失效时间。"
+          },
+          "withdraw_reason": {
+            "$ref": "#/components/schemas/ReleaseText"
           }
         },
         "additionalProperties": false,
         "if": {
           "properties": {
             "status": {
-              "const": "pending"
+              "enum": [
+                "pending",
+                "withdrawn",
+                "expired"
+              ]
             }
           }
         },
@@ -9412,6 +9539,59 @@
                 "required": [
                   "helm"
                 ]
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "withdrawn"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "closed_at",
+                "withdraw_reason"
+              ]
+            },
+            "else": {
+              "properties": {
+                "withdraw_reason": false
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "const": "expired"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "closed_at",
+                "approval_deadline"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "status": {
+                  "enum": [
+                    "pending",
+                    "approved",
+                    "rejected"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "closed_at": false
               }
             }
           }
@@ -10007,7 +10187,9 @@
               "approved",
               "rejected",
               "succeeded",
-              "failed"
+              "failed",
+              "withdrawn",
+              "expired"
             ]
           },
           "action": {

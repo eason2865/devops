@@ -70,11 +70,12 @@ WITH membership AS (
  UNION ALL
  SELECT 'approval',p.id,p.project_id,p.status,'',p.created_at
  FROM release_plan p JOIN membership m USING(project_id)
- WHERE p.status='pending' AND p.created_by<>$1 AND 'release.approve'=ANY(m.grants) AND 'release.view'=ANY(m.grants)
+ WHERE p.status='pending' AND release_status(p.status,p.approval_deadline)='pending'
+ AND p.created_by<>$1 AND 'release.approve'=ANY(m.grants) AND 'release.view'=ANY(m.grants)
  UNION ALL
- SELECT 'review',p.id,p.project_id,p.status,'',p.reviewed_at
+ SELECT 'review',p.id,p.project_id,release_status(p.status,p.approval_deadline),'',coalesce(p.reviewed_at,p.closed_at,p.approval_deadline)
  FROM release_plan p JOIN membership m USING(project_id)
- WHERE p.status<>'pending' AND p.created_by=$1 AND 'release.view'=ANY(m.grants)
+ WHERE release_status(p.status,p.approval_deadline)<>'pending' AND p.created_by=$1 AND 'release.view'=ANY(m.grants)
  UNION ALL
  SELECT 'build',b.id,b.project_id,b.status,'',COALESCE(b.finished_at,b.created_at)
  FROM build_run b JOIN membership m USING(project_id)

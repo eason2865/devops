@@ -123,11 +123,18 @@ export function explain(err: unknown) {
 }
 
 let session = new AbortController()
+let clock: { at: number; received: number } | undefined
+
+// Use the response date for scheduling reads. Only the API decides if a deadline has passed.
+export function serverTime() {
+  return clock ? clock.at + (performance.now() - clock.received) : Date.now()
+}
 
 // Invalidate reads, pending writes and their response handlers together when the cookie changes.
 export function resetSession() {
   const previous = session
   session = new AbortController()
+  clock = undefined
   previous.abort()
 }
 
@@ -170,6 +177,8 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
     signal,
   })
   signal.throwIfAborted()
+  const at = Date.parse(response.headers.get('Date') || '')
+  if (Number.isFinite(at)) clock = { at, received: performance.now() }
   if (response.status === 204) return undefined as T
   if (response.ok && response.headers.get('Content-Type')?.split(';')[0] === 'application/zip') {
     const file = await response.blob()

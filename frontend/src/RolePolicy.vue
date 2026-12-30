@@ -62,7 +62,8 @@ const rules: Record<string, Rule> = {
   },
   'release.view': { title: '查看发布计划与审批记录|View releases and reviews' },
   'release.create': {
-    title: '提交发布申请|Submit release requests',
+    title:
+      '提交发布申请、撤回本人待审批的申请|Submit release requests and withdraw your own pending requests',
   },
   'release.approve': {
     title: '审批他人的发布申请|Review releases submitted by others',
