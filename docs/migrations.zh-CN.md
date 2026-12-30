@@ -39,9 +39,9 @@ kubectl --context docker-desktop -n devops exec db-0 -- psql -X -U postgres -d d
 - 使用能在事务中执行的普通 SQL，禁止自行提交事务、执行 psql 元命令或使用 `CREATE INDEX CONCURRENTLY`。索引构建可能阻塞写入，先在相近规模的备份副本演练并确认时限与维护窗口。
 - 优先添加可选列、表或索引。在安装脚本的授权段列出角色所需的最小权限。若新程序依赖新增结构，同步更新安装脚本和[后端启动检查](../backend/internal/service/database.go)中的最低版本。先验证新旧镜像均可读写，再切换应用。
 
-## 升级到 046
+## 升级到 047
 
-当前 API 和 Worker 要求至少 046。升级前暂停新构建、仓库同步和发布，等待队列排空，使用原版本备份并验证数据库与交付文件。停用旧版写入入口，按本机或[外部集群](cluster.zh-CN.md)流程完成迁移。先准备新版 Job 工具链镜像，再更新 Worker、Git 连接器、全部 API 副本、前端和操作机。确认 Worker 引用新镜像后再恢复触发器和发布。
+当前 API 和 Worker 要求至少 047。升级前暂停新构建、仓库同步和发布，等待队列排空，使用原版本备份并验证数据库与交付文件。停用旧版写入入口，按本机或[外部集群](cluster.zh-CN.md)流程完成迁移。先准备新版 Job 工具链镜像，再更新 Worker、Git 连接器、全部 API 副本、前端和操作机。确认 Worker 引用新镜像后再恢复触发器和发布。
 
 - [039](../backend/migrations/039_pipeline_branches.sql) 为默认 CI、命名 CI 和运行快照增加 `stage_branches`。原有记录仍按阶段内每个任务独占一条分支执行。旧 Job 工具链无法执行含串联任务的分支。升级时不要让旧 Worker 领取新编排的任务。
 - [040](../backend/migrations/040_delivery_stages.sql) 为环境增加 `category`，已有环境以原部署通道为初始类型。命名 CD 新增有序的 `prerequisite_ids`，原环境保留为最终目标。已有 CD 默认没有前序环境。发布计划通过 `cd_path` 保存当次路径，旧计划保留原有单目标行为。数据库函数 `cd_can_promote` 逐级核对前序环境最近的成功操作。
@@ -50,6 +50,7 @@ kubectl --context docker-desktop -n devops exec db-0 -- psql -X -U postgres -d d
 - [043](../backend/migrations/043_runtime_sources.sql) 增加本次临时构建的仓库引用、原绑定摘要和源码准备租约。现有记录保持原语义。请同步执行新版授权，以便 API 在取消时清理租约。数据库触发器禁止临时构建进入镜像登记、发布申请或重跑。旧 Worker 无法等待源码准备完成，启用前须确认所有旧副本均已退出。回退旧程序前停止临时构建并排空任务。
 - [044](../backend/migrations/044_test_reports.sql) 按项目、构建、尝试和任务实例保存测试用例与统计。API 只读，Worker 只追加。旧任务不补录结果。升级后用一条 Node.js 或 Go 测试确认能看到用例，再恢复触发器。回退应用前排空构建，保留数据表。旧版 Worker 或旧版 Job 均不采集用例，依赖脚本报告判定时请让测试命令本身在失败时返回非零。
 
+- [047](../backend/migrations/047_helm.sql) 新增命名生产 CD 的 Helm 配置与申请快照，沿用现有角色授权。升级前暂停申请、审批和操作机发布，迁移后更新全部 API、Worker、控制台与操作机工具，刷新已打开的页面。历史滚动升级和金丝雀记录保留原策略。存在 Helm 计划时须保留新版驱动、数据库、[本机操作日志与 Helm 历史](production.zh-CN.md#helm-升级)，降级前先恢复配套备份。
 - [046](../backend/migrations/046_rollout_strategy.sql) 在 CD、发布计划和生产占用记录保存发布策略。历史生产记录填入 `canary`。升级时暂停生产申请和操作，先备份数据库及操作机占用文件。迁移后更新全部 API、Worker、控制台和生产驱动，再启用[滚动升级](production.zh-CN.md#上线准备)。旧驱动无法领取滚动计划。已存在滚动计划时请保留新版驱动和原配置用于恢复，禁止直接降级组件或把记录改为金丝雀。
 - [045](../backend/migrations/045_coverage.sql) 新增任务覆盖率表和构建快照、成功状态检查。API 只读报告，Worker 追加并校验报告。迁移不修改历史任务，不添加个人令牌白名单。更新后分别用未启用门禁的旧 CI 和启用门禁的新 CI 验证。回退前先用新版本移除在用流水线中的覆盖率门禁，再排空构建。旧版无法执行包含门禁的历史配置，降级期间不要重跑这些记录。
 

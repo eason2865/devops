@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DevOps Kubernetes API",
-    "version": "1.9.0",
+    "version": "1.10.0",
     "description": "通过 Kubernetes 的 web 服务访问控制台 API，默认使用 kubectl port-forward 转发至回环地址。独立集群使用 HTTPS 域名和 __Secure-devops 会话 Cookie。所有写请求使用 X-Requested-With，除会话登录和退出外，写请求都需提供幂等键。请求体最大 64 KiB。错误结构描述 Go API 响应，网关拦截请求时可能直接返回非 JSON 内容。"
   },
   "servers": [
@@ -1884,7 +1884,7 @@
           "Releases"
         ],
         "summary": "审批发布计划",
-        "description": "需要 release.approve 权限。不能审批本人提交的计划。仅可决定 pending 计划，已审批或被其他审批人抢先处理返回 409。批准时重验 CD 版本、环境、前序部署和构建质量或外部许可，驳回不受这些条件限制。审批不触发部署。未绑定镜像的历史生产申请只能驳回。批准滚动升级必须回传申请中的 rollout_strategy，缺失或不匹配返回 409 strategy_mismatch。驳回时省略该字段。",
+        "description": "需要 release.approve 权限。不能审批本人提交的计划。仅可决定 pending 计划，已审批或被其他审批人抢先处理返回 409。批准时重验 CD 版本、环境、前序部署和构建质量或外部许可，驳回不受这些条件限制。审批不触发部署。未绑定镜像的历史生产申请只能驳回。批准滚动升级或 Helm 升级必须回传申请中的 rollout_strategy，缺失或不匹配返回 409 strategy_mismatch。驳回时省略该字段。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -8848,9 +8848,10 @@
             "type": "string",
             "enum": [
               "canary",
-              "rolling"
+              "rolling",
+              "helm"
             ],
-            "description": "仅生产阶段可指定，必须与所选 CD 的生产策略一致。rolling 必须显式传入。省略时按 canary 处理。默认 CD 只支持 canary。"
+            "description": "仅生产阶段可指定，必须与所选 CD 的生产策略一致。rolling 和 helm 必须显式传入。省略时按 canary 处理。默认 CD 只支持 canary。"
           }
         },
         "additionalProperties": false,
@@ -8989,9 +8990,10 @@
             "type": "string",
             "enum": [
               "canary",
-              "rolling"
+              "rolling",
+              "helm"
             ],
-            "description": "仅批准生产发布时可传入。滚动升级须明确传 rolling。省略按 canary 处理。"
+            "description": "仅批准生产发布时可传入。滚动升级及 Helm 升级须显式传 rolling 或 helm。省略按 canary 处理。"
           }
         },
         "additionalProperties": false,
@@ -9156,9 +9158,13 @@
             "type": "string",
             "enum": [
               "canary",
-              "rolling"
+              "rolling",
+              "helm"
             ],
             "description": "提交申请时固定的生产发布策略。非生产阶段省略。"
+          },
+          "helm": {
+            "$ref": "#/components/schemas/HelmConfig"
           }
         },
         "additionalProperties": false,
@@ -9225,6 +9231,30 @@
                 "pipeline_name",
                 "pipeline_version"
               ]
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "rollout_strategy"
+              ],
+              "properties": {
+                "rollout_strategy": {
+                  "const": "helm"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "helm"
+              ]
+            },
+            "else": {
+              "not": {
+                "required": [
+                  "helm"
+                ]
+              }
             }
           }
         ]
@@ -9557,9 +9587,13 @@
             "type": "string",
             "enum": [
               "canary",
-              "rolling"
+              "rolling",
+              "helm"
             ],
             "description": "对应发布申请的生产策略快照。非生产阶段省略。"
+          },
+          "helm": {
+            "$ref": "#/components/schemas/HelmConfig"
           }
         },
         "additionalProperties": false,
@@ -9589,6 +9623,30 @@
                 "pipeline_name",
                 "pipeline_version"
               ]
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "rollout_strategy"
+              ],
+              "properties": {
+                "rollout_strategy": {
+                  "const": "helm"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "helm"
+              ]
+            },
+            "else": {
+              "not": {
+                "required": [
+                  "helm"
+                ]
+              }
             }
           }
         ]
@@ -10752,12 +10810,42 @@
             "type": "string",
             "enum": [
               "canary",
-              "rolling"
+              "rolling",
+              "helm"
             ],
-            "description": "仅当最终环境为 Kubernetes 生产环境时可指定。canary 使用稳定组和金丝雀组，rolling 只需一个 Deployment。生产环境省略时默认为 canary。"
+            "description": "仅当最终环境为 Kubernetes 生产环境时可指定。canary 使用稳定组和金丝雀组，rolling 只需一个 Deployment，helm 升级已安装的 Release。生产环境省略时默认为 canary。"
+          },
+          "helm": {
+            "$ref": "#/components/schemas/HelmConfig"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "rollout_strategy"
+              ],
+              "properties": {
+                "rollout_strategy": {
+                  "const": "helm"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "helm"
+              ]
+            },
+            "else": {
+              "not": {
+                "required": [
+                  "helm"
+                ]
+              }
+            }
+          }
+        ]
       },
       "EditCDPipeline": {
         "type": "object",
@@ -10791,12 +10879,32 @@
             "type": "string",
             "enum": [
               "canary",
-              "rolling"
+              "rolling",
+              "helm"
             ],
-            "description": "仅生产终点可指定。保持生产终点并省略时保留原策略，首次切换到生产环境时默认 canary。变更会更新 CD 版本。"
+            "description": "仅生产终点可指定。保持生产终点并省略时保留原策略，首次切换到生产环境时默认 canary。变更会更新 CD 版本。切换至 helm 时须完整提供 helm 配置，编辑已有 Helm 时省略配置则沿用原值。"
+          },
+          "helm": {
+            "$ref": "#/components/schemas/HelmConfig"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "helm"
+              ]
+            },
+            "then": {
+              "properties": {
+                "rollout_strategy": {
+                  "const": "helm"
+                }
+              }
+            }
+          }
+        ]
       },
       "CDPipeline": {
         "type": "object",
@@ -10864,12 +10972,42 @@
             "type": "string",
             "enum": [
               "canary",
-              "rolling"
+              "rolling",
+              "helm"
             ],
             "description": "仅生产终点返回。执行生产阶段时，申请及操作机的策略必须与此版本一致。"
+          },
+          "helm": {
+            "$ref": "#/components/schemas/HelmConfig"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "rollout_strategy"
+              ],
+              "properties": {
+                "rollout_strategy": {
+                  "const": "helm"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "helm"
+              ]
+            },
+            "else": {
+              "not": {
+                "required": [
+                  "helm"
+                ]
+              }
+            }
+          }
+        ]
       },
       "CDPipelinePage": {
         "type": "object",
@@ -11552,7 +11690,8 @@
             "type": "string",
             "enum": [
               "canary",
-              "rolling"
+              "rolling",
+              "helm"
             ],
             "description": "核对本次占用的策略、操作 ID 和目标指纹后再写入集群。历史响应省略策略时只适用于 canary。"
           }
@@ -11592,9 +11731,10 @@
             "type": "string",
             "enum": [
               "canary",
-              "rolling"
+              "rolling",
+              "helm"
             ],
-            "description": "必须与审批时的策略一致。滚动升级须显式传 rolling。省略按 canary 处理，含恢复操作。"
+            "description": "必须与审批时的策略一致。滚动升级及 Helm 升级须显式传 rolling 或 helm。省略按 canary 处理，含恢复操作。"
           }
         },
         "additionalProperties": false
@@ -12083,6 +12223,50 @@
           }
         },
         "additionalProperties": false
+      },
+      "HelmConfig": {
+        "type": "object",
+        "description": "既有 Helm Release 名称、Chart 名称和目标版本、完整镜像引用的 Values 键及两份文件的摘要。只提交元数据。",
+        "additionalProperties": false,
+        "properties": {
+          "release": {
+            "type": "string",
+            "maxLength": 53,
+            "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+          },
+          "chart": {
+            "type": "string",
+            "maxLength": 63,
+            "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*)|[0-9]*[a-zA-Z-][a-zA-Z0-9-]*)(\\.((0|[1-9][0-9]*)|[0-9]*[a-zA-Z-][a-zA-Z0-9-]*))*)?(\\+[a-zA-Z0-9-]+(\\.[a-zA-Z0-9-]+)*)?$"
+          },
+          "image_key": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]*(\\.[A-Za-z_][A-Za-z0-9_-]*)*$"
+          },
+          "chart_digest": {
+            "type": "string",
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "description": "受信操作机上 .tgz 文件的 SHA-256。"
+          },
+          "values_digest": {
+            "type": "string",
+            "pattern": "^sha256:[a-f0-9]{64}$",
+            "description": "操作机上完整 Values 文件原始字节的 SHA-256。"
+          }
+        },
+        "required": [
+          "release",
+          "chart",
+          "version",
+          "image_key",
+          "chart_digest",
+          "values_digest"
+        ]
       }
     }
   }

@@ -146,6 +146,48 @@ def check_rollback(root, row):
 
 
 
+def check_helm_journal(root, identity, operation, image, chart, version, receipt):
+    project, release, actor, fingerprint = identity
+    path = root / 'claims' / f'helm-{project}-{release}.json'
+    invalid = ValueError('Invalid Helm recovery journal for release ' + release)
+    try:
+        state = json.loads(path.read_text())
+        bound, phase = state['binding'], state['phase']
+        digest = hashlib.sha256(json.dumps(bound, sort_keys=True).encode()).hexdigest()
+        if (state['key'] != operation or state['rollout_strategy'] != 'helm'
+                or (state['project'], state['release'], state['actor']) != (project, release, actor)
+                or digest != fingerprint or not image or state['image'] != image
+                or not chart or bound['chart'] != chart or not version or bound['next_version'] != version
+                or not bound['version'] or type(bound['revision']) is not int or bound['revision'] < 1
+                or not bound['deployment_uid'] or not bound['service_uid'] or not bound['image']
+                or any(not re.fullmatch('[0-9a-f]{64}', bound[k])
+                       for k in ('manifest', 'rendered', 'scope', 'stable', 'service'))):
+            raise invalid
+        # A failed Helm command may start restoration before there is a
+        # healthy live snapshot. All post-upgrade phases must retain one.
+        if phase in ('observing', 'report', 'done') or 'active' in state:
+            active = state['active']
+            if (active['image'] != image or any(active[k] != bound[k] for k in ('deployment_uid', 'service_uid'))
+                    or any(not re.fullmatch('[0-9a-f]{64}', active[k]) for k in ('stable', 'service'))):
+                raise invalid
+        # A lost HTTP response leaves the journal one step behind the database.
+        # An acknowledged deployment, however, must have its original receipt.
+        allowed = {'prepared': ('',), 'observing': ('',), 'report': ('', 'succeeded'), 'done': ('succeeded',)}
+        if phase == 'restoring':
+            if (type(state['manual']) is not bool or type(state.get('unconfirmed', False)) is not bool
+                    or not isinstance(state['failure'], str)
+                    or (not state['failure'] and (not state['manual'] or 'active' not in state))):
+                raise invalid
+            if state['failure']:
+                allowed[phase] = ('', 'failed')
+            else:
+                allowed[phase] = ('', 'succeeded') if state.get('unconfirmed') else ('succeeded',)
+        if receipt not in allowed[phase]:
+            raise invalid
+    except (OSError, json.JSONDecodeError, KeyError, TypeError):
+        raise invalid from None
+
+
 def check_delivery(root, sql):
     def rows(query):
         data = subprocess.check_output([*sql, '-c', query], text=True, timeout=120)
@@ -178,15 +220,25 @@ def check_delivery(root, sql):
         WHERE h.position=1 AND h.action='deploy' AND (h.environment_id IS NOT NULL OR h.id=h.latest)""")
     for row in staging:
         check_rollback(root, row)
-    claims = rows("""SELECT project_id,release_id,created_by,target_fingerprint,operation_id
-                     FROM production_claim c WHERE NOT EXISTS (
+    claims = rows("""SELECT c.project_id,c.release_id,c.created_by,c.target_fingerprint,c.operation_id,
+                            coalesce(to_jsonb(c)->>'rollout_strategy','canary'),to_jsonb(p)->>'image',
+                            to_jsonb(p)->'helm'->>'chart',to_jsonb(p)->'helm'->>'version',
+                            CASE WHEN r.id IS NULL THEN ''
+                                 WHEN r.created_by=c.created_by AND r.operation_key=c.operation_id||'-deploy-'||r.status
+                                 THEN r.status ELSE 'mismatch' END
+                     FROM production_claim c JOIN release_plan p ON (p.project_id,p.id)=(c.project_id,c.release_id)
+                     LEFT JOIN deployment_record r ON (r.project_id,r.release_id)=(c.project_id,c.release_id)
+                        AND r.target='production' AND r.action='deploy'
+                     WHERE NOT EXISTS (
                          SELECT FROM deployment_record d WHERE d.project_id=c.project_id
                          AND d.release_id=c.release_id AND d.action='rollback' AND d.status='succeeded')""")
-    for *identity, operation in claims:
+    for *identity, operation, strategy, image, chart, version, receipt in claims:
         name = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
         journal = root / 'claims' / name
         if not journal.is_file() or journal.read_text() != operation:
             raise ValueError('Missing original production operation for release ' + identity[1])
+        if strategy == 'helm':
+            check_helm_journal(root, identity, operation, image, chart, version, receipt)
     print(f'Checked {len(sources)} active source archives, {len(runs)} artifacts, '
           f'{bundles} retained bundles, {len(staging)} staging rollback records and {len(claims)} production operations')
 

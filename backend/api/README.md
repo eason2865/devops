@@ -44,7 +44,7 @@ Send `POST /api/projects/{id}/runs` with the saved `template_ref`, `source_ref`,
 
 The response pins the chosen commits. A pending run with `runtime_sources` and an empty `sha` is waiting for the connector. Poll using the run ID. Search by branch or tag using `q`. If a ref moved, probe again and confirm a new selection. A failed fetch never falls back to the saved sources. One-off runs cannot be rerun, registered as deployment images or released. To promote a change, sync the reviewed refs to the binding and run a regular build.
 
-Before enabling this flow, drain builds and apply migrations through 046 with updated grants. Upgrade the Job image, Worker and Git connector, then all API replicas and the UI. Never leave an older Worker consuming this queue. Allow for source archives on the delivery volume. When enabled, stack bundle retention reserves separate slots for regular and one-off builds.
+Before enabling this flow, drain builds and apply migrations through 047 with updated grants. Upgrade the Job image, Worker and Git connector, then all API replicas and the UI. Never leave an older Worker consuming this queue. Allow for source archives on the delivery volume. When enabled, stack bundle retention reserves separate slots for regular and one-off builds.
 
 ## Pipelines and sources
 
@@ -86,7 +86,7 @@ Read `GET /openapi/projects/{id}/coverage_reports` with `checks.view`. Migration
 
 ### Upgrading report collection
 
-Drain builds and apply migrations through 046 with updated grants. Deploy matching Job and Worker images, then update all API replicas and the console. Verify both report types with a new run. Earlier runs keep their original results without backfilling. A database backup includes both report tables and the restore check prints their counts. Before reverting to a version without coverage support, remove coverage settings from active pipelines and drain builds. Avoid rerunning builds with a saved coverage gate on older versions.
+Drain builds and apply migrations through 047 with updated grants. Deploy matching Job and Worker images, then update all API replicas and the console. Verify both report types with a new run. Earlier runs keep their original results without backfilling. A database backup includes both report tables and the restore check prints their counts. Before reverting to a version without coverage support, remove coverage settings from active pipelines and drain builds. Avoid rerunning builds with a saved coverage gate on older versions.
 
 ### Select a pipeline and run it
 
@@ -201,20 +201,64 @@ The `delivery_mode` on an environment or CD pipeline describes the required arti
 
 ### Production rollout strategy
 
-Apply migration 046 and upgrade all API replicas, Worker, console and operator scripts before enabling rolling updates. Pause production writes during the upgrade and reload open console tabs afterwards. Existing production records and the default pipeline use `canary`. Keep the original operator file unchanged for retries and rollbacks.
+Apply migration 047 and upgrade all API replicas, Worker, console and operator scripts before enabling Helm upgrades. Pause production writes during the upgrade and reload open console tabs afterwards. Existing production records and the default pipeline use `canary`. Keep the original operator file unchanged for retries and rollbacks.
 
 Set `rollout_strategy` on a named CD pipeline ending in Kubernetes production. Omitting it on create selects `canary`. When editing an existing production pipeline, omission preserves the strategy. A strategy change creates a new CD revision. Repeat earlier promotions or obtain a permit for that revision.
 
 | Strategy | Trusted operator JSON | Requirements |
 | --- | --- | --- |
+| `helm` | Supply the [approved Helm binding](#helm-upgrades) and local file paths. | An existing Helm release owns one Deployment and one Service. |
 | `rolling` | Set `"rollout_strategy": "rolling"`, set `stable` to the single Deployment name and omit `canary`. | The Service must route exclusively to this Deployment. The driver verifies Pod ownership through ReplicaSets. The Deployment controls surge and availability. |
 | `canary` | Set `stable` and `canary` to distinct Deployment names. The strategy field is optional. | Both groups share a Service. Set `track` to `stable` or `canary` in the corresponding selector and Pod labels. Start with zero canary replicas. |
 
 Use active RollingUpdate Deployments, at least one stable replica, HTTP readiness probes and images pinned by digest in the approved repository. Grant get and patch on the named Deployments, get on the Service and list on Pods and EndpointSlices in the target namespace. Rolling updates also require list on ReplicaSets. Pause competing writers.
 
-Copy the strategy into the production release request for both internal builds and permitted external images. Omit it for every staging request. Reviewers must check the snapshot and send `"rollout_strategy": "rolling"` when approving a rolling release. A missing or different strategy returns `409 strategy_mismatch`. Omit the field for rejections. Send the approved strategy on each production claim and verify the response before changing the cluster. Omission on a request or a legacy response means canary. A mismatched rolling request or claim returns 409. Receipts inherit the snapshot.
+Copy the strategy into the production release request for both internal builds and permitted external images. Omit it for every staging request. Reviewers must check the snapshot and explicitly send `rolling` or `helm` as `rollout_strategy` when approving those strategies. A missing or different strategy returns `409 strategy_mismatch`. Omit the field for rejections. Send the approved strategy on each production claim and verify the response before changing the cluster. Omission on a request or a legacy response means canary. A mismatched rolling or Helm request or claim returns 409. Receipts inherit the snapshot.
 
-Run `python3 scripts/production.py FILE PLAN < "$PUBLISHER_TOKEN_FILE"` on the trusted operator host with the [target JSON](../../docs/production.zh-CN.md#执行). Verification failure after the image change triggers an attempt to restore the original image. After interruption, retry with the same file, account, journal and plan. To revert a rollout, stop the first process and append `--rollback` to the command. Verify the original image and endpoints before resuming traffic management. Keep the upgraded driver for any pending rolling releases.
+For canary or rolling updates, run `python3 scripts/production.py FILE PLAN < "$PUBLISHER_TOKEN_FILE"` on the trusted operator host with the [target JSON](../../docs/production.zh-CN.md#执行). Verification failure after the image change triggers an attempt to restore the original image. After interruption, retry with the same file, account, journal and plan. To revert a rollout, stop the first process and append `--rollback` to the command. Verify the original image and endpoints before resuming traffic management. Keep the upgraded driver for any pending rolling releases.
+
+### Helm upgrades
+
+Use [the Helm driver](../../scripts/helm_release.py) for a named production Kubernetes environment with an existing release. It supports one RollingUpdate Deployment with one container, no init containers, an HTTP readiness probe and one matching Service. Use the same chart name and resource names throughout. Use Helm 4 (tested with 4.3.0) and kubectl in an isolated namespace. The operator needs access to update the Deployment and Service, inspect Pods, ReplicaSets and EndpointSlices, and read and write release Secrets. Pause other writers.
+
+Choose **Helm upgrade** for the final CD stage. Send `rollout_strategy` and the six-field `helm` object below with the CD request. An edit that omits `helm` preserves the existing binding when the strategy stays Helm. Changing the files requires a new CD revision and approval. Production requests, approvals and claims must explicitly send `"rollout_strategy": "helm"` without the `helm` object. The release snapshot supplies the binding.
+
+Use a trusted local chart archive (up to 16 MiB) and complete values file (up to 1 MiB). Review dependencies and templates. Avoid secrets, hooks, extra resources and templates that use randomness, timestamps or live lookups. Server previews and the final write are separate calls. The driver resets values and sets the full approved image reference at `image_key`. Pin both images to digests in the same repository.
+
+Store this private target as `.local/production/helm.json`. Replace placeholders with absolute regular file paths and `sha256:` followed by 64 lowercase hex digits. The console can compute both digests locally without uploading the files.
+
+```json
+{
+  "project": "12",
+  "environment_id": "7",
+  "context": "production-cluster",
+  "namespace": "shop",
+  "stable": "web",
+  "container": "web",
+  "service": "web",
+  "repository": "registry.example.org/shop/web",
+  "rollout_strategy": "helm",
+  "chart_file": "/srv/releases/web-1.2.3.tgz",
+  "values_file": "/srv/releases/production.yaml",
+  "helm": {
+    "release": "shop",
+    "chart": "web",
+    "version": "1.2.3",
+    "image_key": "image.ref",
+    "chart_digest": "sha256:<chart archive digest>",
+    "values_digest": "sha256:<values file digest>"
+  }
+}
+```
+
+Preview plan 34 to verify approval, files and cluster state and compare image and manifest digests without reserving the plan. Then run the upgrade.
+
+```sh
+python3 scripts/helm_release.py .local/production/helm.json 34 --preview < "$PUBLISHER_TOKEN_FILE"
+python3 scripts/helm_release.py .local/production/helm.json 34 < "$PUBLISHER_TOKEN_FILE"
+```
+
+The operator checks the resulting revision, Pod ownership, readiness, image and Service endpoints. A confirmed failed upgrade, readiness timeout or rejected promotion gate triggers an attempt to restore the original revision. To restore manually, stop the previous process and add `--rollback`. Retry interrupted commands with the same account and configuration. Keep the entire `.local/production/claims/` directory, including Helm journals, the original files and the cluster's release history. If revision ownership or manifest checks fail, inspect `helm history` and reconcile the target before retrying. No external database changes are reversed.
 
 ### Promote a build
 

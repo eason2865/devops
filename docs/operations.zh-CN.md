@@ -78,7 +78,7 @@ python3 scripts/deliver.py 1 1 --rollback < "$PUBLISHER_TOKEN_FILE"
 在「发布中心 → CD 流水线」点击「新建 CD 流水线」。可选「非生产环境部署」「多环境晋级」「生产镜像发布」或「空白自建」。创建和编辑需要 `pipeline.edit` 与 `release.view`，每项目最多 64 条。
 
 1. 填写名称，为每个阶段选择一个环境。可添加阶段、移除阶段或调整非生产阶段顺序。环境不能重复，生产只能作为最后一个阶段，也可全部使用非生产环境。同一路径的非生产阶段须使用同一种制品。上下文 `docker-desktop` 的 `devops` 命名空间使用 `stack`，其他非生产集群目标及 VM 使用 `site`，两类不能混用。
-2. 如果终点是 Kubernetes 生产环境，按工作负载选择「滚动升级」或「金丝雀发布」。确认[操作机配置和权限](production.zh-CN.md#上线准备)与策略一致。变更策略会更新 CD 版本，需重新完成前序部署或为新版本取得外部镜像许可。
+2. 如果终点是 Kubernetes 生产环境，按工作负载选择「滚动升级」「金丝雀发布」或[「Helm 升级」](production.zh-CN.md#helm-升级)。确认[操作机配置和权限](production.zh-CN.md#上线准备)与策略一致。变更策略会更新 CD 版本，需重新完成前序部署或为新版本取得外部镜像许可。
 3. 确认整条路径中所有环境及关联资源均已启用，保存并启用 CD。登录控制台后可按名称、环境或状态筛选，点击「发布计划」或「部署记录」查看对应 CD 的记录。
 4. 发起发布时独立选择本项目符合条件的构建。按[多环境晋级](production.zh-CN.md#多环境晋级)的顺序逐级申请、审批和部署。生产外部镜像只适用于单阶段的命名 Kubernetes 生产 CD。
 
@@ -145,9 +145,9 @@ python3 scripts/verify_backup.py "$BACKUP_DIR" --require-delivery
 | --- | --- | --- |
 | `delivery.tar` | Worker 的源码、构建日志和输出。脚本通过一次性非特权 Pod 只读挂载 PVC，结束后删除 Pod | 新的 `devops-delivery` 卷根目录 |
 | `operator.tar` | 本机绑定快照、预发布记录和回退文件 | 操作机的 `.local/delivery/` |
-| `claims.tar` | 本机生产发布的随机操作标识 | 原操作机的 `.local/production/claims/` |
+| `claims.tar` | 本机生产发布的随机操作标识和 Helm 恢复日志 | 原操作机的 `.local/production/claims/` |
 
-上述文件与数据库使用同一份 `SHA256SUMS`。独立备份应用密钥、操作机私钥、生产目标配置与 Kubernetes 操作注解、镜像仓库、对象存储和其他操作机数据。恢复前停用原操作机，同一份生产操作记录只允许一台在线操作机使用。
+上述文件与数据库使用同一份 `SHA256SUMS`。独立备份应用密钥、操作机私钥、生产目标配置、Helm 包及 Values 文件、集群内 Helm 修订历史与 Kubernetes 操作注解、镜像仓库、对象存储和其他操作机数据。恢复前停用原操作机，同一份生产操作记录只允许一台在线操作机使用。
 
 ### 验证备份
 

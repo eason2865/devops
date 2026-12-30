@@ -1,20 +1,21 @@
 # Kubernetes 生产发布与 VM 站点预发布
 
-[生产发布命令](../scripts/production.py)由有权限的操作员按需执行。每份计划只发布一个容器的一个 OCI 镜像，支持一次正式发布和一次回退。审批通过后仍需显式执行。原有 [预发布流程](operations.zh-CN.md) 继续使用 staging 制品下载和本机发布驱动。
+[滚动和金丝雀命令](../scripts/production.py)及 [Helm 命令](#helm-升级)由有权限的操作员按需执行。每份计划只发布一个容器的一个 OCI 镜像，支持一次正式发布和一次回退。审批通过后仍需显式执行。原有 [预发布流程](operations.zh-CN.md) 继续使用 staging 制品下载和本机发布驱动。
 
 ## 上线准备
 
 1. 先完成[数据库迁移](migrations.zh-CN.md)。使用内部构建时，在同一项目内选择已通过最新复检的成功构建，登记其完整镜像引用，如 `registry.example.org/shop/web@sha256:<64位十六进制摘要>`。登记是发布人对来源的声明。审批人应核对仓库、摘要与构建来源，按组织策略验证镜像签名。
 2. 发起生产申请，选择该构建已登记的镜像或[已获许可的外部镜像](#独立发布外部-oci-镜像)，交由另一人审核。若来源是内部构建，镜像和 ZIP 摘要分别固定。旧生产申请没有镜像绑定，需重新申请。生产驱动不下载 ZIP，也不接受额外传入的镜像。
 3. 在「发布中心 → CD 流水线」选择生产终点的发布策略。操作员须在目标命名空间预建 Service 和对应的 Deployment。Service 仅选择本次发布的 Pod，禁止发布未就绪地址。Deployment 应启用 RollingUpdate，目标容器应配置 HTTP readinessProbe，旧镜像须使用同一仓库并固定到可拉取的摘要。
+   - **[Helm 升级](#helm-升级)** 在操作机核验 Chart 和 Values 后升级已有 Release，使用 Helm 修订历史回退。
    - **滚动升级**用于单个 Deployment，至少一个副本。无需配置 `track`。由 Kubernetes 根据现有 `maxSurge` 和 `maxUnavailable` 分批替换，预留新副本所需容量。
    - **金丝雀发布**用于稳定组和金丝雀组共用一个 Service。两个 Deployment 的 `spec.selector.matchLabels.track` 和 Pod 标签分别为 `stable` 和 `canary`，容器名称和应用端口相同。稳定组至少一个副本，金丝雀组初始为零副本。默认 CD 和历史生产计划沿用此策略。
-4. 授予操作员对目标 Deployment 的 get 和 patch、目标 Service 的 get，以及命名空间内 Pod 和 EndpointSlice 的 list。滚动升级还需 list ReplicaSet，以核对 Pod 归属。用独立操作账号和受控 kubeconfig，不要把集群凭据交给构建任务。操作期间暂停其他同步和扩缩容工具。为同一目标保留一个写入方。
+4. 使用滚动升级或金丝雀发布时，授予操作员对目标 Deployment 的 get 和 patch、目标 Service 的 get，以及命名空间内 Pod 和 EndpointSlice 的 list。滚动升级还需 list ReplicaSet，以核对 Pod 归属。用独立操作账号和受控 kubeconfig，不要把集群凭据交给构建任务。操作期间暂停其他同步和扩缩容工具。为同一目标保留一个写入方。
 5. 通过服务端口转发连接本机控制台。发布 PAT 要有 `release.view`、`deployments.view`、`deployments.report`，外部接口规则需允许本人、项目、计划和部署记录接口。命名 CD 流水线还需允许 `GET /openapi/projects/{id}/environments`。默认连接 `127.0.0.1:18180`，可用 `DEVOPS_PORT` 指定本机转发端口。
 
-通过 API 创建命名生产 CD 时，`rollout_strategy` 取 `rolling`（滚动升级）或 `canary`（金丝雀发布）。新建时省略默认使用金丝雀。编辑生产 CD 时省略则沿用原策略。变更策略产生新版本，须重走前序阶段或为新版本申请镜像许可。非生产 CD 和所有非生产阶段的申请都应省略此字段。
+通过 API 创建命名生产 CD 时，`rollout_strategy` 取 `helm`（Helm 升级）、`rolling`（滚动升级）或 `canary`（金丝雀发布）。新建时省略默认使用金丝雀。编辑生产 CD 时省略则沿用原策略。变更策略产生新版本，须重走前序阶段或为新版本申请镜像许可。非生产 CD 和所有非生产阶段的申请都应省略此字段。
 
-使用内部构建或外部镜像发起生产申请时传入对应策略。审批人核对申请快照，批准滚动升级时须显式提交 `"rollout_strategy": "rolling"`，遗漏或不匹配返回 `409 strategy_mismatch`。驳回时省略该字段。升级后请刷新所有旧页面。操作机占用计划时也须传入相同策略，并在操作集群前核对响应。生产申请或占用省略策略均按金丝雀处理，滚动升级计划不匹配时返回 409。部署上报沿用审批快照，无需再传策略。
+使用内部构建或外部镜像发起生产申请时传入对应策略。审批人核对申请快照，批准滚动升级或 Helm 升级时须显式传入对应策略，遗漏或不匹配返回 `409 strategy_mismatch`。驳回时省略该字段。升级后请刷新所有旧页面。操作机占用计划时也须传入相同策略，并在操作集群前核对响应。生产申请或占用省略策略均按金丝雀处理，滚动升级或 Helm 升级计划不匹配时返回 409。部署上报沿用审批快照，无需再传策略。
 
 ## 绑定环境
 
@@ -53,7 +54,7 @@
 
 ## 独立发布外部 OCI 镜像
 
-已有外部流水线的团队可将已获许可的镜像交给单阶段的命名 Kubernetes 生产 CD。需完成[迁移至 046](migrations.zh-CN.md#升级到-046)并升级全部 API 实例及操作机脚本。外部镜像没有内部构建编号，不能用于多阶段晋级。此入口不会创建 CI、构建记录、复检结果或 ZIP 文件，也不改变内部构建的门禁。
+已有外部流水线的团队可将已获许可的镜像交给单阶段的命名 Kubernetes 生产 CD。需完成[迁移至 047](migrations.zh-CN.md#升级到-047)并升级全部 API 实例及操作机脚本。外部镜像没有内部构建编号，不能用于多阶段晋级。此入口不会创建 CI、构建记录、复检结果或 ZIP 文件，也不改变内部构建的门禁。
 
 1. 由独立操作员核实仓库、发布者、镜像签名及扫描结果，确认精确摘要与生产配置允许的仓库匹配。平台只记录核验凭据的引用，不会自动验签或扫描。不得在核验说明中填写密钥、带签名的链接或敏感信息。
 2. 通过[许可命令](../scripts/image_permit.py)登记一个镜像摘要。必填项目 ID、CD ID、完整镜像、CD 版本、环境版本和核验说明。限小写全限定域名、可选端口、精确仓库路径与 SHA-256 摘要，不接受标签或通配符。有效期 1 至 720 小时，默认 24 小时。示例中的摘要和 ID 需替换为真实值。
@@ -100,7 +101,7 @@ python3 -m venv .local/deploy-env
 
 ## 生产计划占用
 
-先按[迁移手册](migrations.zh-CN.md)升级到 046 并更新全部 API 实例和操作机脚本。升级前暂停新发布，尽量让旧操作结束。PAT 白名单须允许 `POST /openapi/projects/{id}/releases/{release_id}/claim`，调用账号需有 `deployments.report`。内置驱动会在第一次改动工作负载前占用计划。每份生产审批仅允许一个发布账号、一个操作 ID 和一个目标指纹。同一账号在另一台机器发起新操作也会冲突。
+先按[迁移手册](migrations.zh-CN.md)升级到 047 并更新全部 API 实例和操作机脚本。升级前暂停新发布，尽量让旧操作结束。PAT 白名单须允许 `POST /openapi/projects/{id}/releases/{release_id}/claim`，调用账号需有 `deployments.report`。内置驱动会在第一次改动工作负载前占用计划。每份生产审批仅允许一个发布账号、一个操作 ID 和一个目标指纹。同一账号在另一台机器发起新操作也会冲突。
 
 操作机在 `.local/production/claims/` 持久保存随机操作 ID。将该目录与目标文件一同私密备份。中断后使用原账号、相同目标文件和原操作机重试。更换操作机时先停止旧进程，再还原备份，切勿让两台机器共用活动日志。占用不会按时间自动转给其他人。遇到 `409 deployment_claim_conflict` 先检查原操作机、目标及部署记录，不能用新的随机 ID 重试。
 
@@ -110,7 +111,53 @@ python3 -m venv .local/deploy-env
 
 仅恢复旧版本时，`recovery_only=true` 允许在门禁已关闭时补占用，此类占用不能上报新的发布成功。已上报的历史部署沿用原操作 ID 和发布账号回退。若旧驱动已完成补占用却未保存本机标识，先在原操作机核实原注解与数据库占用记录。尚无回执且操作仍未完成时，使用升级后的驱动按原恢复意图重试，再重新备份。已有回执时不要重新发布来生成备份文件。
 
+## Helm 升级
+
+[Helm 操作机驱动](../scripts/helm_release.py)用于升级已有的命名 Kubernetes 生产 Release。使用 Helm 4 和 kubectl，已在 Helm 4.3.0 验证。首次安装、跨 Chart 迁移、Hook、CRD、额外资源和多容器不在此驱动范围内。
+
+1. 使用独立命名空间，暂停其他发布、调谐和扩缩容工具。新旧 Chart 都应只管理一个同名的 RollingUpdate Deployment 和一个 Service。Deployment 只含一个应用容器，无初始化容器，具备 HTTP 就绪探针。Service 只选择此 Deployment。新旧镜像都固定到同一仓库的摘要。操作员需具备工作负载与服务的读取和更新权限、Pod、ReplicaSet 和 EndpointSlice 的读取权限，以及 Helm 读写该命名空间发布历史所需的 Secret 权限。
+2. 准备受信、可重复渲染的本地 Chart 压缩包和完整 Values 文件。预先审核依赖和模板，避免随机值、时间函数和运行时查询。操作机使用 `--reset-values`，镜像键接收带摘要的完整引用。文件中不要包含明文密钥。多次服务端预览和实际写入分开执行，无法原子锁定整个集群。
+3. 创建或编辑以生产环境为终点的 CD，选择「Helm 升级」。填写 Release、Chart、语义化版本和镜像键。选择文件时浏览器本地计算 SHA-256，仅提交摘要，也可粘贴 `sha256:` 加 64 位小写十六进制。Chart 最大 16 MiB，Values 最大 1 MiB。修改任一文件后须更新 CD、重新申请并审批。
+4. 接口调用只在创建或变更 CD 时传入下例的 `rollout_strategy` 和 `helm`。生产申请、批准和占用均显式传 `"rollout_strategy": "helm"`，服务端从 CD 版本冻结配置。审批人核对镜像、Release、版本、镜像键与两份摘要。驳回及非生产阶段均省略策略。操作机私有文件 `.local/production/helm.json` 使用以下结构，替换示例中的标识、文件绝对路径、资源名和摘要。
+
+```json
+{
+  "project": "12",
+  "environment_id": "7",
+  "context": "production-cluster",
+  "namespace": "shop",
+  "stable": "web",
+  "container": "web",
+  "service": "web",
+  "repository": "registry.example.org/shop/web",
+  "rollout_strategy": "helm",
+  "chart_file": "/srv/releases/web-1.2.3.tgz",
+  "values_file": "/srv/releases/production.yaml",
+  "helm": {
+    "release": "shop",
+    "chart": "web",
+    "version": "1.2.3",
+    "image_key": "image.ref",
+    "chart_digest": "sha256:<chart archive digest>",
+    "values_digest": "sha256:<values file digest>"
+  }
+}
+```
+
+以下两条命令分别预览和执行计划 34。预览校验现场、审批、文件及服务端渲染，输出修订号、镜像与清单摘要，不占用计划。正式执行时在写入前重新校验门禁，核对 Helm 版本和记录的清单，并验证 Pod 的归属、就绪状态、实际镜像及 Service 端点。
+
+```sh
+python3 scripts/helm_release.py .local/production/helm.json 34 --preview < "$PUBLISHER_TOKEN_FILE"
+python3 scripts/helm_release.py .local/production/helm.json 34 < "$PUBLISHER_TOKEN_FILE"
+```
+
+- **回退**。确认原进程已停止，使用同一账号和目标文件执行 `python3 scripts/helm_release.py .local/production/helm.json 34 --rollback < "$PUBLISHER_TOKEN_FILE"`。驱动根据发布前修订号恢复清单及配置，并核对旧镜像和端点。不会回退外部数据库或其他系统。
+- **中断**。本机 `.local/production/claims/` 保存操作标识和 `helm-项目编号-申请编号.json`。备份时另行保留原文件、目标配置和集群中的 Helm 历史。上报中断后原样重试，已生效的修订只核验和补报。遇到 `pending-upgrade` 时先检查原操作机和 `helm history`，不要同时运行多个执行端。
+- **失败**。已确认归属的失败修订、就绪超时或成功上报时门禁关闭会触发恢复尝试。若目标被替换、修订或清单摘要不符，驱动拒绝覆盖，请先核对现场并恢复原操作记录。恢复后重新上线需要新的发布申请。
+
 ## 执行
+
+下文适用于滚动升级和金丝雀发布。执行 Helm 计划请使用上方的专用命令。
 
 在操作机创建私有文件 `.local/production/shop.json`。配置文件应由操作员维护，禁止从构建产物中载入。把示例的项目、环境 ID、集群上下文、命名空间、工作负载名称和允许的仓库替换为实际值。仓库必须精确匹配，禁止标签和通配符。
 

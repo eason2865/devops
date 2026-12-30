@@ -26,6 +26,7 @@ type cdPipeline struct {
 	EnvironmentVersion string                 `json:"environment_version"`
 	Target             string                 `json:"target"`
 	RolloutStrategy    string                 `json:"rollout_strategy,omitempty"`
+	Helm               *delivery.Helm         `json:"helm,omitempty"`
 	DeliveryMode       string                 `json:"delivery_mode"`
 	Ready              bool                   `json:"ready"`
 }
@@ -36,7 +37,7 @@ const cdFields = `SELECT (
       FROM unnest(array_append(c.prerequisite_ids,c.environment_id)) WITH ORDINALITY s(id,pos)
       JOIN project_environment d ON d.project_id=c.project_id AND d.id=s.id
     ),c.id::text,c.name,c.version::text,c.enabled,
-    c.environment_id::text,e.name,e.version::text,e.target,coalesce(c.rollout_strategy,''),policy.delivery_mode,
+    c.environment_id::text,e.name,e.version::text,e.target,coalesce(c.rollout_strategy,''),c.helm,policy.delivery_mode,
     policy.delivery_mode<>'unsupported' AND c.enabled AND res.enabled AND e.enabled AND NOT EXISTS (
         SELECT 1 FROM unnest(c.prerequisite_ids) AS s(id)
         LEFT JOIN project_environment d ON d.project_id=c.project_id AND d.id=s.id
@@ -83,6 +84,7 @@ func cdSave(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 		Environment     string                     `json:"environment_id"`
 		Prerequisites   []string                   `json:"prerequisite_ids"`
 		RolloutStrategy delivery.RequestedStrategy `json:"rollout_strategy"`
+		Helm            requestedHelm              `json:"helm"`
 		Enabled         *bool                      `json:"enabled"`
 		Version         string                     `json:"version"`
 	}
@@ -103,17 +105,24 @@ func cdSave(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", project); err != nil {
 		return nil, err
 	}
-	// Legacy edits (including enable/disable) must not erase a promotion path.
+	// Legacy edits (including enable/disable) keep the path and rollout
+	// configuration from the exact revision the caller is editing.
 	prior := []int64{}
-	if !create && in.Prerequisites == nil {
-		err := tx.QueryRow(ctx, "SELECT prerequisite_ids FROM cd_pipeline WHERE project_id=$1 AND id=$2 AND version=$3 FOR UPDATE", project, r.PathValue("cd_id"), in.Version).Scan(&prior)
+	var previousStrategy string
+	var previousHelm *delivery.Helm
+	if !create {
+		err := tx.QueryRow(ctx, `SELECT prerequisite_ids,coalesce(rollout_strategy,''),helm FROM cd_pipeline
+            WHERE project_id=$1 AND id=$2 AND version=$3 FOR UPDATE`, project, r.PathValue("cd_id"), in.Version).
+			Scan(&prior, &previousStrategy, &previousHelm)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, delivery.Changed()
 		}
 		if err != nil {
 			return nil, err
 		}
-	} else {
+	}
+	if in.Prerequisites != nil {
+		prior = []int64{}
 		seen := map[string]bool{in.Environment: true}
 		for _, id := range in.Prerequisites {
 			if !positiveID(id) || seen[id] || len(prior) >= 99 {
@@ -139,13 +148,13 @@ func cdSave(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	if count != len(prior)+1 {
 		return nil, delivery.Changed()
 	}
-	if !production && in.RolloutStrategy != "" {
+	if !production && (in.RolloutStrategy != "" || in.Helm.config != nil) {
 		return nil, api.Fail(422, "invalid_input", "仅生产环境可设置发布策略")
 	}
 	if mode == "unsupported" {
 		// Allow disabling an old path so its environments can be retired.
 		var retiring bool
-		if !create && !*in.Enabled {
+		if !create && !*in.Enabled && in.Helm.config == nil {
 			err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM cd_pipeline WHERE project_id=$1 AND id=$2
 				AND environment_id=$3 AND prerequisite_ids=$4 AND enabled
 				AND ($5='' OR rollout_strategy=$5))`, project, r.PathValue("cd_id"), in.Environment, prior, in.RolloutStrategy).Scan(&retiring)
@@ -157,21 +166,29 @@ func cdSave(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 			return nil, unsupportedDeployment()
 		}
 	}
+	if production && in.RolloutStrategy == "" {
+		in.RolloutStrategy = delivery.RequestedStrategy(previousStrategy)
+	}
+	helm := in.Helm.config
+	if in.RolloutStrategy == "helm" && helm == nil {
+		helm = previousHelm
+	}
+	if (in.RolloutStrategy == "helm") != (helm != nil) {
+		return nil, api.Fail(422, "invalid_input", "仅 Helm 发布需要填写完整的 Chart 和 Values 配置")
+	}
 	var id int64
 	if create {
-		err = tx.QueryRow(ctx, `INSERT INTO cd_pipeline(project_id,name,environment_id,enabled,prerequisite_ids,rollout_strategy)
-            SELECT $1,$2,$3,$4,$5,NULLIF($6,'') WHERE (SELECT count(*) FROM cd_pipeline WHERE project_id=$1)<64
-            RETURNING id`, project, in.Name, in.Environment, *in.Enabled, prior, in.RolloutStrategy).Scan(&id)
+		err = tx.QueryRow(ctx, `INSERT INTO cd_pipeline(project_id,name,environment_id,enabled,prerequisite_ids,rollout_strategy,helm)
+            SELECT $1,$2,$3,$4,$5,NULLIF($6,''),$7 WHERE (SELECT count(*) FROM cd_pipeline WHERE project_id=$1)<64
+            RETURNING id`, project, in.Name, in.Environment, *in.Enabled, prior, in.RolloutStrategy, helm).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, api.Fail(409, "cd_limit", "每个项目最多 64 条发布流水线")
 		}
 	} else {
-		// A legacy edit keeps the strategy. The database clears it whenever
-		// the new final destination is not production.
 		err = tx.QueryRow(ctx, `UPDATE cd_pipeline SET name=$2,environment_id=$3,enabled=$4,prerequisite_ids=$7,
-            rollout_strategy=coalesce(NULLIF($8,''),rollout_strategy),
+            rollout_strategy=NULLIF($8,''),helm=$9,
             version=version+1 WHERE project_id=$1 AND id=$5 AND version=$6
-            RETURNING id`, project, in.Name, in.Environment, *in.Enabled, r.PathValue("cd_id"), in.Version, prior, in.RolloutStrategy).Scan(&id)
+            RETURNING id`, project, in.Name, in.Environment, *in.Enabled, r.PathValue("cd_id"), in.Version, prior, in.RolloutStrategy, helm).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, delivery.Changed()
 		}
@@ -261,6 +278,7 @@ func resolveCD(r *http.Request, tx pgx.Tx, target, cd, version, environment, env
 		s = delivery.Snapshot{CDID: line.ID, CDName: line.Name, CDVersion: line.Version, EnvironmentID: d.ID, EnvironmentName: d.Name, EnvironmentVersion: d.Version, Path: line.Destinations}
 		if d.Target == "production" {
 			s.RolloutStrategy = line.RolloutStrategy
+			s.Helm = line.Helm
 		}
 		return s, nil
 	}

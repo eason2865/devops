@@ -16,7 +16,7 @@ type RequestedStrategy string
 
 func (s *RequestedStrategy) UnmarshalJSON(data []byte) error {
 	var value string
-	if err := json.Unmarshal(data, &value); err != nil || (value != "canary" && value != "rolling") {
+	if err := json.Unmarshal(data, &value); err != nil || (value != "canary" && value != "rolling" && value != "helm") {
 		return errors.New("invalid rollout strategy")
 	}
 	*s = RequestedStrategy(value)
@@ -37,6 +37,16 @@ type Destination struct {
 	Target  string `json:"target"`
 }
 
+// Helm pins metadata only. The operator keeps the chart archive and values.
+type Helm struct {
+	Release      string `json:"release"`
+	Chart        string `json:"chart"`
+	Version      string `json:"version"`
+	ChartDigest  string `json:"chart_digest"`
+	ValuesDigest string `json:"values_digest"`
+	ImageKey     string `json:"image_key"`
+}
+
 type Snapshot struct {
 	Path               []Destination `json:"cd_path,omitempty"`
 	Source             string        `json:"source"`
@@ -47,6 +57,7 @@ type Snapshot struct {
 	CDName             string        `json:"cd_name"`
 	CDVersion          string        `json:"cd_version"`
 	RolloutStrategy    string        `json:"rollout_strategy,omitempty"`
+	Helm               *Helm         `json:"helm,omitempty"`
 	EnvironmentID      string        `json:"environment_id"`
 	EnvironmentName    string        `json:"environment_name"`
 	EnvironmentVersion string        `json:"environment_version"`
@@ -58,7 +69,7 @@ const SnapshotSQL = `jsonb_build_object(
     'permit_evidence',(SELECT i.evidence FROM external_image_permit i WHERE i.id=release_plan.permit_id),
     'permit_expires_at',(SELECT i.expires_at FROM external_image_permit i WHERE i.id=release_plan.permit_id),
     'cd_id',coalesce(cd_id::text,'default'),'cd_name',cd_name,
-    'rollout_strategy',release_plan.rollout_strategy,
+    'rollout_strategy',release_plan.rollout_strategy,'helm',release_plan.helm,
     'cd_path',cd_path,'cd_version',cd_version::text,'environment_id',coalesce(environment_id::text,''),
     'environment_name',coalesce(nullif(environment_name,''),target),'environment_version',environment_version::text)`
 
@@ -86,7 +97,8 @@ const CurrentSQL = `SELECT 1 FROM cd_pipeline c JOIN project_environment e ON e.
     JOIN project_resource res ON res.project_id=e.project_id AND res.id=e.resource_id
     CROSS JOIN LATERAL (` + PathModeSQL + `) policy
     WHERE c.project_id=release_plan.project_id AND c.id=release_plan.cd_id AND c.version=release_plan.cd_version
-      AND (release_plan.target<>'production' OR c.rollout_strategy=release_plan.rollout_strategy)
+      AND (release_plan.target<>'production' OR (c.rollout_strategy=release_plan.rollout_strategy
+        AND c.helm IS NOT DISTINCT FROM release_plan.helm))
       AND (policy.delivery_mode='image' OR (policy.delivery_mode IN ('site','stack') AND EXISTS(
         SELECT 1 FROM build_run b WHERE b.project_id=release_plan.project_id AND b.id=release_plan.run_id
           AND b.template_ref='local-'||policy.delivery_mode||'@1')))

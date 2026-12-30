@@ -6,7 +6,7 @@ import { useDeliveryFilters } from './usePipelineFilter'
 import DeliveryFilters from './DeliveryFilters.vue'
 import { onBeforeUnmount, watch } from 'vue'
 import type { CDPipeline, DeliverySnapshot } from './CDPipelines.vue'
-import { rolloutLabel } from './rollout'
+import { helmSummary, rolloutLabel } from './rollout'
 import { pipelineName } from './stages'
 import { CircleCheck, CircleX, RefreshCw, Rocket } from '@lucide/vue'
 import type { Project } from './api'
@@ -183,6 +183,7 @@ onBeforeUnmount(() => {
                 (item.pipeline_version || '0'),
             'CD · ' + deliveryName(item) + ' · v' + (item.cd_version || '0'),
             item.environment_id && item.environment_name + ' · v' + item.environment_version,
+            item.rollout_strategy === 'helm' && helmSummary(item.helm),
             item.image && label('批准的镜像|Approved image') + ' ' + item.image,
             item.detail,
             label('上报人|Reported by') + ' #' + item.created_by,

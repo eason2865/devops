@@ -9,7 +9,7 @@ import { useVisibleRefresh } from './useVisibleRefresh'
 import DeliveryFilters from './DeliveryFilters.vue'
 import { pipelineName } from './stages'
 import type { CDPipeline, DeliverySnapshot } from './CDPipelines.vue'
-import { rolloutLabel } from './rollout'
+import { helmSummary, rolloutLabel, validHelm } from './rollout'
 import { ClipboardCheck, Plus, RefreshCw } from '@lucide/vue'
 import {
   ApiError,
@@ -253,8 +253,22 @@ function approvalStatus(item: Release) {
     ? text('外部镜像许可已过期或撤销。', 'The external image permit has expired or was revoked.')
     : checkLabel(item.check_status)
 }
+function confirmStrategy(target: Target, rollout?: Release | CDPipeline) {
+  const strategy = rollout?.rollout_strategy
+  return target === 'production' && (strategy === 'rolling' || strategy === 'helm')
+    ? { rollout_strategy: strategy }
+    : {}
+}
+const requestHelm = computed(
+  () => target.value === 'production' && chosen.value?.rollout_strategy === 'helm',
+)
 function approvable(item: Release) {
-  return item.cd_ready !== false && gatePassed(item) && (item.target === 'staging' || !!item.image)
+  return (
+    item.cd_ready !== false &&
+    gatePassed(item) &&
+    (item.target === 'staging' || !!item.image) &&
+    (item.rollout_strategy !== 'helm' || validHelm(item.helm))
+  )
 }
 const comment = ref('')
 const decision = ref<Decision>()
@@ -302,6 +316,7 @@ const ready = computed(() => {
     (external.value || (canSeeBuilds.value && !!run.value && !runsLoading.value)) &&
     (cdId.value === 'default' || chosen.value?.ready === true) &&
     (!multi.value || !!destination.value) &&
+    (!requestHelm.value || validHelm(chosen.value?.helm)) &&
     (target.value === 'staging' || (!!chosenImage.value && !images.loading.value))
   )
 })
@@ -396,9 +411,7 @@ async function save() {
       ? await submit<Release>(url + '/' + item.id + '/review', {
           decision: decision.value,
           note: comment.value.trim(),
-          ...(decision.value === 'approved' && item.rollout_strategy === 'rolling'
-            ? { rollout_strategy: item.rollout_strategy }
-            : {}),
+          ...(decision.value === 'approved' ? confirmStrategy(item.target, item) : {}),
         })
       : await submit<Release>(url, {
           ...(external.value
@@ -413,9 +426,7 @@ async function save() {
               }
             : {}),
           target: target.value,
-          ...(target.value === 'production' && chosen.value?.rollout_strategy === 'rolling'
-            ? { rollout_strategy: chosen.value.rollout_strategy }
-            : {}),
+          ...confirmStrategy(target.value, chosen.value),
           ...(target.value === 'production' ? { image: chosenImage.value?.image } : {}),
           reason: comment.value.trim(),
         })
@@ -705,7 +716,12 @@ onBeforeUnmount(reset)
           </dd>
           <template v-if="item.target === 'production'">
             <dt>{{ text('发布策略', 'Rollout strategy') }}</dt>
-            <dd>{{ rolloutLabel(item.rollout_strategy) }}</dd>
+            <dd>
+              {{ rolloutLabel(item.rollout_strategy) }}
+              <code v-if="item.rollout_strategy === 'helm'" class="helm-preview">{{
+                helmSummary(item.helm)
+              }}</code>
+            </dd>
             <dt>{{ text('生产镜像', 'Production image') }}</dt>
             <dd>
               <code>{{
@@ -761,6 +777,7 @@ onBeforeUnmount(reset)
   </template>
   <Modal
     v-if="modal"
+    :class="{ 'helm-dialog': selected?.rollout_strategy === 'helm' || requestHelm }"
     :title="
       selected
         ? text('审核申请', 'Review request') + ' #' + selected.id
@@ -806,6 +823,9 @@ onBeforeUnmount(reset)
               >{{ text('发布策略', 'Rollout strategy') }} ·
               {{ rolloutLabel(selected.rollout_strategy) }}</span
             ><br />
+            <code v-if="selected.rollout_strategy === 'helm'" class="helm-preview">{{
+              helmSummary(selected.helm)
+            }}</code>
             <small>{{ text('生产镜像', 'Production image') }}</small><br />
             <code v-if="selected.image">{{ selected.image }}</code>
             <span v-else class="error">{{
@@ -984,6 +1004,7 @@ onBeforeUnmount(reset)
           <span v-if="target === 'production'">
             {{ text('发布策略', 'Rollout strategy') }} ·
             {{ rolloutLabel(chosen?.rollout_strategy) }}
+            <code v-if="requestHelm" class="helm-preview">{{ helmSummary(chosen?.helm) }}</code>
           </span>
           <template v-if="target === 'production' && (external || runId)">
             <p v-if="!showImages && images.loading.value" role="status">{{ t('runs.loading') }}</p>
@@ -1083,6 +1104,16 @@ onBeforeUnmount(reset)
   justify-content: end;
 }
 article dl {
+  background: var(--subtle);
+}
+.helm-dialog {
+  width: min(710px, 94vw);
+}
+.helm-preview {
+  display: block;
+  margin: 6px 0;
+  padding: 8px 12px;
+  border-radius: 8px;
   background: var(--subtle);
 }
 @container (max-width:680px) {

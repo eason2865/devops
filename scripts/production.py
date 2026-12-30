@@ -74,10 +74,13 @@ def fingerprint(value):
 
 
 class Target:
+    helm = False
+
     def __init__(self, config):
         strategy = config.get('rollout_strategy', 'canary')
-        require(strategy in ('rolling', 'canary'), 'Invalid rollout strategy')
-        self.rolling = strategy == 'rolling'
+        require(strategy in (('helm',) if self.helm else ('rolling', 'canary')),
+                'Rollout strategy does not match the driver')
+        self.rolling = strategy != 'canary'
         for key in ('namespace', 'stable', 'container', 'service'):
             require(re.fullmatch(NAME, config.get(key, '')), 'Invalid Kubernetes name: ' + key)
         if self.rolling:
@@ -290,7 +293,8 @@ class Target:
             obj = self.get(role)
             require(self.identity(obj, role) == state[role], role + ' Deployment drifted')
             if role == 'stable':
-                require(self.operation(obj) == (state if previous is None else previous),
+                journal = {} if self.helm else (state if previous is None else previous)
+                require(self.operation(obj) == journal,
                         'Operation changed concurrently')
             desired = obj['spec']['replicas']
             if role == 'canary' and desired != int(active):
@@ -355,6 +359,9 @@ def approved(client, target, release, *, recovery=False):
     config = target.config
     require(plan.get('rollout_strategy', 'canary') == config.get('rollout_strategy', 'canary'),
             'The approved rollout strategy does not match the trusted target')
+    if config.get('rollout_strategy') == 'helm':
+        require(plan.get('helm') and plan['helm'] == config.get('helm'),
+                'The approved Helm configuration does not match the trusted target')
     target.environment = check_environment(client, target.base, plan,
                       dict(kind='kubernetes', address=config['context'], namespace=config['namespace'],
                            environment_id=config.get('environment_id', '')), recovery=recovery)
@@ -368,7 +375,7 @@ def report(client, target, state, action, success, detail):
     return client.call(target.base + '/deployments', event, expect=201, key=key)
 
 
-def run(client, target, release, rollback=False):
+def run(client, target, release, rollback=False, *, preview=False):
     config = target.config
     actor = client.call('/me')['id']
     grants = client.call(target.base)['permissions']
@@ -378,10 +385,15 @@ def run(client, target, release, rollback=False):
     # gate must still allow the original operation to reconcile or roll back.
     plan = approved(client, target, release, recovery=True)
     with credentials(client, target, release, target.environment):
+        if config.get('rollout_strategy') == 'helm':
+            return target.deploy(client, release, actor, plan, rollback, preview)
+        require(not preview, 'Preview requires the Helm driver')
         return execute(client, target, release, rollback, actor, plan)
 
 
 def target_id(state):
+    if state.get('rollout_strategy') == 'helm':
+        return fingerprint(state['binding'])
     # Include immutable Kubernetes identities and the original images. A
     # replacement workload must not inherit an interrupted operation.
     keys = ('scope', 'stable', 'service', 'before')
@@ -424,8 +436,8 @@ def local_operation(state, *, create=False, adopt=False):
 
 def reserve(client, target, state, recovery=False):
     payload = dict(operation_id=state['key'], target_fingerprint=target_id(state), image=state['image'])
-    if state.get('rollout_strategy') == 'rolling':
-        payload['rollout_strategy'] = 'rolling'
+    if state.get('rollout_strategy') in ('rolling', 'helm'):
+        payload['rollout_strategy'] = state['rollout_strategy']
     if recovery:
         payload['recovery_only'] = True
     # Use a fresh HTTP request key to recheck gates and previous receipts.
@@ -557,11 +569,14 @@ def execute(client, target, release, rollback, actor, plan):
     print('Verified', state['phase'], state['before'] if rollback else state['image'])
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(driver=Target):
+    parser = argparse.ArgumentParser(description=driver.__doc__ or __doc__)
     parser.add_argument('target', type=Path, help='Trusted local target JSON')
     parser.add_argument('release', type=int)
-    parser.add_argument('--rollback', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--rollback', action='store_true')
+    if driver.helm:
+        mode.add_argument('--preview', action='store_true', help='Validate and render without reserving or deploying')
     args = parser.parse_args()
     token = sys.stdin.readline().strip()
     if args.release <= 0 or not token.startswith('pat_'):
@@ -571,7 +586,8 @@ def main():
     folder.mkdir(parents=True, exist_ok=True)
     with (folder / 'publish.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        run(Client(token), Target(json.loads(args.target.read_text())), str(args.release), args.rollback)
+        run(Client(token), driver(json.loads(args.target.read_text())), str(args.release),
+            args.rollback, preview=getattr(args, 'preview', False))
 
 
 if __name__ == '__main__':

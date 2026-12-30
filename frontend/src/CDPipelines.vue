@@ -1,5 +1,5 @@
 <script lang="ts">
-import type { RolloutStrategy } from './rollout'
+import type { HelmConfig, RolloutStrategy } from './rollout'
 
 export interface Destination {
   id: string
@@ -9,6 +9,7 @@ export interface Destination {
 }
 export interface CDPipeline {
   rollout_strategy?: RolloutStrategy
+  helm?: HelmConfig
   delivery_mode?: 'site' | 'stack' | 'image' | 'unsupported'
   destinations?: Destination[]
   id: string
@@ -23,6 +24,7 @@ export interface CDPipeline {
 }
 export interface DeliverySnapshot {
   rollout_strategy?: RolloutStrategy
+  helm?: HelmConfig
   cd_path?: Destination[]
   source?: 'build' | 'external'
   permit_id?: string
@@ -62,7 +64,8 @@ import ListPager from './ListPager.vue'
 import { usePages } from './usePages'
 import { t, translateError } from './i18n'
 import { label } from './navigation'
-import { rolloutLabel } from './rollout'
+import { helmDraft, helmSummary, rolloutLabel, validHelm } from './rollout'
+import HelmFields from './HelmFields.vue'
 import PipelineStart, { type PipelinePreset } from './PipelineStart.vue'
 import Modal from './Modal.vue'
 import AdminList from './AdminList.vue'
@@ -104,6 +107,8 @@ const filtered = computed(() =>
         environment(item.target),
         '#' + item.id,
         item.target === 'production' ? rolloutLabel(item.rollout_strategy) : '',
+        item.helm?.release ?? '',
+        item.helm?.chart ?? '',
       ].some((s) => s.toLowerCase().includes(search.value.trim().toLowerCase())),
   ),
 )
@@ -117,6 +122,7 @@ function itinerary(item: CDPipeline) {
 const starting = ref(false)
 const draft = ref<{ name: string; enabled: boolean }>()
 const strategy = ref<RolloutStrategy>()
+const helm = ref(helmDraft())
 type Step = { key: number; id: string; target?: Environment['target'] }
 const steps = ref<Step[]>([])
 let serial = 0
@@ -130,6 +136,7 @@ const production = computed(() => {
   const last = steps.value.at(-1)
   return !!last?.id && kindOf(last) === 'production'
 })
+const useHelm = computed(() => production.value && strategy.value === 'helm')
 function available(i: number) {
   const entry = steps.value[i]
   return targets.items.value.filter(
@@ -208,6 +215,7 @@ const valid = computed(() => {
     !!d.name.trim() &&
     !incompatibility.value &&
     (!production.value || !!strategy.value) &&
+    (!useHelm.value || validHelm(helm.value)) &&
     !!steps.value.length &&
     steps.value.every(
       (step, index) =>
@@ -241,6 +249,7 @@ function edit(item?: CDPipeline, copy = false) {
   original.value = copy ? undefined : item
   // Older API replicas omit this field even for a rolling production pipeline.
   strategy.value = item?.target === 'production' ? item.rollout_strategy : 'canary'
+  helm.value = helmDraft(item?.helm)
   saved.value = false
   const suffix = copy ? label(' 副本| copy') : ''
   draft.value = {
@@ -264,6 +273,7 @@ async function save(toggle?: CDPipeline) {
         ...draft.value,
         environment_id: steps.value.at(-1)?.id,
         ...(production.value ? { rollout_strategy: strategy.value } : {}),
+        ...(useHelm.value ? { helm: helm.value } : {}),
         ...(steps.value.length > 1 || (original.value?.destinations?.length || 0) > 1
           ? { prerequisite_ids: steps.value.slice(0, -1).map((s) => s.id) }
           : {}),
@@ -385,7 +395,14 @@ onBeforeUnmount(reset)
         <CellText :text="item.name" /><small>#{{ item.id }} · v{{ item.version }}</small>
       </div>
       <div role="cell" class="target">
-        <CellText :text="itinerary(item)" /><small
+        <CellText
+          :text="itinerary(item)"
+          :detail="
+            item.rollout_strategy === 'helm'
+              ? itinerary(item) + '\n' + helmSummary(item.helm)
+              : undefined
+          "
+        /><small
           ><template v-if="(item.destinations?.length ?? 0) > 1"
             >{{ item.destinations?.length }} {{ label('个阶段|stages') }} · </template
           >{{ environment(item.target) }} · v{{ item.environment_version
@@ -462,6 +479,7 @@ onBeforeUnmount(reset)
   <PipelineStart v-if="starting" @close="starting = false" @choose="start" />
   <Modal
     v-if="draft"
+    :class="{ 'helm-editor': useHelm }"
     :busy
     :error="formError"
     :title="
@@ -564,7 +582,7 @@ onBeforeUnmount(reset)
         <fieldset v-if="production && !incompatibility" class="strategy">
           <legend>{{ label('生产发布策略|Production rollout') }}</legend>
           <div>
-            <label v-for="mode in ['canary', 'rolling'] as const" :key="mode">
+            <label v-for="mode in ['canary', 'rolling', 'helm'] as const" :key="mode">
               <input type="radio" name="rollout_strategy" v-model="strategy" :value="mode" required />
               {{ rolloutLabel(mode) }}
             </label>
@@ -574,7 +592,7 @@ onBeforeUnmount(reset)
               '未获取到原发布策略。请关闭后刷新列表，或明确选择策略。|The original strategy is unavailable. Close and refresh the list or select a strategy.',
             )
           }}</small>
-          <small v-else>{{
+          <small v-else-if="!useHelm">{{
             strategy === 'rolling'
               ? label(
                   '在单个 Deployment 上逐批替换 Pod。|Replace pods gradually on a single Deployment.',
@@ -584,6 +602,7 @@ onBeforeUnmount(reset)
                 )
           }}</small>
         </fieldset>
+        <HelmFields v-if="useHelm && !incompatibility" v-model="helm" />
         <label class="enable"
           ><input type="checkbox" name="enabled" v-model="draft.enabled" />{{
             label('启用此流水线|Enable this pipeline')
@@ -609,6 +628,9 @@ onBeforeUnmount(reset)
   </Modal>
 </template>
 <style scoped>
+.helm-editor {
+  width: min(710px, 94vw);
+}
 .stage-bar,
 .cd-path li,
 .controls {
