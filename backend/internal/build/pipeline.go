@@ -23,6 +23,7 @@ type pipeline struct {
 	Version     int64       `json:"version,string"`
 	Stages      []string    `json:"stages"`
 	Groups      [][]string  `json:"groups"`
+	Branches    branchPlan  `json:"branches,omitempty"`
 	GroupNames  []string    `json:"group_names"`
 	TaskOptions taskOptions `json:"task_options"`
 	Archived    bool        `json:"archived"`
@@ -53,6 +54,7 @@ func defaultPipeline(template string) pipeline {
 		p.Kind, p.Stages = "site", []string{"unit", "bundle", "browser"}
 	}
 	p.Groups = serial(p.Stages)
+	p.Branches = branchPlan{}
 	p.GroupNames = make([]string, len(p.Groups))
 	return p
 }
@@ -156,23 +158,60 @@ func (p pipeline) accepts(stages []string) bool {
 	return true
 }
 
-func (p pipeline) validPlan(stages []string, groups [][]string) bool {
-	if !p.accepts(stages) {
+// A plan is ordered by stage, parallel branch, then serial task. Older plans
+// only have groups. Each task in such a group is an independent branch.
+type branchPlan [][][]string
+
+func (b branchPlan) group(index int, tasks []string) [][]string {
+	if len(b) == 0 {
+		return serial(tasks)
+	}
+	return b[index]
+}
+
+func (b branchPlan) hasChain() bool {
+	for _, branches := range b {
+		for _, chain := range branches {
+			if len(chain) > 1 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (p pipeline) validPlan(stages []string, groups [][]string, plan branchPlan) bool {
+	if !p.accepts(stages) || len(plan) != 0 && len(plan) != len(groups) {
 		return false
 	}
 	i := 0
-	for _, group := range groups {
-		if len(group) < 1 || len(group) > 3 || i+len(group) > len(stages) || !slices.Equal(group, stages[i:i+len(group)]) {
+	for g, group := range groups {
+		if len(group) == 0 || i+len(group) > len(stages) || !slices.Equal(group, stages[i:i+len(group)]) {
 			return false
 		}
-		// Every browser check consumes the primary bundle from a completed group.
-		bundle, browser := false, false
-		for _, id := range group {
-			base, _, _ := strings.Cut(id, ".")
-			bundle = bundle || base == "bundle"
-			browser = browser || base == "browser"
+		branches := plan.group(g, group)
+		if len(branches) == 0 || len(branches) > 3 || !slices.Equal(slices.Concat(branches...), group) {
+			return false
 		}
-		if bundle && browser {
+		// accepts already checks bundle-before-browser in the flat order.
+		// Within a stage that order only holds along a single branch.
+		usesBundle, checksPage, relevant := false, false, 0
+		for _, chain := range branches {
+			if len(chain) == 0 {
+				return false
+			}
+			related := false
+			for _, id := range chain {
+				base, _, _ := strings.Cut(id, ".")
+				usesBundle = usesBundle || base == "bundle"
+				checksPage = checksPage || base == "browser"
+				related = related || base == "bundle" || base == "browser"
+			}
+			if related {
+				relevant++
+			}
+		}
+		if usesBundle && checksPage && relevant > 1 {
 			return false
 		}
 		i += len(group)
@@ -190,8 +229,8 @@ func loadPipeline(r *http.Request, tx pgx.Tx, id int64, template string) (pipeli
 	if p.Kind == "unbound" {
 		return p, nil
 	}
-	err := tx.QueryRow(r.Context(), `SELECT version,stages,stage_groups,group_names,task_options FROM project_pipeline
-        WHERE project_id=$1 AND kind=$2`, id, p.Kind).Scan(&p.Version, &p.Stages, &p.Groups, &p.GroupNames, &p.TaskOptions)
+	err := tx.QueryRow(r.Context(), `SELECT version,stages,stage_groups,stage_branches,group_names,task_options FROM project_pipeline
+        WHERE project_id=$1 AND kind=$2`, id, p.Kind).Scan(&p.Version, &p.Stages, &p.Groups, &p.Branches, &p.GroupNames, &p.TaskOptions)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return p, nil
 	}
@@ -211,9 +250,9 @@ func selectPipeline(r *http.Request, tx pgx.Tx, id int64, template, selected str
 	}
 	p := defaultPipeline(template)
 	p.ID = selected
-	err := tx.QueryRow(r.Context(), `SELECT name,kind,version,stages,stage_groups,group_names,task_options FROM named_pipeline
+	err := tx.QueryRow(r.Context(), `SELECT name,kind,version,stages,stage_groups,stage_branches,group_names,task_options FROM named_pipeline
         WHERE project_id=$1 AND (kind IN ($2,'archive') OR EXISTS (SELECT FROM pipeline_source s WHERE s.project_id=$1 AND s.pipeline_id=$3)) AND id=$3 AND NOT archived FOR SHARE`, id, p.Kind, selected).
-		Scan(&p.Name, &p.Kind, &p.Version, &p.Stages, &p.Groups, &p.GroupNames, &p.TaskOptions)
+		Scan(&p.Name, &p.Kind, &p.Version, &p.Stages, &p.Groups, &p.Branches, &p.GroupNames, &p.TaskOptions)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return pipeline{}, api.Fail(404, "pipeline_unavailable", "流水线不存在或已归档")
 	}
@@ -242,6 +281,7 @@ func pipelineConflict(err error) error {
 type order struct {
 	Stages      []string    `json:"stages"`
 	Groups      [][]string  `json:"groups"`
+	Branches    branchPlan  `json:"branches"`
 	GroupNames  []string    `json:"group_names"`
 	TaskOptions taskOptions `json:"task_options"`
 }
@@ -250,11 +290,18 @@ func (o *order) valid(p pipeline) bool {
 	if o.TaskOptions == nil {
 		o.TaskOptions = taskOptions{}
 	}
-	if !o.TaskOptions.valid(o.Stages) {
+	if !o.TaskOptions.valid(o.Stages) || o.Branches != nil && len(o.Branches) == 0 {
 		return false
 	}
 	if o.Groups == nil {
-		o.Groups = serial(o.Stages)
+		if o.Branches == nil {
+			o.Groups = serial(o.Stages)
+		} else {
+			o.Groups = make([][]string, len(o.Branches))
+			for i, branches := range o.Branches {
+				o.Groups[i] = slices.Concat(branches...)
+			}
+		}
 	}
 	if o.GroupNames == nil {
 		o.GroupNames = make([]string, len(o.Groups))
@@ -268,7 +315,13 @@ func (o *order) valid(p pipeline) bool {
 		}
 		o.GroupNames[i] = strings.TrimSpace(name)
 	}
-	return p.validPlan(o.Stages, o.Groups)
+	if !p.validPlan(o.Stages, o.Groups, o.Branches) {
+		return false
+	}
+	if !o.Branches.hasChain() {
+		o.Branches = branchPlan{}
+	}
+	return true
 }
 
 func configuration(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
@@ -301,20 +354,20 @@ func configuration(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	}
 	var row pgx.Row
 	if in.Version == "0" {
-		row = tx.QueryRow(r.Context(), `INSERT INTO project_pipeline(project_id,kind,stages,version,stage_groups,group_names,task_options)
-            VALUES($1,$2,$3,1,$4,$5,$6) ON CONFLICT DO NOTHING RETURNING version`, id, p.Kind, in.Stages, in.Groups, in.GroupNames, in.TaskOptions)
+		row = tx.QueryRow(r.Context(), `INSERT INTO project_pipeline(project_id,kind,stages,version,stage_groups,group_names,task_options,stage_branches)
+            VALUES($1,$2,$3,1,$4,$5,$6,$7) ON CONFLICT DO NOTHING RETURNING version`, id, p.Kind, in.Stages, in.Groups, in.GroupNames, in.TaskOptions, in.Branches)
 	} else {
-		row = tx.QueryRow(r.Context(), `UPDATE project_pipeline SET stages=$3,version=version+1,stage_groups=$5,group_names=$6,task_options=$7
-            WHERE project_id=$1 AND kind=$2 AND version=$4 RETURNING version`, id, p.Kind, in.Stages, in.Version, in.Groups, in.GroupNames, in.TaskOptions)
+		row = tx.QueryRow(r.Context(), `UPDATE project_pipeline SET stages=$3,version=version+1,stage_groups=$5,group_names=$6,task_options=$7,stage_branches=$8
+            WHERE project_id=$1 AND kind=$2 AND version=$4 RETURNING version`, id, p.Kind, in.Stages, in.Version, in.Groups, in.GroupNames, in.TaskOptions, in.Branches)
 	}
 	if err = row.Scan(&p.Version); err != nil {
 		return nil, pipelineConflict(err)
 	}
-	p.Stages, p.Groups, p.GroupNames, p.TaskOptions = in.Stages, in.Groups, in.GroupNames, in.TaskOptions
+	p.Stages, p.Groups, p.Branches, p.GroupNames, p.TaskOptions = in.Stages, in.Groups, in.Branches, in.GroupNames, in.TaskOptions
 	return p, nil
 }
 
-const directoryColumns = "id::text,name,kind,version,stages,stage_groups,group_names,task_options,archived"
+const directoryColumns = "id::text,name,kind,version,stages,stage_groups,stage_branches,group_names,task_options,archived"
 
 func directory(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	id, _, source, err := authorize(r, tx, actor)
@@ -416,7 +469,7 @@ func saveNamed(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	}
 	var row pgx.Row
 	if in.Archived {
-		if in.Name != "" || in.Stages != nil || in.Groups != nil || in.GroupNames != nil || in.TaskOptions != nil {
+		if in.Name != "" || in.Stages != nil || in.Groups != nil || in.Branches != nil || in.GroupNames != nil || in.TaskOptions != nil {
 			return nil, invalidPipeline()
 		}
 		if _, bound := source.overrides[pid]; bound {
@@ -449,15 +502,15 @@ func saveNamed(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 			if count >= 32 {
 				return nil, api.Fail(409, "pipeline_limit", "每种模板最多 32 条命名流水线")
 			}
-			row = tx.QueryRow(ctx, `INSERT INTO named_pipeline(project_id,kind,name,stages,stage_groups,group_names,task_options)
-                VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING `+directoryColumns, id, p.Kind, name, in.Stages, in.Groups, in.GroupNames, in.TaskOptions)
+			row = tx.QueryRow(ctx, `INSERT INTO named_pipeline(project_id,kind,name,stages,stage_groups,group_names,task_options,stage_branches)
+                VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING `+directoryColumns, id, p.Kind, name, in.Stages, in.Groups, in.GroupNames, in.TaskOptions, in.Branches)
 		} else {
-			row = tx.QueryRow(ctx, `UPDATE named_pipeline SET name=$5,stages=$6,stage_groups=$7,group_names=$8,task_options=$9,version=version+1
+			row = tx.QueryRow(ctx, `UPDATE named_pipeline SET name=$5,stages=$6,stage_groups=$7,group_names=$8,task_options=$9,stage_branches=$10,version=version+1
                 WHERE project_id=$1 AND kind=$2 AND id=$3 AND version=$4 AND NOT archived
-                RETURNING `+directoryColumns, id, p.Kind, pid, in.Version, name, in.Stages, in.Groups, in.GroupNames, in.TaskOptions)
+                RETURNING `+directoryColumns, id, p.Kind, pid, in.Version, name, in.Stages, in.Groups, in.GroupNames, in.TaskOptions, in.Branches)
 		}
 	}
-	err = row.Scan(&p.ID, &p.Name, &p.Kind, &p.Version, &p.Stages, &p.Groups, &p.GroupNames, &p.TaskOptions, &p.Archived)
+	err = row.Scan(&p.ID, &p.Name, &p.Kind, &p.Version, &p.Stages, &p.Groups, &p.Branches, &p.GroupNames, &p.TaskOptions, &p.Archived)
 	if err == nil && p.Archived {
 		_, err = tx.Exec(ctx, "DELETE FROM pipeline_source WHERE project_id=$1 AND pipeline_id=$2", id, pid)
 	}

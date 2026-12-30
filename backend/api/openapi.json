@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DevOps Kubernetes API",
-    "version": "1.3.1",
+    "version": "1.4.0",
     "description": "通过 Kubernetes 的 web 服务访问控制台 API，默认使用 kubectl port-forward 转发至回环地址。独立集群使用 HTTPS 域名和 __Secure-devops 会话 Cookie。所有写请求使用 X-Requested-With，除会话登录和退出外，写请求都需提供幂等键。请求体最大 64 KiB。错误结构描述 Go API 响应，网关拦截请求时可能直接返回非 JSON 内容。"
   },
   "servers": [
@@ -1760,7 +1760,7 @@
           "Releases"
         ],
         "summary": "提交发布计划",
-        "description": "需要 release.create 权限。仅接受本项目的成功构建，否则返回 404。以同一构建及制品摘要的最大报告 ID 为准，摘要、归档和 HTML 三项必须全部通过。未复检返回 409 check_required，最近一次未通过返回 409 check_failed。同一项目、构建与环境最多允许一条待审批计划，重复提交返回 409 duplicate_plan。新建计划为 pending，不触发部署。 生产申请须绑定构建已登记的镜像摘要，预发布不能指定镜像。",
+        "description": "需要 release.create 权限。项目构建须成功且最新复检通过，未复检返回 409 check_required，未通过返回 409 check_failed。生产须指定本次构建登记的镜像或获准的外部镜像，预发布不能指定镜像。前置环境必须按顺序成功部署同一构建和同一 CD 版本。前序部署缺失、乱序、被回退或替换时返回 409 promotion_required。同一制品在同一环境已有待审批计划时返回 409 duplicate_plan。新计划为 pending，审批和部署分别进行。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -1850,7 +1850,7 @@
           "Releases"
         ],
         "summary": "审批发布计划",
-        "description": "需要 release.approve 权限。不能审批本人提交的计划。仅可决定 pending 计划，已审批或被其他审批人抢先处理返回 409。批准时重验计划关联的成功构建和制品摘要，未复检返回 409 check_required，最近一次未通过返回 409 check_failed。驳回不受复检结果限制。审批不触发部署。 未绑定镜像的历史生产申请只能驳回。",
+        "description": "需要 release.approve 权限。不能审批本人提交的计划。仅可决定 pending 计划，已审批或被其他审批人抢先处理返回 409。批准时重验 CD 版本、环境、前序部署和构建质量或外部许可，驳回不受这些条件限制。审批不触发部署。未绑定镜像的历史生产申请只能驳回。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -5153,7 +5153,7 @@
           "Builds"
         ],
         "summary": "查询发布流水线",
-        "description": "需要 release.view、release.create 或 deployments.view。仅返回命名发布流水线，内置默认发布无需配置。ready 表示发布流水线、环境和资源均已启用。",
+        "description": "需要 release.view、release.create 或 deployments.view。仅返回命名发布流水线。destinations 为完整有序路径，顶层 environment_id、environment_name、environment_version 和 target 指末级环境。",
         "responses": {
           "200": {
             "description": "成功",
@@ -5206,7 +5206,7 @@
           "Builds"
         ],
         "summary": "创建发布流水线",
-        "description": "需要 pipeline.edit 和 release.view。只绑定当前项目的目标环境，不绑定来源 CI。每个项目最多 64 条。",
+        "description": "需要 pipeline.edit 和 release.view。可按顺序配置本项目的多个环境，独立选择发布时的构建。每个项目最多 64 条。",
         "responses": {
           "400": {
             "$ref": "#/components/responses/Error400"
@@ -5301,7 +5301,7 @@
           "Builds"
         ],
         "summary": "修改或停用发布流水线",
-        "description": "需要 pipeline.edit 和 release.view。提交当前 version。已变更的审批不能继续执行，回退和失败上报仍可用。",
+        "description": "需要 pipeline.edit 和 release.view。提交当前 version。更新会产生新版本，旧审批和旧版本的前序部署不能用于新版本。仍可回退和上报失败。",
         "responses": {
           "200": {
             "description": "成功",
@@ -5901,7 +5901,8 @@
           "500": {
             "$ref": "#/components/responses/Error500"
           }
-        }
+        },
+        "description": "需要 project.manage、release.view 或 deployments.view。category 为展示分类，target 为部署通道。"
       },
       "post": {
         "operationId": "createEnvironment",
@@ -6004,6 +6005,9 @@
                       "production"
                     ]
                   },
+                  "category": {
+                    "$ref": "#/components/schemas/EnvironmentCategory"
+                  },
                   "namespace": {
                     "type": "string"
                   }
@@ -6041,7 +6045,7 @@
         "tags": [
           "Projects"
         ],
-        "summary": "更新名称或启用状态，目标不可变",
+        "summary": "更新环境名称、分类或启用状态",
         "responses": {
           "400": {
             "$ref": "#/components/responses/Error400"
@@ -6137,6 +6141,9 @@
                       "production"
                     ]
                   },
+                  "category": {
+                    "$ref": "#/components/schemas/EnvironmentCategory"
+                  },
                   "namespace": {
                     "type": "string"
                   },
@@ -6156,7 +6163,8 @@
               }
             }
           }
-        }
+        },
+        "description": "需要 project.manage。提交当前 version，资源、部署通道和命名空间不可变。须先停用所有引用此环境的 CD 流水线，包括将它作为前置环境的流水线。"
       }
     },
     "/api/projects/{id}/resources/kubeconfig_key": {
@@ -7266,8 +7274,18 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "按许可编号、镜像地址或验证说明模糊搜索，空格分隔的关键词需全部匹配。",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
           }
-        ]
+        ],
+        "description": "需要 release.create。只有单环境且目标为 Kubernetes 生产环境的启用中命名 CD 流水线才返回匹配当前版本的有效许可。"
       }
     }
   },
@@ -8129,11 +8147,14 @@
                 "type": "string"
               },
               "minItems": 1,
-              "maxItems": 3,
+              "maxItems": 24,
               "uniqueItems": true
             },
             "maxItems": 24,
             "description": "固定的执行分组，历史构建包括旧版 api 和 worker 阶段。"
+          },
+          "branches": {
+            "$ref": "#/components/schemas/PipelineBranches"
           },
           "group_names": {
             "$ref": "#/components/schemas/GroupNames"
@@ -8463,8 +8484,13 @@
           "cd_version": {
             "$ref": "#/components/schemas/PipelineVersion"
           },
+          "environment_id": {
+            "$ref": "#/components/schemas/Id",
+            "description": "本次发布的环境 ID，从命名 CD 的 destinations 选择。省略时选择末级。默认 CD 不传。"
+          },
           "environment_version": {
-            "$ref": "#/components/schemas/PipelineVersion"
+            "$ref": "#/components/schemas/PipelineVersion",
+            "description": "命名 CD 必填，取选中环境的 version。target 必须匹配该环境的 target。"
           },
           "source": {
             "enum": [
@@ -8496,7 +8522,7 @@
             ]
           }
         },
-        "description": "默认使用已复检的项目构建。external 仅允许精确匹配许可的生产镜像、命名 CD 及当前环境版本，无需 CI。",
+        "description": "默认使用已复检的项目构建。多环境发布需逐个环境申请。external 仅支持单环境的命名 CD，须匹配当前 Kubernetes 生产环境、流水线版本和许可的镜像摘要。",
         "allOf": [
           {
             "if": {
@@ -8539,6 +8565,47 @@
                 "required": [
                   "permit_id"
                 ]
+              }
+            }
+          },
+          {
+            "if": {
+              "required": [
+                "cd_id"
+              ],
+              "properties": {
+                "cd_id": {
+                  "$ref": "#/components/schemas/Id"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "cd_version",
+                "environment_version"
+              ],
+              "properties": {
+                "cd_version": {
+                  "$ref": "#/components/schemas/Id"
+                },
+                "environment_version": {
+                  "$ref": "#/components/schemas/Id"
+                }
+              }
+            },
+            "else": {
+              "not": {
+                "required": [
+                  "environment_id"
+                ]
+              },
+              "properties": {
+                "cd_version": {
+                  "const": "0"
+                },
+                "environment_version": {
+                  "const": "0"
+                }
               }
             }
           }
@@ -8670,8 +8737,13 @@
           "cd_version": {
             "$ref": "#/components/schemas/PipelineVersion"
           },
+          "cd_path": {
+            "$ref": "#/components/schemas/CDPath",
+            "description": "申请发布时保存的完整环境路径。默认 CD 或未保存路径的历史记录省略。"
+          },
           "environment_id": {
-            "type": "string"
+            "type": "string",
+            "description": "本次实际选中的环境 ID，默认 CD 为空字符串。"
           },
           "environment_name": {
             "type": "string",
@@ -8682,7 +8754,8 @@
             "$ref": "#/components/schemas/PipelineVersion"
           },
           "cd_ready": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "当前 CD、目标环境和前序部署仍满足本次申请的要求。构建复检或外部许可状态见 check_status。"
           },
           "source": {
             "enum": [
@@ -9061,8 +9134,13 @@
           "cd_version": {
             "$ref": "#/components/schemas/PipelineVersion"
           },
+          "cd_path": {
+            "$ref": "#/components/schemas/CDPath",
+            "description": "申请发布时保存的完整环境路径。默认 CD 或未保存路径的历史记录省略。"
+          },
           "environment_id": {
-            "type": "string"
+            "type": "string",
+            "description": "本次实际选中的环境 ID，默认 CD 为空字符串。"
           },
           "environment_name": {
             "type": "string",
@@ -9592,6 +9670,9 @@
           "groups": {
             "$ref": "#/components/schemas/PipelineGroups"
           },
+          "branches": {
+            "$ref": "#/components/schemas/PipelineBranches"
+          },
           "group_names": {
             "$ref": "#/components/schemas/GroupNames"
           },
@@ -9636,6 +9717,9 @@
           },
           "groups": {
             "$ref": "#/components/schemas/PipelineGroups"
+          },
+          "branches": {
+            "$ref": "#/components/schemas/PipelineBranches"
           },
           "group_names": {
             "$ref": "#/components/schemas/GroupNames"
@@ -9925,11 +10009,32 @@
             "pattern": "^(verify|contract|guards|backend|frontend|unit|bundle|browser|build|test|shell|python|node|files|gotest|nodetest)(\\.(?:[2-9]|[1-9][0-9]))?$"
           },
           "minItems": 1,
-          "maxItems": 3,
+          "maxItems": 24,
           "uniqueItems": true
         },
         "maxItems": 24,
-        "description": "各组按顺序执行，组内最多三项并行。展开后须严格等于 stages，bundle 必须在 browser 之前的组。省略时每项独立成组。"
+        "description": "阶段按顺序执行，依次展开全部阶段必须与 stages 一致。未提供 branches 时，组内每项独立并行，最多三项。同时省略 groups、branches 时，每项独立成组。"
+      },
+      "PipelineBranches": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 24,
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 3,
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^(verify|contract|guards|backend|frontend|unit|bundle|browser|build|test|shell|python|node|files|gotest|nodetest)(\\.(?:[2-9]|[1-9][0-9]))?$"
+            },
+            "minItems": 1,
+            "maxItems": 24,
+            "uniqueItems": true
+          }
+        },
+        "description": "按阶段、并行分支、串行任务排列。每阶段含 1 至 3 个分支，分支内按顺序执行，所有分支成功后进入下一阶段。按分支顺序展开每阶段必须与对应 groups 项一致，省略 groups 时自动推导。所有 bundle 任务须在每个 browser 之前完成，两者同阶段时必须位于同一分支。没有多任务分支时响应省略此字段。"
       },
       "GroupNames": {
         "type": "array",
@@ -9958,6 +10063,9 @@
           },
           "groups": {
             "$ref": "#/components/schemas/PipelineGroups"
+          },
+          "branches": {
+            "$ref": "#/components/schemas/PipelineBranches"
           },
           "group_names": {
             "$ref": "#/components/schemas/GroupNames"
@@ -9998,6 +10106,36 @@
                 "parameters": {}
               }
             }
+          },
+          {
+            "name": "Test and preview",
+            "kind": "site",
+            "stages": [
+              "unit",
+              "unit.2",
+              "bundle",
+              "browser"
+            ],
+            "groups": [
+              [
+                "unit",
+                "unit.2",
+                "bundle",
+                "browser"
+              ]
+            ],
+            "branches": [
+              [
+                [
+                  "unit",
+                  "unit.2"
+                ],
+                [
+                  "bundle",
+                  "browser"
+                ]
+              ]
+            ]
           }
         ]
       },
@@ -10025,6 +10163,9 @@
               },
               "groups": {
                 "$ref": "#/components/schemas/PipelineGroups"
+              },
+              "branches": {
+                "$ref": "#/components/schemas/PipelineBranches"
               },
               "group_names": {
                 "$ref": "#/components/schemas/GroupNames"
@@ -10094,6 +10235,47 @@
         },
         "additionalProperties": false
       },
+      "CDPrerequisites": {
+        "type": "array",
+        "maxItems": 99,
+        "uniqueItems": true,
+        "items": {
+          "$ref": "#/components/schemas/Id"
+        },
+        "description": "按发布顺序排列的前置环境 ID，必须属于当前项目且目标为 staging。不得重复或包含末级环境。"
+      },
+      "CDPath": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 100,
+        "description": "按发布顺序排列的环境列表，最后一项为末级环境。只有末级可以使用 production 目标。",
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "name",
+            "target",
+            "version"
+          ],
+          "properties": {
+            "id": {
+              "$ref": "#/components/schemas/Id"
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "target": {
+              "$ref": "#/components/schemas/ReleaseTarget"
+            },
+            "version": {
+              "$ref": "#/components/schemas/Id"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
       "NewCDPipeline": {
         "type": "object",
         "required": [
@@ -10108,7 +10290,12 @@
             "maxLength": 64
           },
           "environment_id": {
-            "$ref": "#/components/schemas/Id"
+            "$ref": "#/components/schemas/Id",
+            "description": "末级环境 ID。"
+          },
+          "prerequisite_ids": {
+            "$ref": "#/components/schemas/CDPrerequisites",
+            "description": "省略时创建单环境流水线。"
           },
           "enabled": {
             "type": "boolean"
@@ -10131,7 +10318,12 @@
             "maxLength": 64
           },
           "environment_id": {
-            "$ref": "#/components/schemas/Id"
+            "$ref": "#/components/schemas/Id",
+            "description": "末级环境 ID。"
+          },
+          "prerequisite_ids": {
+            "$ref": "#/components/schemas/CDPrerequisites",
+            "description": "省略时保留原顺序和所有前置环境。传 [] 可清空前置环境。"
           },
           "enabled": {
             "type": "boolean"
@@ -10153,6 +10345,7 @@
           "environment_name",
           "environment_version",
           "target",
+          "destinations",
           "ready"
         ],
         "properties": {
@@ -10165,7 +10358,8 @@
             "maxLength": 64
           },
           "environment_id": {
-            "$ref": "#/components/schemas/Id"
+            "$ref": "#/components/schemas/Id",
+            "description": "末级环境 ID。"
           },
           "enabled": {
             "type": "boolean"
@@ -10184,8 +10378,12 @@
           "target": {
             "$ref": "#/components/schemas/ReleaseTarget"
           },
+          "destinations": {
+            "$ref": "#/components/schemas/CDPath"
+          },
           "ready": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "流水线、路径上全部环境及其资源均已启用。具体构建能否进入下一环境还取决于前序部署结果。"
           }
         },
         "additionalProperties": false
@@ -10426,6 +10624,22 @@
         ],
         "additionalProperties": false
       },
+      "EnvironmentCategory": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 32,
+        "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]+$",
+        "description": "展示分类，去除首尾空白后为 1 至 32 字。预设 development、test、integration、uat、staging 对应 staging 目标，production 对应 production 目标。允许自定义。创建或更新时省略则取 target。部署通道由 target 决定。",
+        "examples": [
+          "development",
+          "test",
+          "integration",
+          "uat",
+          "staging",
+          "production",
+          "联调二组"
+        ]
+      },
       "Environment": {
         "type": "object",
         "properties": {
@@ -10462,6 +10676,9 @@
               "production"
             ]
           },
+          "category": {
+            "$ref": "#/components/schemas/EnvironmentCategory"
+          },
           "namespace": {
             "type": "string"
           },
@@ -10487,6 +10704,7 @@
           "address",
           "resource_id",
           "target",
+          "category",
           "namespace",
           "resource_name"
         ],

@@ -16,20 +16,30 @@ import (
 )
 
 type cdPipeline struct {
-	ID                 string `json:"id"`
-	Name               string `json:"name"`
-	Version            string `json:"version"`
-	Enabled            bool   `json:"enabled"`
-	EnvironmentID      string `json:"environment_id"`
-	EnvironmentName    string `json:"environment_name"`
-	EnvironmentVersion string `json:"environment_version"`
-	Target             string `json:"target"`
-	Ready              bool   `json:"ready"`
+	Destinations       []delivery.Destination `json:"destinations"`
+	ID                 string                 `json:"id"`
+	Name               string                 `json:"name"`
+	Version            string                 `json:"version"`
+	Enabled            bool                   `json:"enabled"`
+	EnvironmentID      string                 `json:"environment_id"`
+	EnvironmentName    string                 `json:"environment_name"`
+	EnvironmentVersion string                 `json:"environment_version"`
+	Target             string                 `json:"target"`
+	Ready              bool                   `json:"ready"`
 }
 
-const cdFields = `SELECT c.id::text,c.name,c.version::text,c.enabled,
+const cdFields = `SELECT (
+      SELECT jsonb_agg(jsonb_build_object('id',d.id::text,'name',d.name,'version',d.version::text,'target',d.target)
+            ORDER BY s.pos)
+      FROM unnest(array_append(c.prerequisite_ids,c.environment_id)) WITH ORDINALITY s(id,pos)
+      JOIN project_environment d ON d.project_id=c.project_id AND d.id=s.id
+    ),c.id::text,c.name,c.version::text,c.enabled,
     c.environment_id::text,e.name,e.version::text,e.target,
-    c.enabled AND res.enabled AND e.enabled
+    c.enabled AND res.enabled AND e.enabled AND NOT EXISTS (
+        SELECT 1 FROM unnest(c.prerequisite_ids) AS s(id)
+        LEFT JOIN project_environment d ON d.project_id=c.project_id AND d.id=s.id
+        LEFT JOIN project_resource r ON r.project_id=d.project_id AND r.id=d.resource_id
+        WHERE d.enabled IS NOT TRUE OR r.enabled IS NOT TRUE OR d.target <> 'staging')
     FROM cd_pipeline c JOIN project_environment e ON e.project_id=c.project_id AND e.id=c.environment_id
     JOIN project_resource res ON res.project_id=e.project_id AND res.id=e.resource_id
     WHERE c.project_id=$1`
@@ -66,10 +76,11 @@ func cdSave(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 		}
 	}
 	var in struct {
-		Name        string `json:"name"`
-		Environment string `json:"environment_id"`
-		Enabled     *bool  `json:"enabled"`
-		Version     string `json:"version"`
+		Name          string   `json:"name"`
+		Environment   string   `json:"environment_id"`
+		Prerequisites []string `json:"prerequisite_ids"`
+		Enabled       *bool    `json:"enabled"`
+		Version       string   `json:"version"`
 	}
 	if err := api.Decode(r, &in); err != nil {
 		return nil, err
@@ -88,27 +99,50 @@ func cdSave(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", project); err != nil {
 		return nil, err
 	}
-	var enabled bool
-	err := tx.QueryRow(ctx, `SELECT e.enabled AND res.enabled FROM project_environment e
-        JOIN project_resource res ON res.project_id=e.project_id AND res.id=e.resource_id WHERE e.project_id=$1 AND e.id=$2 FOR SHARE OF e,res`, project, in.Environment).Scan(&enabled)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && *in.Enabled && !enabled {
-		return nil, delivery.Changed()
+	// Legacy edits (including enable/disable) must not erase a promotion path.
+	prior := []int64{}
+	if !create && in.Prerequisites == nil {
+		err := tx.QueryRow(ctx, "SELECT prerequisite_ids FROM cd_pipeline WHERE project_id=$1 AND id=$2 AND version=$3 FOR UPDATE", project, r.PathValue("cd_id"), in.Version).Scan(&prior)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, delivery.Changed()
+		}
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		seen := map[string]bool{in.Environment: true}
+		for _, id := range in.Prerequisites {
+			if !positiveID(id) || seen[id] || len(prior) >= 99 {
+				return nil, api.Fail(422, "invalid_path", "请按顺序选择不重复的发布环境")
+			}
+			seen[id] = true
+			value, _ := strconv.ParseInt(id, 10, 64)
+			prior = append(prior, value)
+		}
 	}
+	var count int
+	err := tx.QueryRow(ctx, `SELECT count(*) FROM project_environment e
+ JOIN project_resource res ON res.project_id=e.project_id AND res.id=e.resource_id
+ WHERE e.project_id=$1 AND (e.id=$2 OR (e.id=ANY($3::bigint[]) AND e.target='staging'))
+ AND (NOT $4 OR (e.enabled AND res.enabled))`, project, in.Environment, prior, *in.Enabled).Scan(&count)
 	if err != nil {
 		return nil, err
 	}
+	if count != len(prior)+1 {
+		return nil, delivery.Changed()
+	}
 	var id int64
 	if create {
-		err = tx.QueryRow(ctx, `INSERT INTO cd_pipeline(project_id,name,environment_id,enabled)
-            SELECT $1,$2,$3,$4 WHERE (SELECT count(*) FROM cd_pipeline WHERE project_id=$1)<64
-            RETURNING id`, project, in.Name, in.Environment, *in.Enabled).Scan(&id)
+		err = tx.QueryRow(ctx, `INSERT INTO cd_pipeline(project_id,name,environment_id,enabled,prerequisite_ids)
+            SELECT $1,$2,$3,$4,$5 WHERE (SELECT count(*) FROM cd_pipeline WHERE project_id=$1)<64
+            RETURNING id`, project, in.Name, in.Environment, *in.Enabled, prior).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, api.Fail(409, "cd_limit", "每个项目最多 64 条发布流水线")
 		}
 	} else {
-		err = tx.QueryRow(ctx, `UPDATE cd_pipeline SET name=$2,environment_id=$3,enabled=$4,
+		err = tx.QueryRow(ctx, `UPDATE cd_pipeline SET name=$2,environment_id=$3,enabled=$4,prerequisite_ids=$7,
             version=version+1 WHERE project_id=$1 AND id=$5 AND version=$6
-            RETURNING id`, project, in.Name, in.Environment, *in.Enabled, r.PathValue("cd_id"), in.Version).Scan(&id)
+            RETURNING id`, project, in.Name, in.Environment, *in.Enabled, r.PathValue("cd_id"), in.Version, prior).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, delivery.Changed()
 		}
@@ -129,11 +163,11 @@ func cdSave(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 
 // The artifact gate independently validates the build in this project.
 // Only the CD and environment determine the deployment destination.
-func resolveCD(r *http.Request, tx pgx.Tx, target, cd, version, environmentVersion string) (delivery.Snapshot, error) {
+func resolveCD(r *http.Request, tx pgx.Tx, target, cd, version, environment, environmentVersion string, run *int64) (delivery.Snapshot, error) {
 	var s delivery.Snapshot
 	project := r.PathValue("id")
 	if cd == "" || cd == "default" {
-		if version != "" && version != "0" || environmentVersion != "" && environmentVersion != "0" {
+		if environment != "" || version != "" && version != "0" || environmentVersion != "" && environmentVersion != "0" {
 			return s, delivery.Changed()
 		}
 		return delivery.Snapshot{CDID: "default", CDName: "Default", CDVersion: "0", EnvironmentVersion: "0"}, nil
@@ -141,15 +175,39 @@ func resolveCD(r *http.Request, tx pgx.Tx, target, cd, version, environmentVersi
 	if !positiveID(cd) || !positiveID(version) || !positiveID(environmentVersion) {
 		return s, api.Fail(422, "invalid_release", "请检查构建、目标环境和发布理由")
 	}
-	err := tx.QueryRow(r.Context(), `SELECT c.id::text,c.name,c.version::text,e.id::text,e.name,e.version::text
-        FROM cd_pipeline c JOIN project_environment e ON e.project_id=c.project_id AND e.id=c.environment_id
-        JOIN project_resource res ON res.project_id=e.project_id AND res.id=e.resource_id
-        WHERE c.project_id=$1 AND c.id=$2 AND c.version=$3 AND c.enabled
-            AND res.enabled AND e.enabled AND e.version=$4 AND e.target=$5
-        FOR SHARE OF c,e,res`, project, cd, version, environmentVersion, target).
-		Scan(&s.CDID, &s.CDName, &s.CDVersion, &s.EnvironmentID, &s.EnvironmentName, &s.EnvironmentVersion)
+	ctx := r.Context()
+	rows, err := tx.Query(ctx, cdFields+" AND c.id=$2 AND c.version=$3 FOR SHARE OF c,e,res", project, cd, version)
+	if err != nil {
+		return s, err
+	}
+	line, err := pgx.CollectOneRow(rows, pgx.RowToStructByPos[cdPipeline])
 	if errors.Is(err, pgx.ErrNoRows) {
 		return s, delivery.Changed()
 	}
-	return s, err
+	if err != nil {
+		return s, err
+	}
+	if !line.Ready || (run == nil && len(line.Destinations) > 1) {
+		return s, delivery.Changed()
+	}
+	if environment == "" {
+		environment = line.EnvironmentID
+	}
+	for index, d := range line.Destinations {
+		if d.ID != environment || d.Version != environmentVersion || d.Target != target {
+			continue
+		}
+		if index > 0 {
+			var ready bool
+			err = tx.QueryRow(ctx, `SELECT cd_can_promote($1,$2,$3,$4,$5,$6)`, project, cd, version, run, environment, line.Destinations).Scan(&ready)
+			if err != nil {
+				return s, err
+			}
+			if !ready {
+				return s, api.Fail(409, "promotion_required", "请先在前序环境按顺序成功部署同一构建")
+			}
+		}
+		return delivery.Snapshot{CDID: line.ID, CDName: line.Name, CDVersion: line.Version, EnvironmentID: d.ID, EnvironmentName: d.Name, EnvironmentVersion: d.Version, Path: line.Destinations}, nil
+	}
+	return s, delivery.Changed()
 }

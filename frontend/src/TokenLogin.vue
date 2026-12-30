@@ -2,7 +2,7 @@
 import { t, translateError } from './i18n'
 import { ArrowRight, KeyRound } from '@lucide/vue'
 import { ref } from 'vue'
-import { ApiError, request } from './api'
+import { ApiError, request, requestKey } from './api'
 
 const emit = defineEmits<{ authenticated: [] }>()
 const field = ref<HTMLInputElement>()
@@ -26,7 +26,7 @@ async function signIn() {
       headers: {
         'Content-Type': 'application/json',
         'X-Requested-With': 'fetch',
-        'Idempotency-Key': crypto.randomUUID(),
+        'Idempotency-Key': requestKey(),
       },
       body: JSON.stringify({ token: input.value.trim() }),
       redirect: 'error',

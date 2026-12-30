@@ -3,17 +3,19 @@ import { computed } from 'vue'
 import { ArrowRight, GitFork } from '@lucide/vue'
 import CellText from './CellText.vue'
 import { label } from './navigation'
-import { stageTitle, taskName, type Pipeline } from './stages'
+import { branchesFor, stageTitle, taskName, type Pipeline } from './stages'
 
 const props = defineProps<{ pipeline: Pipeline }>()
 const groups = computed(() =>
-  props.pipeline.groups.map((tasks, i) => {
-    const names = tasks.map((id) => taskName(id, props.pipeline.task_options))
+  branchesFor(props.pipeline).map((stage, i) => {
+    const names = stage.map((lane) =>
+      lane.map((id) => taskName(id, props.pipeline.task_options)).join(' → '),
+    )
     const title = props.pipeline.group_names?.[i]?.trim()
     return {
       name: title || names[0],
-      size: tasks.length,
-      detail: stageTitle(i, title) + ' · ' + names.join(' + '),
+      size: stage.length,
+      detail: stageTitle(i, title) + ' · ' + names.join(' ∥ '),
     }
   }),
 )

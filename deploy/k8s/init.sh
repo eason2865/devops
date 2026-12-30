@@ -50,8 +50,8 @@ INSERT INTO schema_migrations(version, filename, sha256)
 \endif
 SQL
 done
-if [ "$version" -lt 38 ] || [ "$version" -gt 999 ]; then
-    echo "Expected migrations 001 through at least 038, got $version files" >&2
+if [ "$version" -lt 40 ] || [ "$version" -gt 999 ]; then
+    echo "Expected migrations 001 through at least 040, got $version files" >&2
     exit 1
 fi
 # The old installer had no ledger. Pin its original sorted file checksums.
@@ -176,7 +176,7 @@ GRANT SELECT ON policy_role TO devops_worker;
 GRANT SELECT,INSERT,DELETE ON access_rule TO devops_api;
 GRANT SELECT,INSERT,UPDATE ON named_pipeline,cd_pipeline,project_resource,project_environment TO devops_api;
 GRANT USAGE ON SEQUENCE named_pipeline_id_seq,cd_pipeline_id_seq,project_resource_id_seq,project_environment_id_seq TO devops_api;
-GRANT SELECT,INSERT,UPDATE(stages,version,stage_groups,group_names,task_options) ON project_pipeline TO devops_api;
+GRANT SELECT,INSERT,UPDATE(stages,version,stage_groups,stage_branches,group_names,task_options) ON project_pipeline TO devops_api;
 GRANT SELECT ON build_run_log TO devops_api;
 GRANT SELECT,INSERT,UPDATE ON build_run_log TO devops_worker;
 GRANT SELECT,INSERT,UPDATE(token_hash) ON console_login TO devops_api;

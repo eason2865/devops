@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { RemoteOptions } from './useChoicePages'
 import type { Run } from './api'
-import { locale, t, translateError } from './i18n'
+import { locale, t } from './i18n'
 import { pipelineName } from './stages'
 import { label } from './navigation'
 
@@ -25,46 +25,42 @@ function shortSource(source: string) {
         : label('成功构建|Successful build')
     }}
     <select v-searchable="remote" name="run_id" v-model="runId" required>
-      <option value="" disabled>
-        {{
-          remote.query.trim()
-            ? label('筛选|Filter') + ' · ' + remote.query
-            : label('选择构建|Choose a build')
-        }}
-      </option>
+      <option value="" disabled>{{ label('选择构建|Choose a build') }}</option>
       <option v-for="run in runs" :key="run.id" :value="run.id">
         #{{ run.id }} · {{ shortName(run) }} · {{ shortSource(run.source_ref) }}
       </option>
     </select>
   </label>
-  <small v-if="remote.error" role="alert">
-    {{ translateError(remote.error) }}
-    <button type="button" @click="remote.search(remote.query)">{{ t('shell.retry') }}</button>
-  </small>
-  <small v-else-if="remote.active && !remote.loading && !runs.length" role="status">{{
-    label('没有匹配的构建|No matching builds')
-  }}</small>
-  <div v-if="selected" class="selection" aria-live="polite">
-    <strong
-      >{{ pipelineName(selected.pipeline_id, selected.pipeline_name)
-      }}<template v-if="selected.pipeline_version">
-        · v{{ selected.pipeline_version }}</template
-      ></strong
-    >
-    <small
-      >{{ t('runs.source') }} ·
-      <time :datetime="selected.created_at">{{
-        new Date(selected.created_at).toLocaleString(locale, { hour12: false })
-      }}</time>
-    </small>
-    <samp>{{ selected.source_ref }}</samp>
-    <small>{{ t('runs.artifactDigest') }}</small>
-    <code>{{ selected.artifact_digest }}</code>
-  </div>
+  <details v-if="selected" class="build-details">
+    <summary>{{ label('查看源码与制品摘要|Source and artifact digest') }}</summary>
+    <div class="selection">
+      <strong
+        >{{ pipelineName(selected.pipeline_id, selected.pipeline_name)
+        }}<template v-if="selected.pipeline_version">
+          · v{{ selected.pipeline_version }}</template
+        ></strong
+      >
+      <small
+        >{{ t('runs.source') }} ·
+        <time :datetime="selected.created_at">{{
+          new Date(selected.created_at).toLocaleString(locale, { hour12: false })
+        }}</time>
+      </small>
+      <samp>{{ selected.source_ref }}</samp>
+      <small>{{ t('runs.artifactDigest') }}</small>
+      <code>{{ selected.artifact_digest }}</code>
+    </div>
+  </details>
 </template>
 
 <style scoped>
+.build-details summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--link);
+}
 .selection {
+  margin-top: 8px;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 4px;

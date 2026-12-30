@@ -206,6 +206,7 @@ onBeforeUnmount(() => controller.abort())
           <button
             class="text danger"
             :disabled="locked(m)"
+            :title="locked(m) ? t('members.lastMaintainer') : undefined"
             :aria-label="t('members.removeLabel', { name: memberLabel(m) })"
             @click="edit('remove', m)"
           >
@@ -238,6 +239,7 @@ onBeforeUnmount(() => controller.abort())
         <strong v-else>{{ memberLabel(target) }}</strong>
         <fieldset v-if="mode !== 'remove'">
           <legend>{{ t('members.required') }}</legend>
+          <small v-if="target && locked(target)">{{ t('members.lastMaintainer') }}</small>
           <div class="choices">
             <label v-for="(label, role) in roles" :key="role">
               <input

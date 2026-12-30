@@ -122,6 +122,10 @@ const choices = usePages<CDPipeline>(() => path.value + '/cd_pipelines')
 const { items: lines } = choices
 const cdId = ref('default')
 const chosen = computed(() => lines.value.find((x) => x.id === cdId.value))
+const stageId = ref('')
+const stages = computed(() => chosen.value?.destinations ?? [])
+const multi = computed(() => stages.value.length > 1)
+const destination = computed(() => stages.value.find((step) => step.id === stageId.value))
 const readyLines = computed(() => lines.value.filter((x) => x.ready))
 // A named destination must never silently turn into a default release.
 const unavailable = computed(
@@ -143,7 +147,19 @@ const deliveryName = (row: Release) =>
 const stamp = (row: Release) =>
   deliveryName(row) +
   (row.cd_id && row.cd_id !== 'default'
-    ? ' · v' + row.cd_version + ' / ' + row.environment_name + ' · v' + row.environment_version
+    ? ' · v' +
+      row.cd_version +
+      ' / ' +
+      (row.cd_path && row.cd_path.length > 1
+        ? row.cd_path.findIndex((s) => s.id === row.environment_id) +
+          1 +
+          '/' +
+          row.cd_path.length +
+          ' · '
+        : '') +
+      row.environment_name +
+      ' · v' +
+      row.environment_version
     : '')
 const ciStamp = (row: Release) =>
   pipelineName(row.pipeline_id, row.pipeline_name) + ' · v' + (row.pipeline_version || '0')
@@ -168,29 +184,36 @@ const selected = ref<Release>()
 const runId = builds.selection
 const run = computed(() => runs.value.find((r) => r.id === runId.value))
 const target = ref<Target>('staging')
-const image = ref('')
 const source = ref<'build' | 'external'>('build')
 const external = computed(
-  () => source.value === 'external' && chosen.value?.target === 'production',
+  () => !multi.value && source.value === 'external' && chosen.value?.target === 'production',
 )
-const images = usePages<{ id?: string; image: string; expires_at?: string; evidence?: string }>(
+const images = useChoicePages<{
+  id?: string
+  image: string
+  expires_at?: string
+  evidence?: string
+}>(
   () =>
     external.value
       ? path.value + '/cd_pipelines/' + cdId.value + '/images'
       : path.value + '/runs/' + runId.value + '/images',
+  undefined,
+  (item) => (external.value ? item.id : item.image),
 )
+const image = images.selection
+const showImages = computed(() => images.items.value.length > 0 || images.remote.active)
 const chosenImage = computed(() =>
   images.items.value.find((i) => (external.value ? i.id === image.value : i.image === image.value)),
 )
 watch([target, runId, source, cdId], () => {
   images.reset()
-  image.value = ''
   if (modal.value === 'create' && target.value === 'production' && (external.value || runId.value))
     void images.load()
 })
-function changeImages(direction: PageTarget) {
-  image.value = ''
-  void images.load(direction)
+function refreshImages() {
+  images.reset()
+  void images.load()
 }
 function gatePassed(item: Release) {
   return item.source === 'external'
@@ -247,6 +270,7 @@ const ready = computed(() => {
     canCreate.value &&
     (external.value || (canSeeBuilds.value && !!run.value && !runsLoading.value)) &&
     (cdId.value === 'default' || chosen.value?.ready === true) &&
+    (!multi.value || !!destination.value) &&
     (target.value === 'staging' || (!!chosenImage.value && !images.loading.value))
   )
 })
@@ -271,18 +295,23 @@ function open(item?: Release) {
   if (!item) {
     cdId.value = filter.value || 'default'
     changeLine()
-    if (canSeeBuilds.value) changeBuildPage('refresh')
+    if (canSeeBuilds.value) refreshBuilds()
   }
 }
 function changeLine() {
-  target.value = chosen.value?.target ?? 'staging'
-  source.value = !canSeeBuilds.value && target.value === 'production' ? 'external' : 'build'
+  stageId.value = stages.value[0]?.id ?? ''
+  changeStage()
+}
+function changeStage() {
+  target.value = destination.value?.target ?? chosen.value?.target ?? 'staging'
+  source.value =
+    !multi.value && !canSeeBuilds.value && target.value === 'production' ? 'external' : 'build'
   formError.value = ''
 }
-function changeBuildPage(direction: PageTarget) {
-  runId.value = ''
+function refreshBuilds() {
+  builds.reset()
   formError.value = ''
-  void builds.load(direction)
+  void builds.load()
 }
 function refreshList(direction: PageTarget = 'refresh') {
   notice.value = undefined
@@ -340,7 +369,8 @@ async function save() {
             ? {
                 cd_id: chosen.value.id,
                 cd_version: chosen.value.version,
-                environment_version: chosen.value.environment_version,
+                ...(multi.value ? { environment_id: stageId.value } : {}),
+                environment_version: destination.value?.version ?? chosen.value.environment_version,
               }
             : {}),
           target: target.value,
@@ -354,13 +384,18 @@ async function save() {
     await list.load()
   } catch (err) {
     if (active !== generation) return
-    if (err instanceof ApiError && err.code === 'external_image_unavailable') {
+    if (err instanceof ApiError && err.code === 'promotion_required') {
+      formError.value = text(
+        '请按顺序在前序环境成功部署同一构建后再申请。',
+        'Deploy the same build to each earlier environment in order before requesting this stage.',
+      )
+    } else if (err instanceof ApiError && err.code === 'external_image_unavailable') {
       if (item) {
         close()
         await list.load()
         if (active === generation) error.value = explain(err)
       } else {
-        changeImages('refresh')
+        refreshImages()
         formError.value = explain(err)
       }
     } else if (err instanceof ApiError && err.code === 'delivery_changed') {
@@ -767,16 +802,39 @@ onBeforeUnmount(reset)
             <select v-searchable name="cd_id" v-model="cdId" @change="changeLine">
               <option value="default">{{ text('默认发布', 'Default release') }}</option>
               <option v-for="line in readyLines" :value="line.id" :key="line.id">
-                {{ line.name }} · {{ line.environment_name }}
+                {{ line.name }} ·
+                {{ line.destinations?.map((s) => s.name).join(' → ') || line.environment_name }}
               </option>
             </select>
           </label>
-          <small v-if="chosen"
+          <template v-if="multi">
+            <label
+              >{{ text('发布阶段', 'Deployment stage') }}
+              <select
+                v-searchable
+                name="environment_id"
+                v-model="stageId"
+                @change="changeStage"
+                required
+              >
+                <option v-for="(step, i) in stages" :value="step.id" :key="step.id">
+                  {{ i + 1 }} / {{ stages.length }} · {{ step.name }} · v{{ step.version }}
+                </option>
+              </select>
+            </label>
+            <small>{{
+              text(
+                '每个阶段单独审批。晋级前须在前序环境按顺序成功部署同一构建。',
+                'Each stage requires approval. Deploy the same build to all previous environments in order before promotion.',
+              )
+            }}</small>
+          </template>
+          <small v-else-if="chosen"
             >{{ text('目标环境', 'Destination') }} · {{ chosen.environment_name }} · v{{
               chosen.environment_version
             }}</small
           >
-          <label v-if="chosen?.target === 'production'"
+          <label v-if="!multi && chosen?.target === 'production'"
             >{{ text('制品来源', 'Artifact source') }}
             <select v-searchable name="source" v-model="source">
               <option value="build" :disabled="!canSeeBuilds">
@@ -805,7 +863,7 @@ onBeforeUnmount(reset)
             <p v-else-if="runsLoading" role="status">{{ t('runs.loading') }}</p>
             <p v-else-if="runsError" class="error" role="alert">
               {{ translateError(runsError) }}
-              <button type="button" @click="changeBuildPage('refresh')">
+              <button type="button" @click="refreshBuilds()">
                 {{ t('shell.retry') }}
               </button>
             </p>
@@ -822,7 +880,7 @@ onBeforeUnmount(reset)
                 <RouterLink v-if="canSeeReports" :to="path + '/reports'">{{
                   text('质量报告', 'Quality reports')
                 }}</RouterLink>
-                <button type="button" @click="changeBuildPage('refresh')">
+                <button type="button" @click="refreshBuilds()">
                   {{ text('刷新构建', 'Refresh builds') }}
                 </button>
               </div>
@@ -843,28 +901,21 @@ onBeforeUnmount(reset)
                 }}
               </small>
             </div>
-            <ListPager
-              cursor
-              :model-value="builds.pageNumber.value"
-              :pages="builds.knownPages.value"
-              @update:model-value="changeBuildPage"
-              :disabled="runsLoading || busy"
-            />
           </template>
-          <label
+          <label v-if="!chosen"
             >{{ text('目标环境', 'Target environment') }}
-            <select v-searchable name="target" v-model="target" :disabled="!!chosen">
+            <select v-searchable name="target" v-model="target">
               <option value="staging">{{ environment('staging') }}</option>
               <option value="production">{{ environment('production') }}</option>
             </select>
           </label>
           <template v-if="target === 'production' && (external || runId)">
-            <p v-if="images.loading.value" role="status">{{ t('runs.loading') }}</p>
-            <p v-else-if="images.error.value" class="error" role="alert">
+            <p v-if="!showImages && images.loading.value" role="status">{{ t('runs.loading') }}</p>
+            <p v-else-if="!showImages && images.error.value" class="error" role="alert">
               {{ translateError(images.error.value) }}
-              <button type="button" @click="changeImages('refresh')">{{ t('shell.retry') }}</button>
+              <button type="button" @click="refreshImages()">{{ t('shell.retry') }}</button>
             </p>
-            <p v-else-if="!images.items.value.length" role="status">
+            <p v-else-if="!showImages" role="status">
               {{
                 external
                   ? text(
@@ -879,7 +930,13 @@ onBeforeUnmount(reset)
             </p>
             <label v-else>
               {{ text('生产镜像', 'Production image') }}
-              <select v-searchable v-model="image" name="image" required>
+              <select
+                :key="source"
+                v-searchable="external ? images.remote : undefined"
+                v-model="image"
+                name="image"
+                required
+              >
                 <option disabled value="">
                   {{ text('选择仓库与摘要', 'Select repository and digest') }}
                 </option>
@@ -897,13 +954,6 @@ onBeforeUnmount(reset)
                 {{ date(chosenImage.expires_at || '') }}</small
               >
             </label>
-            <ListPager
-              cursor
-              :model-value="images.pageNumber.value"
-              :pages="images.knownPages.value"
-              @update:model-value="changeImages"
-              :disabled="images.loading.value || busy"
-            />
           </template>
         </template>
         <label

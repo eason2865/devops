@@ -17,7 +17,7 @@ WITH destination AS (
     FROM cd_pipeline c JOIN project_environment e ON c.project_id=e.project_id AND e.id=c.environment_id
     JOIN project_resource r ON r.project_id=e.project_id AND r.id=e.resource_id
     WHERE c.project_id=:'project' AND c.id=:'cd' AND c.version=:'cd_version'
-      AND e.version=:'environment_version' AND c.enabled AND e.enabled AND r.enabled
+      AND e.version=:'environment_version' AND cardinality(c.prerequisite_ids)=0 AND c.enabled AND e.enabled AND r.enabled
       AND e.target='production' AND r.kind='kubernetes' FOR SHARE OF c,e,r
 )
 INSERT INTO external_image_permit(project_id,cd_id,cd_version,environment_id,environment_version,

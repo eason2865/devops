@@ -1,5 +1,12 @@
 <script lang="ts">
+export interface Destination {
+  id: string
+  name: string
+  version: string
+  target: 'staging' | 'production'
+}
 export interface CDPipeline {
+  destinations?: Destination[]
   id: string
   name: string
   version: string
@@ -11,6 +18,7 @@ export interface CDPipeline {
   ready: boolean
 }
 export interface DeliverySnapshot {
+  cd_path?: Destination[]
   source?: 'build' | 'external'
   permit_id?: string
   permit_evidence?: string
@@ -29,6 +37,9 @@ export interface DeliverySnapshot {
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import {
+  ArrowUp,
+  ArrowDown,
+  Trash2,
   CirclePower,
   ClipboardList,
   History,
@@ -45,6 +56,7 @@ import ListPager from './ListPager.vue'
 import { usePages } from './usePages'
 import { t, translateError } from './i18n'
 import { label } from './navigation'
+import PipelineStart, { type PipelinePreset } from './PipelineStart.vue'
 import Modal from './Modal.vue'
 import AdminList from './AdminList.vue'
 import CellText from './CellText.vue'
@@ -77,8 +89,8 @@ const filtered = computed(() =>
   items.value.filter(
     (item) =>
       (!status.value || status.value === state(item)) &&
-      [item.name, item.environment_name, item.target, environment(item.target), '#' + item.id].some(
-        (s) => s.toLowerCase().includes(search.value.trim().toLowerCase()),
+      [item.name, itinerary(item), item.target, environment(item.target), '#' + item.id].some((s) =>
+        s.toLowerCase().includes(search.value.trim().toLowerCase()),
       ),
   ),
 )
@@ -86,7 +98,52 @@ const { pageRows, pageNumber, pageCount } = useLocalPages(
   () => filtered.value,
   [path, search, status],
 )
-const draft = ref<{ name: string; environment_id: string; enabled: boolean }>()
+function itinerary(item: CDPipeline) {
+  return item.destinations?.map((e) => e.name).join(' → ') || item.environment_name
+}
+const starting = ref(false)
+const draft = ref<{ name: string; enabled: boolean }>()
+type Step = { key: number; id: string; target?: Environment['target'] }
+const steps = ref<Step[]>([])
+let serial = 0
+function stage(id = '', target?: Step['target']): Step {
+  return { key: ++serial, id, target }
+}
+function kindOf(step: Step) {
+  return targets.items.value.find((e) => e.id === step.id)?.target ?? step.target
+}
+function available(i: number) {
+  const entry = steps.value[i]
+  return targets.items.value.filter(
+    (e) =>
+      e.id === entry.id ||
+      (e.enabled &&
+        !(entry.target && entry.target !== e.target) &&
+        (e.target !== 'production' || i === steps.value.length - 1) &&
+        !steps.value.some((s) => s.id === e.id)),
+  )
+}
+function addStage() {
+  const last = steps.value.at(-1)
+  const index = steps.value.length - (last && kindOf(last) === 'production' ? 1 : 0)
+  steps.value.splice(index, 0, stage())
+}
+function movable(i: number, move: number) {
+  const here = steps.value[i],
+    there = steps.value[i + move]
+  return !!there && kindOf(here) !== 'production' && kindOf(there) !== 'production'
+}
+function shift(i: number, move: number) {
+  if (movable(i, move)) steps.value.splice(i + move, 0, steps.value.splice(i, 1)[0])
+}
+function start(preset: PipelinePreset) {
+  starting.value = false
+  edit()
+  steps.value =
+    preset.id === 'promote'
+      ? [stage('', 'staging'), stage('', 'production')]
+      : [stage('', preset.target)]
+}
 const original = ref<CDPipeline>()
 const busy = ref(false)
 const formError = ref('')
@@ -100,14 +157,21 @@ const valid = computed(() => {
   return (
     !!d &&
     !!d.name.trim() &&
-    !!d.environment_id &&
-    (!d.enabled || enabledTargets.value.some((x) => x.id === d.environment_id))
+    !!steps.value.length &&
+    steps.value.every(
+      (step, index) =>
+        !!step.id &&
+        (!d.enabled || enabledTargets.value.some((x) => x.id === step.id)) &&
+        (index === steps.value.length - 1 || kindOf(step) !== 'production'),
+    )
   )
 })
 function environment(kind: string) {
-  return kind === 'production' ? label('生产|Production') : label('预发布|Staging')
+  return kind === 'production' ? label('生产|Production') : label('非生产|Non-production')
 }
 function close() {
+  starting.value = false
+  steps.value = []
   draft.value = undefined
   original.value = undefined
   formError.value = ''
@@ -127,9 +191,10 @@ function edit(item?: CDPipeline) {
   saved.value = false
   draft.value = {
     name: item?.name || '',
-    environment_id: item?.environment_id || '',
+
     enabled: item?.enabled ?? true,
   }
+  if (item) steps.value = item.destinations?.map((e) => stage(e.id)) ?? [stage(item.environment_id)]
   void targets.load()
 }
 async function save(toggle?: CDPipeline) {
@@ -139,7 +204,13 @@ async function save(toggle?: CDPipeline) {
         environment_id: toggle.environment_id,
         enabled: !toggle.enabled,
       }
-    : draft.value
+    : draft.value && {
+        ...draft.value,
+        environment_id: steps.value.at(-1)?.id,
+        ...(steps.value.length > 1 || (original.value?.destinations?.length || 0) > 1
+          ? { prerequisite_ids: steps.value.slice(0, -1).map((s) => s.id) }
+          : {}),
+      }
   if (!d || busy.value || !canEdit.value || (!toggle && !valid.value)) return
   const editing = toggle ?? original.value
   const current = generation
@@ -196,7 +267,7 @@ onBeforeUnmount(reset)
       <button :disabled="loading || busy" :aria-label="t('runs.refresh')" @click="lines.load()">
         <RefreshCw />
       </button>
-      <button v-if="canEdit" :disabled="busy" class="primary" @click="edit()">
+      <button v-if="canEdit" :disabled="busy" class="primary" @click="starting = true">
         <Plus />{{ label('新建 CD 流水线|New CD pipeline') }}
       </button>
     </div>
@@ -253,7 +324,9 @@ onBeforeUnmount(reset)
         <CellText :text="item.name" /><small>#{{ item.id }} · v{{ item.version }}</small>
       </div>
       <div role="cell" class="target">
-        <CellText :text="item.environment_name" /><small
+        <CellText :text="itinerary(item)" /><small
+          ><template v-if="(item.destinations?.length ?? 0) > 1"
+            >{{ item.destinations?.length }} {{ label('个阶段|stages') }} · </template
           >{{ environment(item.target) }} · v{{ item.environment_version }}</small
         >
       </div>
@@ -310,6 +383,7 @@ onBeforeUnmount(reset)
     </article>
   </AdminList>
   <ListPager v-model="pageNumber" :pages="pageCount" :disabled="loading || busy" />
+  <PipelineStart v-if="starting" @close="starting = false" @choose="start" />
   <Modal
     v-if="draft"
     :busy
@@ -330,19 +404,84 @@ onBeforeUnmount(reset)
           >{{ label('流水线名称|Pipeline name')
           }}<input required maxlength="64" name="name" v-model="draft.name"
         /></label>
-        <label
-          >{{ label('目标环境|Destination')
-          }}<select v-searchable v-model="draft.environment_id" name="environment_id" required>
-            <option value="" disabled>
-              {{ label('选择已启用的环境|Select an enabled environment') }}
-            </option>
-            <option v-for="e in enabledTargets" :key="e.id" :value="e.id">
-              {{ e.name }} · {{ environment(e.target) }}
-            </option>
-          </select></label
+        <div class="stage-bar">
+          <strong>{{ label('发布阶段|Deployment stages') }}</strong>
+          <button v-if="steps.length < 100" class="text" type="button" @click="addStage">
+            <Plus />{{ label('添加阶段|Add stage') }}
+          </button>
+        </div>
+        <ol class="cd-path">
+          <li v-for="(step, i) in steps" :key="step.key">
+            <span>{{ i + 1 }}</span>
+            <label>
+              <select
+                v-searchable
+                v-model="step.id"
+                :aria-label="label('阶段|Stage') + ' ' + (i + 1)"
+                :name="i === steps.length - 1 ? 'environment_id' : 'prerequisite_' + i"
+                required
+              >
+                <option value="" disabled>
+                  {{
+                    step.target === 'production'
+                      ? label('选择生产环境|Select production')
+                      : step.target === 'staging' || i < steps.length - 1
+                        ? label('选择非生产环境|Select non-production')
+                        : label('选择已启用的环境|Select an enabled environment')
+                  }}
+                </option>
+                <option v-for="e in available(i)" :key="e.id" :value="e.id">
+                  {{ e.name }} · {{ environment(e.target)
+                  }}{{ e.enabled ? '' : label('（已停用）| (disabled)') }}
+                </option>
+              </select>
+            </label>
+            <div class="controls">
+              <button
+                v-if="movable(i, -1)"
+                class="icon"
+                type="button"
+                :aria-label="label('上移|Move up') + ' ' + (i + 1)"
+                @click="shift(i, -1)"
+              >
+                <ArrowUp />
+              </button>
+              <button
+                v-if="movable(i, 1)"
+                class="icon"
+                type="button"
+                :aria-label="label('下移|Move down') + ' ' + (i + 1)"
+                @click="shift(i, 1)"
+              >
+                <ArrowDown />
+              </button>
+              <button
+                v-if="steps.length > 1 || step.target"
+                class="icon"
+                type="button"
+                :aria-label="label('移除阶段|Remove stage') + ' ' + (i + 1)"
+                @click="steps.length > 1 ? steps.splice(i, 1) : (steps = [stage()])"
+              >
+                <Trash2 />
+              </button>
+            </div>
+          </li>
+        </ol>
+        <small
+          v-if="
+            steps.some(
+              (s, i) =>
+                !available(i).length || (!!s.id && !enabledTargets.some((e) => e.id === s.id)),
+            )
+          "
         >
-        <small v-if="!enabledTargets.length">{{
-          label('请先创建并启用目标环境。|Create and enable a destination first.')
+          {{ label('缺少可用的目标环境。|No matching environment is available.') }}
+          <RouterLink :to="path + '/environments'">{{ label('环境配置|Environments') }}</RouterLink>
+        </small>
+        <small v-if="steps.length > 1">{{
+          label(
+            '同一构建逐级申请、审批和部署。生产环境只能放在最后。|Request, approve and deploy the same build at each stage. Production must come last.',
+          )
         }}</small>
         <label class="enable"
           ><input type="checkbox" name="enabled" v-model="draft.enabled" />{{
@@ -369,6 +508,51 @@ onBeforeUnmount(reset)
   </Modal>
 </template>
 <style scoped>
+.stage-bar,
+.cd-path li,
+.controls {
+  display: flex;
+  align-items: center;
+}
+.stage-bar {
+  justify-content: space-between;
+}
+.cd-path {
+  padding: 0;
+  margin: 0;
+  display: grid;
+  gap: 10px;
+  list-style: none;
+}
+.cd-path li {
+  gap: 6px;
+  min-width: 0;
+}
+.cd-path li > span {
+  color: var(--link);
+  font-weight: 600;
+  min-width: 1.3em;
+}
+.cd-path label {
+  min-width: 0;
+  flex: 1;
+}
+.controls .icon {
+  width: 30px;
+  height: 34px;
+  padding: 4px;
+}
+@media (max-width: 420px) {
+  .cd-path li {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .controls {
+    grid-column: 2;
+    justify-content: flex-end;
+  }
+}
+
 .cd-list {
   --columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(104px, 0.85fr) minmax(228px, 1fr);
   --compact-columns: minmax(0, 1fr) auto;

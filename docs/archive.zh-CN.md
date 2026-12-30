@@ -4,7 +4,7 @@
 
 ## 接入仓库
 
-1.3.1 需应用数据库迁移 001 至 038，同步更新控制台、API、Worker、Job 工具链和已启用的 Git 连接器。已有 Kubernetes CI 或 Site 项目可在「流水线 → CI 流水线」新建命名流水线并选择「自由编排 · Archive CI」，项目默认模板及发布流程不变。
+先完成[数据库迁移](migrations.zh-CN.md)至 040，同步更新控制台、API、Worker、Job 工具链和已启用的 Git 连接器。已有 Kubernetes CI 或 Site 项目可在「流水线 → CI 流水线」点击「新建流水线」，选择「空白自建」「Go 测试」或「Node.js 测试」创建 Archive CI。项目默认模板及发布流程不变。
 
 流水线先继承项目源码。保存后可在画布的「源码」中独立绑定一个主仓库和最多 8 个附加仓库。Archive CI 接受任意类型的主仓库。请先按[仓库管理说明](git.zh-CN.md)测试各仓库的连接，再选择分支或标签并同步。
 
@@ -28,7 +28,7 @@ unzip -p artifact.zip artifact.bin | python3 -m json.tool
 
 ## 使用脚本生成自定义文件
 
-Archive CI 的默认流水线和「使用模板」均预置 `build`。可以只保留 `test`，也可将两者并行、串行编排，并加入通用任务。对于选中的 `build` 和 `test`，须在主仓库的 `.devops/` 下各提供一个同名脚本，扩展名从 `.sh`（Bash）、`.py`（Python 3 隔离模式）和 `.mjs`（Node.js）中选一个。例如 `.devops/build.sh` 与 `.devops/build.py` 同时存在会导致准备阶段失败。未选中的任务无需提供脚本。
+Archive CI 的默认流水线预置 `build`。Archive 项目新建命名流水线时，选择「脚本构建与测试」会依次加入 `build` 和 `test`。可以只保留 `test`，也可将两者并行、串行编排，并加入通用任务。对于选中的 `build` 和 `test`，须在主仓库的 `.devops/` 下各提供一个同名脚本，扩展名从 `.sh`（Bash）、`.py`（Python 3 隔离模式）和 `.mjs`（Node.js）中选一个。例如 `.devops/build.sh` 与 `.devops/build.py` 同时存在会导致准备阶段失败。未选中的任务无需提供脚本。
 
 这两种脚本从主仓库根目录启动，可以通过 `.sources/<别名>/` 读取附加仓库。下面是将仓库中的 `src/tool.py` 打包为单文件 Python 应用的 `.devops/build.sh` 示例，入口函数为 `tool.main`。
 
@@ -47,7 +47,7 @@ python3 -m unittest discover -s tests -v 2>&1 | tee "$DEVOPS_ARTIFACT"
 ## 输出与执行规则
 
 - 每个任务在独立的源码副本内执行。只要编排包含 `build`，归档就使用无后缀 `build` 的输出。否则，若包含 `test`，使用无后缀 `test` 的输出。任务顺序、完成时间和显示名称不改变选择。通用任务写入的文件不会进入 ZIP。
-- 可以添加 `build.2` 至 `build.99` 或 `test.2` 至 `test.99`，须同时保留对应无后缀任务。每组最多并行 3 个任务，整条流水线最多 24 个。副本运行同一脚本，可用不同的 `CI_` 参数。所有任务都必须成功，非主任务的输出不会归档，也不会传给后续任务。
+- 可以添加 `build.2` 至 `build.99` 或 `test.2` 至 `test.99`，须同时保留对应无后缀任务。每阶段最多 3 条并行分支，分支内可串联多个任务，整条流水线最多 24 个任务。副本运行同一脚本，可用不同的 `CI_` 参数。所有任务都必须成功，非主任务的输出不会归档，也不会传给后续任务。
 - 负责输出的脚本必须向环境变量 `DEVOPS_ARTIFACT` 指定的绝对路径写入一个非空普通文件，最大 1 MiB，禁止链接。目录、空文件、超限或缺失的文件会导致归档失败。Worker 按运行快照核对 ZIP 摘要、长度和 CRC。ZIP 上限 2 MiB，唯一成员固定为 `artifact.bin`，下载后按实际格式重命名。
 - 支持[项目变量](variables.zh-CN.md)、任务参数与[仓库前置检查](pipeline.zh-CN.md)。前置检查使用独立目录。请勿在脚本、变量、日志或制品中保存密钥。
 - 运行节点需要 Linux x86_64 或 arm64，并支持 Landlock ABI 4。脚本只能写入自己的工作区，无法通过 TCP 连接依赖仓库或 Job 中继。依赖应随源码提供或预装到工具链可读路径。多个任务共享 Pod 的 CPU、内存与磁盘配额，只能使用可信仓库。若隔离初始化失败，任务会停止，请检查节点内核和 Job 镜像。

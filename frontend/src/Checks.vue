@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import ListPager from './ListPager.vue'
-import type { PageTarget } from './useCursorPages'
 import { pipelineName } from './stages'
 import { usePipelineFilter } from './usePipelineFilter'
 import PipelineFilter from './PipelineFilter.vue'
@@ -90,11 +89,11 @@ function close() {
   open.value = false
   formError.value = runId.value = ''
 }
-function choose(direction: PageTarget = 'refresh') {
+function choose() {
   if (!canRun.value || busy.value) return
   open.value = true
   formError.value = runId.value = ''
-  void builds.load(direction)
+  void builds.load()
 }
 async function execute() {
   if (!open.value || !canRun.value || busy.value || !selected.value) return
@@ -275,13 +274,6 @@ onBeforeUnmount(reset)
             t('shell.runs')
           }}</RouterLink>
         </p>
-        <ListPager
-          cursor
-          :model-value="builds.pageNumber.value"
-          :pages="builds.knownPages.value"
-          @update:model-value="choose"
-          :disabled="waiting || busy"
-        />
         <small>{{
           text(
             '每次复检都会生成独立报告，原构建结果不变。',

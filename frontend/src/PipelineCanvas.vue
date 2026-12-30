@@ -16,6 +16,7 @@ import {
   Rows3,
   GitFork,
   Maximize2,
+  Move,
 } from '@lucide/vue'
 import { ApiError, explain, mutation, permits, type TaskOptions, type Project } from './api'
 import { label } from './navigation'
@@ -31,7 +32,8 @@ import {
   archiveNotice,
   stageTitle,
   pipelineName,
-  validGroups,
+  branchesFor,
+  validBranches,
   validTaskPath,
   type Pipeline,
 } from './stages'
@@ -46,15 +48,15 @@ import {
 } from './pipelineTasks'
 import PipelineTaskEditor from './PipelineTaskEditor.vue'
 import PipelineTasks from './PipelineTasks.vue'
-import PipelineSteps from './PipelineSteps.vue'
+import PipelineMove from './PipelineMove.vue'
 import PipelineSources from './PipelineSources.vue'
 import Modal from './Modal.vue'
 
 const props = defineProps<{ project: Project; pipeline: Pipeline }>()
-const emit = defineEmits<{ close: []; saved: [] }>()
-const kind = ref(props.pipeline.kind)
+const emit = defineEmits<{ close: []; restart: []; saved: [] }>()
+const kind = props.pipeline.kind
 const aliases = ref<string[]>([])
-const sourcePipeline = computed(() => ({ ...props.pipeline, kind: kind.value }))
+const original = branchesFor(props.pipeline)
 const editing = computed(() => !props.pipeline.archived && permits(props.project, 'pipeline.edit'))
 const creating = !props.pipeline.id
 const fixed = props.pipeline.id === 'default'
@@ -62,26 +64,26 @@ const name = ref('')
 const columns = ref<Column[]>([])
 const activeTask = ref('')
 const pending = ref<Column[]>()
-const switching = ref<Pipeline['kind']>()
+const moving = ref('')
 const options = ref<Record<string, TaskOptions>>({})
 const dirty = computed(
   () =>
-    kind.value !== props.pipeline.kind ||
     JSON.stringify(options.value) !== JSON.stringify(props.pipeline.task_options || {}) ||
     name.value.trim() !== (props.pipeline.name || '') ||
     columns.value.length !== props.pipeline.groups.length ||
     columns.value.some(
       (c, i) =>
         c.name.trim() !== (props.pipeline.group_names?.[i] || '') ||
-        c.tasks.join() !== props.pipeline.groups[i].join(),
+        JSON.stringify(c.branches) !== JSON.stringify(original[i]),
     ),
 )
-const count = computed(() => columns.value.reduce((n, c) => n + c.tasks.length, 0))
-const instances = computed(() => columns.value.flatMap((c) => c.tasks))
+const branches = computed(() => columns.value.map((column) => column.branches))
+const instances = computed(() => branches.value.flat(2))
+const count = computed(() => instances.value.length)
 const missing = computed(() =>
-  kind.value === 'unbound' || kind.value === 'archive'
+  kind === 'unbound' || kind === 'archive'
     ? []
-    : stageSets[kind.value].filter((key) => !instances.value.includes(key)),
+    : stageSets[kind].filter((key) => !instances.value.includes(key)),
 )
 const invalid = computed(() =>
   instances.value.filter((key) => {
@@ -97,10 +99,7 @@ const invalid = computed(() =>
 const valid = computed(
   () =>
     !invalid.value.length &&
-    validGroups(
-      kind.value,
-      columns.value.map((c) => c.tasks),
-    ) &&
+    validBranches(kind, branches.value) &&
     (fixed ||
       (name.value.trim() &&
         name.value.trim().toLowerCase() !== 'default' &&
@@ -109,7 +108,7 @@ const valid = computed(
 )
 const busy = ref(false)
 const conflict = ref(false)
-const discarding = ref(false)
+const discarding = ref<'close' | 'restart'>()
 const error = ref('')
 const feedback = ref('')
 const target = ref<Position>()
@@ -124,16 +123,20 @@ const layouts = [
 ] as const
 const layout = ref<(typeof layouts)[number]['id']>('auto')
 const compact = computed(() => width.value > 0 && width.value < 610)
+function longest(column: Column) {
+  return Math.max(...column.branches.map((lane) => lane.length))
+}
 const overflow = computed(() => {
   // Endpoints, padding and gaps are fixed. Only count real stages here.
-  const required = 184 + 110 + 36 + 46 + columns.value.length * (264 + 46)
+  const required =
+    184 + 110 + 36 + 46 + columns.value.reduce((sum, c) => sum + 32 + longest(c) * 254 + 46, 0)
   return width.value > 0 && required > width.value
 })
 const vertical = computed(
   () => compact.value || layout.value === 'vertical' || (layout.value === 'auto' && overflow.value),
 )
 const parallelStages = computed(
-  () => columns.value.filter((column) => column.tasks.length > 1).length,
+  () => columns.value.filter((column) => column.branches.length > 1).length,
 )
 let observer: ResizeObserver | undefined
 onMounted(() => {
@@ -150,48 +153,22 @@ const submit = mutation()
 let disposed = false
 function reset() {
   closeTask()
-  kind.value = props.pipeline.kind
   options.value = { ...props.pipeline.task_options }
   name.value = props.pipeline.name
-  columns.value = props.pipeline.groups.map((tasks, i) => ({
-    tasks: [...tasks],
+  columns.value = original.map((lanes, i) => ({
+    branches: lanes.map((lane) => [...lane]),
     name: props.pipeline.group_names?.[i] || '',
   }))
   error.value = feedback.value = ''
   target.value = undefined
 }
 reset()
-function requestKind(event: Event) {
-  const select = event.target as HTMLSelectElement
-  const next = select.value === 'archive' ? 'archive' : props.pipeline.kind
-  select.value = kind.value
-  if (next === kind.value) return
-  switching.value = next
-  if (instances.value.every((id) => Object.hasOwn(atomicPaths, taskType(id)))) changeKind()
+function close(action: 'restart' | 'close' = 'close') {
+  if (editing.value && dirty.value) discarding.value = action
+  else exit(action)
 }
-function changeKind() {
-  if (!creating || !switching.value || busy.value) return
-  kind.value = switching.value
-  switching.value = undefined
-  columns.value = columns.value
-    .map((column) => ({
-      ...column,
-      tasks: column.tasks.filter((id) => Object.hasOwn(atomicPaths, taskType(id))),
-    }))
-    .filter((column) => column.tasks.length)
-  for (const id of Object.keys(options.value))
-    if (!instances.value.includes(id)) delete options.value[id]
-  error.value = feedback.value = ''
-}
-function addTemplate() {
-  if (kind.value !== 'unbound' && !columns.value.length)
-    columns.value = (kind.value === 'archive' ? ['build'] : stageSets[kind.value]).map((task) => ({
-      name: '',
-      tasks: [task],
-    }))
-}
-function close() {
-  if (editing.value && dirty.value) discarding.value = true
+function exit(action: 'restart' | 'close') {
+  if (action === 'restart') emit('restart')
   else emit('close')
 }
 function configure(key: string) {
@@ -206,14 +183,18 @@ function reveal(key: string) {
     scroll.value?.querySelector<HTMLElement>('[data-stage="' + key + '"]')?.focus(),
   )
 }
-function copyTask(key: string, index: number) {
+function copyTask(key: string, index: number, branch: number, offset: number) {
   if (!editing.value || busy.value || count.value >= maxTasks) return
   const id = nextTask(columns.value, taskType(key))
-  const parallel = columns.value[index].tasks.length < 3
-  const next = placeTask(kind.value, columns.value, id, {
-    index: parallel ? index : index + 1,
-    parallel,
-  })
+  // Prefer another lane for single tasks. A chain copy keeps the original prerequisites.
+  const lanes = columns.value[index].branches
+  const parallel = lanes.length < 3 && lanes[branch].length === 1
+  const next = placeTask(
+    kind,
+    columns.value,
+    id,
+    parallel ? { index, mode: 'parallel' } : { index, mode: 'serial', branch, offset: offset + 1 },
+  )
   update(next)
   if (!next) return
   const original = options.value[key]
@@ -250,9 +231,9 @@ function remove(task: string) {
 function update(next?: Column[]) {
   if (!next) {
     feedback.value =
-      kind.value === 'site'
-        ? '站点打包必须在浏览器测试之前，且每个阶段最多 3 个任务。|Bundle before browser tests. A stage supports up to 3 tasks.'
-        : '请移动到不同位置，每个阶段最多 3 个任务。|Choose another position. A stage supports up to 3 tasks.'
+      kind === 'site'
+        ? '站点打包必须在浏览器测试之前，且每个阶段最多 3 条并行分支。|Bundle before browser tests. A stage supports up to 3 parallel branches.'
+        : '请移动到不同位置，每个阶段最多 3 条并行分支。|Choose another position. A stage supports up to 3 parallel branches.'
     return
   }
   columns.value = next
@@ -260,7 +241,7 @@ function update(next?: Column[]) {
 }
 function choose(key: string) {
   if (!target.value) return
-  const next = placeTask(kind.value, columns.value, key, target.value)
+  const next = placeTask(kind, columns.value, key, target.value)
   target.value = undefined
   if (next && Object.hasOwn(atomicPaths, taskType(key))) {
     pending.value = next
@@ -270,15 +251,24 @@ function choose(key: string) {
     if (next) reveal(key)
   }
 }
-function candidate(index: number, parallel: boolean) {
+function moveTask(position: Position) {
+  if (!editing.value || busy.value || !moving.value) return
+  const key = moving.value
+  const next = placeTask(kind, columns.value, key, position)
+  update(next)
+  moving.value = ''
+  if (next) reveal(key)
+}
+function candidate(position: Position) {
   const from = dragging.value
-  if (!from) return
-  if (from.task) return placeTask(kind.value, columns.value, from.task, { index, parallel })
+  if (!from || !editing.value || busy.value) return
+  if (from.task) return placeTask(kind, columns.value, from.task, position)
+  const { index, mode } = position
   return moveColumn(
-    kind.value,
+    kind,
     columns.value,
     from.column,
-    parallel || index <= from.column ? index : index - 1,
+    mode !== 'stage' || index <= from.column ? index : index - 1,
   )
 }
 function start(event: DragEvent, column: number, task?: string) {
@@ -292,19 +282,24 @@ function start(event: DragEvent, column: number, task?: string) {
     event.dataTransfer.setData('text/plain', task || String(column))
   }
 }
-function hover(event: DragEvent, index: number, parallel: boolean) {
+function hover(event: DragEvent, position: Position) {
   if (!dragging.value) return
   event.preventDefault()
-  const allowed = !!candidate(index, parallel)
-  hovered.value = allowed ? (parallel ? 'group' : 'slot') + index : ''
+  const allowed = !!candidate(position)
+  const { mode, index } = position
+  hovered.value = !allowed
+    ? ''
+    : mode === 'serial' && dragging.value.task
+      ? 'after-' + columns.value[index].branches[position.branch][position.offset - 1]
+      : (mode === 'stage' ? 'slot' : 'group') + index
   if (event.dataTransfer) event.dataTransfer.dropEffect = allowed ? 'move' : 'none'
 }
 function stop() {
   dragging.value = undefined
   hovered.value = ''
 }
-function drop(index: number, parallel: boolean) {
-  if (dragging.value) update(candidate(index, parallel))
+function drop(position: Position) {
+  if (dragging.value) update(candidate(position))
   stop()
 }
 async function save() {
@@ -313,9 +308,12 @@ async function save() {
   const path = fixed
     ? base + '/pipeline'
     : base + '/pipelines' + (creating ? '' : '/' + props.pipeline.id)
-  const groups = columns.value.map((c) => c.tasks)
+  const groups = branches.value.map((stage) => stage.flat())
   const body = {
-    ...(creating && kind.value !== props.pipeline.kind ? { kind: kind.value } : {}),
+    ...(creating ? { kind } : {}),
+    ...(branches.value.some((stage) => stage.some((lane) => lane.length > 1))
+      ? { branches: branches.value }
+      : {}),
     ...(creating ? {} : { version: props.pipeline.version }),
     ...(fixed ? {} : { name: name.value.trim() }),
     ...(Object.keys(options.value).length || props.pipeline.task_options
@@ -363,7 +361,7 @@ onBeforeUnmount(() => {
 <template>
   <section class="pipeline-editor" :aria-busy="busy">
     <div class="bar">
-      <button class="text back" :disabled="busy" @click="close">
+      <button class="text back" :disabled="busy" @click="close()">
         <ArrowLeft />{{ label('流水线列表|Pipelines') }}
       </button>
       <h2>
@@ -403,16 +401,15 @@ onBeforeUnmount(() => {
             maxlength="64"
             :placeholder="label('例如：主分支 CI|Example: Main branch CI')"
         /></label>
-        <label v-if="creating && pipeline.kind !== 'archive' && pipeline.kind !== 'unbound'">
-          {{ label('模板|Template') }}
-          <select v-searchable name="kind" :value="kind" :disabled="busy" @change="requestKind">
-            <option :value="pipeline.kind">
-              {{ templateNames[pipeline.kind] }} · {{ label('可发布|Deployable') }}
-            </option>
-            <option value="archive">{{ label('自由编排|Custom') }} · Archive CI</option>
-          </select>
-        </label>
-        <span v-else-if="kind !== 'unbound'" class="badge">{{ templateNames[kind] }}</span>
+        <span v-if="kind !== 'unbound'" class="badge">{{ templateNames[kind] }}</span>
+        <button
+          v-if="creating && editing"
+          class="text reselect"
+          :disabled="busy"
+          @click="close('restart')"
+        >
+          {{ label('重选模板|Change template') }}
+        </button>
         <small v-if="!creating">{{ label('版本 |Version ') }}{{ pipeline.version }}</small>
         <div
           v-if="!compact"
@@ -468,13 +465,10 @@ onBeforeUnmount(() => {
         <span v-if="columns.length || !editing">{{
           label(
             editing && !compact
-              ? '拖动调整顺序，拖入同一阶段并行执行，双击任务编辑。|Drag to reorder or group tasks in parallel. Double-click to edit.'
-              : '阶段依次执行，同阶段的任务并行执行。|Stages run in sequence. Tasks in each stage run in parallel.',
+              ? '拖至任务卡并行，拖至卡片后的 + 串联，双击任务编辑。|Drop on a task to run in parallel or on its + to run next. Double-click to edit.'
+              : '同阶段分支并行，分支内依次执行。|Branches run in parallel. Tasks in each branch run in sequence.',
           )
         }}</span>
-        <button v-if="editing && !columns.length" :disabled="busy" @click="addTemplate">
-          {{ label('使用模板|Use template') }}
-        </button>
       </div>
       <div
         class="flow-scroll"
@@ -483,18 +477,13 @@ onBeforeUnmount(() => {
         :aria-label="label('流水线画布|Pipeline canvas')"
       >
         <div class="flow" :class="{ vertical }" @dragend="stop">
-          <PipelineSources
-            :project
-            :pipeline="sourcePipeline"
-            :vertical
-            @aliases="aliases = $event"
-          />
+          <PipelineSources :project :pipeline :vertical @aliases="aliases = $event" />
           <template v-for="i in columns.length + 1" :key="i">
             <div
               class="slot"
               :class="{ over: hovered === 'slot' + (i - 1), first: !columns.length && editing }"
-              @dragover="hover($event, i - 1, false)"
-              @drop.prevent="drop(i - 1, false)"
+              @dragover="hover($event, { index: i - 1, mode: 'stage' })"
+              @drop.prevent="drop({ index: i - 1, mode: 'stage' })"
             >
               <button
                 v-if="editing"
@@ -502,7 +491,7 @@ onBeforeUnmount(() => {
                 class="add-stage"
                 :title="label('插入阶段|Insert stage')"
                 :aria-label="label('插入阶段 |Insert stage ') + i"
-                @click="target = { index: i - 1, parallel: false }"
+                @click="target = { index: i - 1, mode: 'stage' }"
               >
                 <Plus /><span v-if="!columns.length">{{ label('添加任务|Add task') }}</span>
               </button>
@@ -510,10 +499,10 @@ onBeforeUnmount(() => {
             <div
               v-if="i <= columns.length"
               class="stage-column"
-              :style="{ '--branches': columns[i - 1].tasks.length }"
+              :style="{ '--longest': longest(columns[i - 1]) }"
               :class="{ over: hovered === 'group' + (i - 1) }"
-              @dragover="hover($event, i - 1, true)"
-              @drop.prevent="drop(i - 1, true)"
+              @dragover="hover($event, { index: i - 1, mode: 'parallel' })"
+              @drop.prevent="drop({ index: i - 1, mode: 'parallel' })"
             >
               <div
                 class="stage-head"
@@ -531,78 +520,134 @@ onBeforeUnmount(() => {
                   :disabled="busy"
                 />
                 <strong v-else>{{ stageTitle(i - 1, columns[i - 1].name) }}</strong>
-                <span v-if="columns[i - 1].tasks.length > 1" class="parallel">
-                  <GitFork />{{ label('并行|Parallel') }} ×{{ columns[i - 1].tasks.length }}
+                <span v-if="columns[i - 1].branches.length > 1" class="parallel">
+                  <GitFork />{{ label('并行|Parallel') }} ×{{ columns[i - 1].branches.length }}
                 </span>
                 <Pencil v-else-if="editing" />
               </div>
               <div class="branching">
                 <div
-                  class="task"
-                  :class="{ invalid: invalid.includes(key) }"
-                  v-for="key in columns[i - 1].tasks"
-                  :key="key"
-                  :data-stage="key"
-                  tabindex="0"
+                  v-for="(lane, branch) in columns[i - 1].branches"
+                  :key="branch"
+                  class="pipeline-branch"
+                  :data-branch="branch"
                   role="group"
-                  :aria-label="taskName(key, options)"
-                  @dblclick="configure(key)"
-                  @keydown.enter.self.prevent="configure(key)"
-                  @keydown.space.self.prevent="configure(key)"
-                  :draggable="editing && !busy"
-                  @dragstart.stop="start($event, i - 1, key)"
+                  :aria-label="label('分支 |Branch ') + (branch + 1)"
                 >
-                  <component :is="tasks[taskType(key)]?.icon" />
-                  <span class="task-label" :title="taskName(key, options)">
-                    <span>{{ taskName(key, options) }}</span>
-                    <small v-if="atomicPaths[taskType(key)]" :title="taskSource(key)">{{
-                      taskSource(key)
-                    }}</small>
-                    <small v-else
-                      >{{ key
-                      }}<template v-if="options[key]">
-                        · {{ options[key].timeout_seconds }} s ·
-                        {{ Object.keys(options[key].parameters || {}).length }}
-                        {{ label('参数|params') }}</template
-                      ></small
-                    >
+                  <span v-if="columns[i - 1].branches.length > 1" class="branch-name">
+                    {{ label('分支 |Branch ') }}{{ branch + 1 }}
                   </span>
-                  <button
-                    class="icon edit-task"
-                    type="button"
-                    :aria-label="
-                      label(editing ? '编辑任务 |Edit task ' : '任务详情 |Task details ') +
-                      taskName(key, options)
-                    "
-                    aria-haspopup="dialog"
-                    :disabled="busy"
-                    @click.stop="configure(key)"
-                    @dblclick.stop
-                  >
-                    <Pencil v-if="editing" /><span v-else>…</span>
-                  </button>
-                  <button
-                    v-if="editing"
-                    class="icon copy-task"
-                    type="button"
-                    :title="label('复制任务配置|Duplicate task with settings')"
-                    :aria-label="label('复制 |Duplicate ') + taskName(key, options)"
-                    :disabled="busy || count >= maxTasks"
-                    @click.stop="copyTask(key, i - 1)"
-                    @dblclick.stop
-                  >
-                    <Copy />
-                  </button>
-                  <button
-                    v-if="editing"
-                    class="icon remove"
-                    :aria-label="label('移除 |Remove ') + taskName(key, options)"
-                    :disabled="busy"
-                    @click.stop="remove(key)"
-                    @dblclick.stop
-                  >
-                    <Trash2 />
-                  </button>
+                  <div class="chain">
+                    <div class="branch-step" v-for="(key, offset) in lane" :key="key">
+                      <div
+                        class="task"
+                        :class="{ invalid: invalid.includes(key) }"
+                        :data-stage="key"
+                        tabindex="0"
+                        role="group"
+                        :aria-label="taskName(key, options)"
+                        @dblclick="configure(key)"
+                        @keydown.enter.self.prevent="configure(key)"
+                        @keydown.space.self.prevent="configure(key)"
+                        :draggable="editing && !busy"
+                        @dragstart.stop="start($event, i - 1, key)"
+                      >
+                        <component :is="tasks[taskType(key)]?.icon" />
+                        <span class="task-label" :title="taskName(key, options)">
+                          <span>{{ taskName(key, options) }}</span>
+                          <small v-if="atomicPaths[taskType(key)]" :title="taskSource(key)">{{
+                            taskSource(key)
+                          }}</small>
+                          <small v-else
+                            >{{ key
+                            }}<template v-if="options[key]">
+                              · {{ options[key].timeout_seconds }} s ·
+                              {{ Object.keys(options[key].parameters || {}).length }}
+                              {{ label('参数|params') }}</template
+                            ></small
+                          >
+                        </span>
+                        <button
+                          class="icon edit-task"
+                          type="button"
+                          :aria-label="
+                            label(editing ? '编辑任务 |Edit task ' : '任务详情 |Task details ') +
+                            taskName(key, options)
+                          "
+                          aria-haspopup="dialog"
+                          :disabled="busy"
+                          @click.stop="configure(key)"
+                          @dblclick.stop
+                        >
+                          <Pencil v-if="editing" /><span v-else>…</span>
+                        </button>
+                        <button
+                          v-if="editing"
+                          class="icon copy-task"
+                          type="button"
+                          :title="label('复制任务配置|Duplicate task with settings')"
+                          :aria-label="label('复制 |Duplicate ') + taskName(key, options)"
+                          :disabled="busy || count >= maxTasks"
+                          @click.stop="copyTask(key, i - 1, branch, offset)"
+                          @dblclick.stop
+                        >
+                          <Copy />
+                        </button>
+                        <button
+                          v-if="editing && count > 1"
+                          type="button"
+                          class="icon move-task"
+                          :title="label('移动任务|Move task')"
+                          :aria-label="label('移动任务 |Move task ') + taskName(key, options)"
+                          :disabled="busy"
+                          aria-haspopup="dialog"
+                          @click.stop="moving = key"
+                          @dblclick.stop
+                        >
+                          <Move />
+                        </button>
+                        <button
+                          v-if="editing"
+                          class="icon remove"
+                          :aria-label="label('移除 |Remove ') + taskName(key, options)"
+                          :disabled="busy"
+                          @click.stop="remove(key)"
+                          @dblclick.stop
+                        >
+                          <Trash2 />
+                        </button>
+                      </div>
+                      <button
+                        v-if="editing"
+                        class="add-serial"
+                        :class="{ over: hovered === 'after-' + key }"
+                        type="button"
+                        :aria-label="
+                          label('添加串行任务，接在 |Add task after ') + taskName(key, options)
+                        "
+                        :title="label('添加串行任务|Add sequential task')"
+                        aria-haspopup="dialog"
+                        :disabled="busy || (count >= maxTasks && !dragging?.task)"
+                        @dragover.stop="
+                          hover($event, {
+                            index: i - 1,
+                            mode: 'serial',
+                            branch,
+                            offset: offset + 1,
+                          })
+                        "
+                        @drop.prevent.stop="
+                          drop({ index: i - 1, mode: 'serial', branch, offset: offset + 1 })
+                        "
+                        @click="
+                          target = { index: i - 1, mode: 'serial', branch, offset: offset + 1 }
+                        "
+                      >
+                        <Plus />
+                      </button>
+                      <ArrowRight v-if="offset < lane.length - 1" class="next-task" />
+                    </div>
+                  </div>
                 </div>
               </div>
               <div v-if="editing" class="column-actions">
@@ -619,10 +664,10 @@ onBeforeUnmount(() => {
                 </button>
                 <button
                   class="text add-parallel"
-                  :disabled="busy || count >= maxTasks || columns[i - 1].tasks.length >= 3"
-                  @click="target = { index: i - 1, parallel: true }"
+                  :disabled="busy || count >= maxTasks || columns[i - 1].branches.length >= 3"
+                  @click="target = { index: i - 1, mode: 'parallel' }"
                 >
-                  <Plus />{{ label('并行任务|Parallel task') }}
+                  <Plus />{{ label('并行分支|Parallel branch') }}
                 </button>
                 <button
                   class="icon"
@@ -670,7 +715,15 @@ onBeforeUnmount(() => {
     <p v-if="feedback" class="error" role="alert">{{ label(feedback) }}</p>
     <p v-if="error" class="error" role="alert">{{ translateError(error) }}</p>
     <button v-if="conflict" @click="$emit('close')">{{ label('重新加载列表|Reload list') }}</button>
-    <PipelineSteps v-if="instances.length" :kind :stages="instances" />
+    <PipelineMove
+      v-if="moving && editing"
+      :task="moving"
+      :columns
+      :kind
+      :options
+      @move="moveTask"
+      @close="moving = ''"
+    />
     <PipelineTaskEditor
       v-if="activeTask"
       :task="activeTask"
@@ -691,35 +744,16 @@ onBeforeUnmount(() => {
       @choose="choose"
     />
     <Modal
-      v-if="switching"
-      :title="label('切换流水线模板？|Switch pipeline template?')"
-      :busy="false"
-      error=""
-      @close="switching = undefined"
-    >
-      <p>
-        {{
-          label(
-            '将保留通用任务和参数，并移除当前模板专属任务。|Shared tasks and their settings will be kept. Tasks specific to the current template will be removed.',
-          )
-        }}
-      </p>
-      <div class="actions">
-        <button @click="switching = undefined">{{ label('取消|Cancel') }}</button>
-        <button class="primary" @click="changeKind">{{ label('确认切换|Switch template') }}</button>
-      </div>
-    </Modal>
-    <Modal
       v-if="discarding"
       :title="label('放弃未保存的编排？|Discard unsaved changes?')"
       :busy="false"
       error=""
-      @close="discarding = false"
+      @close="discarding = undefined"
     >
       <div class="actions">
-        <button @click="discarding = false">{{ label('继续编辑|Keep editing') }}</button><button
+        <button @click="discarding = undefined">{{ label('继续编辑|Keep editing') }}</button><button
           class="destructive"
-          @click="$emit('close')"
+          @click="exit(discarding)"
         >
           {{ label('放弃修改|Discard') }}
         </button>
@@ -762,10 +796,6 @@ onBeforeUnmount(() => {
 }
 .config label:has(input) {
   width: min(290px, 100%);
-}
-.config select {
-  width: auto;
-  min-height: 37px;
 }
 .hint,
 .summary {
@@ -877,7 +907,7 @@ onBeforeUnmount(() => {
   color: var(--link);
 }
 .stage-column {
-  width: 264px;
+  width: calc(32px + var(--longest) * 254px);
   min-width: 0;
 }
 .stage-column.over {
@@ -939,20 +969,61 @@ onBeforeUnmount(() => {
   cursor: grab;
 }
 .branching {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 10px;
-  padding: 14px;
-  position: relative;
+  padding: 0 12px;
 }
-.branching:has(.task + .task)::before {
-  content: '';
-  position: absolute;
-  inset: 38px 5px;
-  border-inline: 1px solid var(--line);
+.pipeline-branch {
+  min-width: 0;
+  padding: 10px 0;
+}
+.pipeline-branch + .pipeline-branch {
+  border-top: 1px dashed var(--line);
+}
+.branch-name {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  margin-bottom: 5px;
+}
+.chain {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: repeat(var(--longest), minmax(0, 1fr));
+  align-items: stretch;
+  row-gap: 6px;
+}
+.branch-step {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.next-task {
+  color: var(--muted);
+  width: 14px;
+  margin-right: 3px;
+}
+.add-serial {
+  flex: none;
+  padding: 0;
+  width: 24px;
+  min-height: 24px;
+  border-radius: 50%;
+  color: var(--link);
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.add-serial svg {
+  width: 15px;
+  height: 15px;
+}
+.add-serial.over,
+.add-serial:hover:enabled {
+  border-color: var(--accent);
+  background: var(--active);
 }
 .task {
-  position: relative;
+  flex: 1;
+  align-self: stretch;
   min-width: 0;
   background: var(--surface);
   border: 1px solid var(--line);
@@ -961,20 +1032,6 @@ onBeforeUnmount(() => {
   padding: 6px 4px 6px 10px;
   font-size: 13px;
   font-weight: 550;
-}
-.task::before,
-.task::after {
-  content: '';
-  position: absolute;
-  width: 10px;
-  top: 50%;
-  border-top: 1px solid var(--line);
-}
-.task::before {
-  right: 100%;
-}
-.task::after {
-  left: 100%;
 }
 .task:hover {
   border-color: var(--accent);
@@ -1001,11 +1058,13 @@ onBeforeUnmount(() => {
 .task.invalid {
   border-color: light-dark(#b62639, #ff8896);
 }
+.move-task,
 .copy-task,
 .remove,
 .edit-task {
   color: var(--muted);
 }
+.move-task:hover,
 .copy-task:hover,
 .edit-task:hover {
   color: var(--link);
@@ -1151,62 +1210,75 @@ onBeforeUnmount(() => {
 .vertical .column-actions .icon svg {
   transform: rotate(90deg);
 }
-@container flow (min-width:800px) {
-  .vertical .branching {
-    grid-template-columns: repeat(var(--branches), minmax(0, 1fr));
-    padding: 10px;
-  }
-  .vertical .task::before,
-  .vertical .task::after,
-  .vertical .branching::before {
-    display: none;
-  }
-  .vertical .stage-column {
-    display: grid;
-    grid-template-columns: minmax(140px, 18%) minmax(0, 1fr) auto;
-    align-items: stretch;
-    overflow: hidden;
-  }
-  .vertical .stage-head {
-    flex-wrap: wrap;
-    align-content: center;
-    padding: 8px;
-    border-radius: 0;
-    border-right: 1px solid var(--line);
-    min-width: 0;
-  }
-  .vertical .parallel {
-    flex-basis: 100%;
-    padding-left: 20px;
-  }
-  .vertical .column-actions {
-    padding: 6px;
-    justify-content: center;
-  }
-  .vertical .column-actions .icon {
-    padding: 4px;
-  }
-  .vertical .task {
-    flex-wrap: wrap;
-  }
-  .vertical .task-label {
-    flex-basis: calc(100% - 125px);
-    min-width: min(98px, calc(100% - 26px));
-  }
-  .vertical .edit-task {
-    margin-left: auto;
-  }
+.vertical .chain {
+  grid-template-columns: repeat(
+    auto-fill,
+    minmax(min(100%, max(244px, calc(100% / var(--longest)))), 1fr)
+  );
 }
-@container flow (min-width: 610px) and (max-width:799px) {
+@container flow (min-width:610px) {
   .vertical .stage-column {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
   }
   .vertical .stage-head {
-    grid-column: 1/-1;
+    border-top-right-radius: 0;
+    min-width: 0;
   }
   .vertical .column-actions {
-    padding: 6px;
+    grid-area: 1 / 2;
+    padding: 4px 6px;
+    border-top-right-radius: 11px;
+    background: var(--subtle);
+  }
+  .vertical .branching {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+  .vertical .pipeline-branch:has(.branch-name) {
+    display: grid;
+    align-items: center;
+    grid-template-columns: 62px minmax(0, 1fr);
+  }
+  .vertical .branch-name {
+    margin: 0;
+  }
+}
+@container flow (max-width:609px) {
+  .vertical .chain {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .next-task {
+    transform: rotate(90deg);
+    position: absolute;
+    bottom: -11px;
+    left: 50%;
+  }
+  .branch-step {
+    position: relative;
+  }
+  .branch-step + .branch-step {
+    margin-top: 9px;
+  }
+}
+@container flow (max-width:375px) {
+  .branching {
+    padding-inline: 7px;
+  }
+  .stage-head {
+    flex-wrap: wrap;
+  }
+  .task {
+    flex-wrap: wrap;
+  }
+  .task-label {
+    min-width: calc(100% - 26px);
+  }
+  .edit-task {
+    margin-left: auto;
+  }
+  .add-parallel {
+    white-space: normal;
   }
 }
 @media (max-width: 600px) {
@@ -1216,8 +1288,7 @@ onBeforeUnmount(() => {
     padding: 10px;
   }
   .config label,
-  .config label:has(input),
-  .config select {
+  .config label:has(input) {
     width: 100%;
     min-width: 0;
   }

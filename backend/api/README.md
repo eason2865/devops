@@ -34,7 +34,7 @@ Project settings writes are console-only. When `builds_paused` is true, new run 
 
 Use `q` on the runs collection to search across pages by run ID, pipeline, source, template or digest. Use `view=artifacts` on the runs collection to page over successful builds with an artifact. Use `view=release` for release candidates whose latest check passed. Archive builds are excluded. Release rows include `check_status`. A failed or missing check blocks a new request, approval, staging download or successful deployment report. A rollback or failure report remains possible. Deployment keys are unique per project and persist beyond the general request cache. Retry with the original identity.
 
-Before mutating a production target, persist a random operation ID and reserve the approved release with `POST /projects/{id}/releases/{release_id}/claim`. The publisher needs `deployments.report` and an OpenAPI rule allowing this path. Send the approved image and a stable target fingerprint. Retrying the same claim rechecks eligibility, even with the original HTTP key. Use `{operation_id}-{action}-{status}` as the production receipt key. The [production driver](../../docs/production.zh-CN.md) implements recovery for interrupted upgrades.
+Before mutating a production target, persist a random operation ID and reserve the approved release with `POST /openapi/projects/{id}/releases/{release_id}/claim`. The publisher needs `deployments.report` and an OpenAPI rule allowing this path. Send the approved image and a stable target fingerprint. Retrying the same claim rechecks eligibility, even with the original HTTP key. Use `{operation_id}-{action}-{status}` as the production receipt key. The [production driver](../../docs/production.zh-CN.md) implements recovery for interrupted upgrades.
 
 ## Pipelines and sources
 
@@ -68,7 +68,21 @@ On a project with a bound source, use `POST /openapi/projects/{id}/pipelines` to
 }
 ```
 
-Groups run in order with up to three tasks in parallel. A pipeline can have up to 24 task instances. Use suffixes such as `shell.2` for additional instances and retain the unsuffixed task. Key `task_options` by the complete instance ID. Keep credentials out of task parameters.
+Stages run in order. Each stage can have up to three parallel branches. Each branch runs its tasks in sequence and can advance while another branch is still running. The next stage waits for all branches to succeed. A pipeline can have up to 24 task instances. Use suffixes such as `shell.2` for additional instances and retain the unsuffixed task. Key `task_options` by the complete instance ID. Keep credentials out of task parameters.
+
+Use `branches` to specify a list of stages, each containing a list of serial task sequences. In this Site example, the browser check can start as soon as the bundle is ready, independently of the unit tests.
+
+```json
+{
+  "name": "Test and preview",
+  "kind": "site",
+  "stages": ["unit", "unit.2", "bundle", "browser"],
+  "groups": [["unit", "unit.2", "bundle", "browser"]],
+  "branches": [[["unit", "unit.2"], ["bundle", "browser"]]]
+}
+```
+
+Flattening each stage's branches in order must produce its `groups` entry. The server can derive `groups` when only `branches` and `stages` are provided. Without `branches`, each task in a group runs independently. Omitting both fields gives one task per stage. If a bundle and a browser check share a stage, all bundle and browser tasks in that stage must be on the same branch, with bundles first. To preserve serial dependencies, send the saved `branches` when updating a pipeline. Responses omit it when all branches contain a single task. Runs and reruns keep the topology of the original build.
 
 | Task | Path relative to the selected checkout |
 | --- | --- |
@@ -88,6 +102,44 @@ These operations require a browser session. The MCP export excludes repository m
 - Probe each enabled repository, then submit `POST /api/projects/{id}/repositories/{repository_id}/sync` with the primary repository's `version`, `ref`, `commit`, the target `pipeline_id` and a complete `extra_sources` list. Send the original `binding_sha` in double quotes in `If-Match`, using `If-Match: ""` when no explicit binding exists. A concurrent replacement returns `409 source_changed`. Older clients may omit this header and will only detect target changes after enqueueing. Each of up to eight entries contains `repository_id`, `alias`, `ref` and `commit`. All repository IDs and aliases must be unique. Pass `[]` to remove all auxiliary repositories. An existing multi-repository binding requires an explicit list. A 202 response queues the request. Check the primary row's `state` and `error`. The old binding stays in effect until the new snapshot is published.
 - Restore inheritance with `DELETE /api/projects/{id}/pipelines/{pipeline_id}/source`. Send the current `binding.archive_sha` in a quoted header such as `If-Match: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`. A successful request returns 204. On `409 source_busy`, wait for the affected build or sync to finish. On `409 source_changed`, refresh the binding before retrying. The default source must support the current pipeline type and its task aliases.
 
-### Delivery
+### Environments and CD pipelines
 
-Named CD pipelines target environments. Release creation selects a checked build independently of its CI pipeline. For a named production CD pipeline, list eligible operator permits with `GET /openapi/projects/{id}/cd_pipelines/{cd_id}/images` and choose an authorized digest instead of a build. See [production releases](../../docs/production.zh-CN.md). Remote Git management and project variable editing require a console session. Cluster inventory and service telemetry are console-only. By default, Kubeconfig imports retain only the context name. The console can also use the project's `resources/kubeconfig_key` public key to encrypt selected credentials before upload. Only an authorized operator with an approved production release can fetch the encrypted payload from `GET /openapi/projects/{id}/releases/{release_id}/kubeconfig/download`. The private key stays on the deployment host. This download is excluded from the MCP export.
+Read `GET /openapi/projects/{id}/environments` to select environments by ID. Only the console can create or edit environments. The immutable `target` determines the deployment channel. Set `category` to `development`, `test`, `integration`, `uat` or `staging` for the staging channel, or `production` for the production channel. Both channels accept custom labels of 1–32 characters. Omitting the category on create or update uses the target as the label. Disable every CD pipeline that uses an environment before editing it.
+
+Use `POST /openapi/projects/{id}/cd_pipelines` to define an ordered path. For example, this pipeline goes through environments 12 and 18 before reaching 21.
+
+```json
+{
+  "name": "Integration to production",
+  "prerequisite_ids": ["12", "18"],
+  "environment_id": "21",
+  "enabled": true
+}
+```
+
+The final `environment_id` is required. Up to 99 distinct staging environments may precede it. The final ID cannot also be a prerequisite. Omit `prerequisite_ids` to create a single-environment pipeline. For `PATCH /openapi/projects/{id}/cd_pipelines/{cd_id}`, include the current `version`. Omitting the list preserves existing prerequisites. Sending `[]` clears them. A new CD version requires fresh deployment evidence.
+
+### Promote a build
+
+1. Select a ready pipeline from `GET /openapi/projects/{id}/cd_pipelines`. Its `destinations` list contains every environment in order. The top-level environment fields describe the final destination.
+2. Choose a checked build from any CI pipeline in the project. Submit one request to `POST /openapi/projects/{id}/releases` per destination. Copy the pipeline's `id` and `version` into `cd_id` and `cd_version`, then set `environment_id`, `environment_version` and `target` from the selected destination. Omitting `environment_id` selects the final destination and still checks all prerequisites. This request starts at environment 12.
+
+   ```json
+   {
+     "run_id": "45",
+     "cd_id": "7",
+     "cd_version": "3",
+     "environment_id": "12",
+     "environment_version": "2",
+     "target": "staging",
+     "reason": "Verify integration before user acceptance"
+   }
+   ```
+
+3. Complete approval, deployment and successful reporting for each environment before requesting the next one. Use the same build and CD version throughout. For production, supply the registered image digest and follow the [production claim procedure](../../docs/production.zh-CN.md). If a prior deployment is missing, rolled back, replaced or out of order, the next request returns `409 promotion_required`. Restore the earlier deployment and repeat subsequent steps in order. Release and deployment records preserve the complete path in `cd_path` when available.
+
+Operator-authorized external images are available only for a named CD pipeline with a single production Kubernetes environment. List eligible permits with `GET /openapi/projects/{id}/cd_pipelines/{cd_id}/images`. Use `source: external`, the selected `permit_id` and authorized image, and omit `run_id`.
+
+### Deployment credentials
+
+Remote Git management and project variable editing require a console session. Cluster inventory and service telemetry are console-only. By default, Kubeconfig imports retain only the context name. The console can also use the project's `resources/kubeconfig_key` public key to encrypt selected credentials before upload. Only an authorized operator with an approved production release can fetch the encrypted payload from `GET /openapi/projects/{id}/releases/{release_id}/kubeconfig/download`. The private key stays on the deployment host. This download is excluded from the MCP export.

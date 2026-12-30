@@ -74,6 +74,40 @@ def validate_target(task, item, extras):
             and path.endswith(SCRIPTS.get(kind, '')), 'Invalid repository task path or file extension')
 
 
+def execution_plan(job, stages):
+    groups = job.get('groups', [[task] for task in stages])
+    require(isinstance(groups, list)
+            and all(isinstance(group, list) and group for group in groups)
+            and [task for group in groups for task in group] == stages,
+            'Task groups must match the execution order')
+    if 'branches' not in job:
+        # Legacy groups run every node concurrently.
+        plan = [[[task] for task in group] for group in groups]
+    else:
+        plan = job['branches']
+    require(isinstance(plan, list) and len(plan) == len(groups),
+            'Expected one branch plan per group')
+    bundles, browsers = [], []
+    for index, (phase, group) in enumerate(zip(plan, groups)):
+        require(isinstance(phase, list) and 1 <= len(phase) <= 3
+                and all(isinstance(branch, list) and branch for branch in phase)
+                and [task for branch in phase for task in branch] == group,
+                'Expected one to three serial branches matching each group')
+        for lane, branch in enumerate(phase):
+            for pos, task in enumerate(branch):
+                kind = task.partition('.')[0]
+                if kind == 'bundle':
+                    bundles.append((index, lane, pos))
+                elif kind == 'browser':
+                    browsers.append((index, lane, pos))
+    # Distinct branches of the same phase have no order, regardless of how
+    # the canvas or the flattened task list happens to display them.
+    for i, lane, pos in bundles:
+        require(all(i < j or (i == j and lane == other and pos < offset)
+                    for j, other, offset in browsers), 'All bundles must precede browser tasks')
+    return plan
+
+
 def validate_tasks(job):
     """Check the exact Worker snapshot before using any task ID as a pathname."""
     kind = job.get('kind')
@@ -89,16 +123,7 @@ def validate_tasks(job):
     required = primaries if kind == 'archive' else required | primaries
     require(len(set(stages)) == len(stages) and required <= set(stages),
             'All primary tasks are required and task IDs must be unique')
-    groups = job.get('groups', [[task] for task in stages])
-    require(isinstance(groups, list)
-            and all(isinstance(group, list) and 1 <= len(group) <= 3 for group in groups)
-            and [task for group in groups for task in group] == stages,
-            'Task groups must match the execution order')
-    seen_browser = False
-    for group in groups:
-        kinds = {task.partition('.')[0] for task in group}
-        seen_browser |= 'browser' in kinds
-        require(not (seen_browser and 'bundle' in kinds), 'All bundles must precede browser tasks')
+    plan = execution_plan(job, stages)
     options = job.get('task_options', {})
     require(isinstance(options, dict) and options.keys() <= set(stages), 'Unknown task option target')
     for task in stages:
@@ -122,7 +147,7 @@ def validate_tasks(job):
     encoded = json.dumps(options, ensure_ascii=False, separators=(',', ':')).encode()
     size = len(encoded) + 5 * sum(encoded.count(c) for c in b'<>&')
     require(size <= 64 * 1024, 'Task options exceed 64 KiB')
-    return groups, options
+    return plan, options
 
 
 INTERPRETERS = {
@@ -301,13 +326,14 @@ def stop_process(child):
     child.wait()
 
 
-def run_group(group, source, unpack, deadline, record):
+def run_group(group, source, unpack, deadline, record, *, check_canceled):
     # Separate snapshots prevent checks from altering the mandatory build,
     # a sibling's inputs or the dependency caches in /work.
     with tempfile.TemporaryDirectory(prefix='checks-') as tmp:
         active = {}
         ready = []
         for step in group:
+            check_canceled()
             if not step.enabled:
                 record(step.name, 'skipped')
                 continue
@@ -318,6 +344,7 @@ def run_group(group, source, unpack, deadline, record):
             ready.append((step, workspace, repo))
         try:
             for step, workspace, repo in ready:
+                check_canceled()
                 command = INTERPRETERS[Path(step.script).suffix]
                 env = {'PATH': '/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin', 'CI': 'true',
                        'HOME': str(workspace), 'TMPDIR': str(workspace), **step.environment}
@@ -336,6 +363,7 @@ def run_group(group, source, unpack, deadline, record):
                 active[child] = (step, start)
                 record(step.name, 'running')
             while active:
+                check_canceled()
                 for child, (step, start) in list(active.items()):
                     now = time.monotonic()
                     result = child.poll()

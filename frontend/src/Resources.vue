@@ -24,6 +24,7 @@ interface Entry {
   resource_id?: string
   resource_name?: string
   target?: string
+  category?: string
   namespace: string
 }
 const env = props.tool === 'environments'
@@ -40,6 +41,11 @@ const title = computed(() =>
 const base = '/projects/' + props.project.id
 const url = base + (env ? '/environments' : '/resources')
 const writable = permits(props.project, 'project.manage')
+const createLabel = computed(() =>
+  label(
+    env ? '新建环境|New environment' : kind === 'vm' ? '登记虚拟机|Add VM' : '登记集群|Add cluster',
+  ),
+)
 const entries = ref<Entry[]>([]),
   resources = ref<Entry[]>([]),
   draft = ref<Entry>()
@@ -56,27 +62,66 @@ const replacement = ref('')
 const submit = mutation()
 const selected = computed(() => resources.value.find((e) => e.id === draft.value?.resource_id))
 const targetFilter = ref('')
+const categoryFilter = ref('')
 const expanded = ref('')
 const links = ref<Entry[]>([])
+const presets: Record<string, string> = {
+  development: '开发|Development',
+  test: '测试|Test',
+  integration: '集成|Integration',
+  uat: '验收|UAT',
+  staging: '预发布|Staging',
+  production: '生产|Production',
+}
+const categoryOf = (e: Entry) => e.category || e.target || 'staging'
+const isPreset = (key: string) => Object.hasOwn(presets, key)
+const categoryName = (key: string) => (isPreset(key) ? label(presets[key]) : key)
+const categories = computed(() => [
+  ...new Set([...Object.keys(presets), ...links.value.map(categoryOf)]),
+])
+const categoryChoice = ref('')
+const customCategory = ref('')
+const chosenCategory = computed(() => categoryChoice.value || customCategory.value.trim())
+const channel = (key: string) => (key === 'production' ? 'production' : 'staging')
+function alignChannel() {
+  if (draft.value && !draft.value.id && categoryChoice.value)
+    draft.value.target = channel(categoryChoice.value)
+}
+function alignCategory() {
+  const target = draft.value?.target
+  if (target && categoryChoice.value && channel(categoryChoice.value) !== target)
+    categoryChoice.value = target
+}
 const targetName = (e: Entry) =>
-  label(e.target === 'production' ? '生产|Production' : '预发布|Staging')
+  label(
+    e.target === 'production' ? '生产通道|Production channel' : '非生产通道|Non-production channel',
+  )
 const assigned = (e: Entry) => (env ? [e] : links.value.filter((x) => x.resource_id === e.id))
 const disabledResource = (e: Entry) =>
   env && resources.value.some((r) => r.id === e.resource_id && !r.enabled)
-watch([keyword, state, targetFilter], () => {
+const requiresResource = computed(() => env && !resources.value.some((r) => r.enabled))
+const full = computed(() => (env ? entries.value : resources.value).length >= 100)
+const filters = [keyword, state, targetFilter, categoryFilter]
+watch(filters, () => {
   expanded.value = ''
 })
 function clearFilters() {
-  keyword.value = state.value = targetFilter.value = ''
+  for (const filter of filters) filter.value = ''
+}
+function matchesAssignment(e: Entry) {
+  if (targetFilter.value === 'none') return !assigned(e).length
+  if (!categoryFilter.value && !targetFilter.value) return true
+  return assigned(e).some(
+    (x) =>
+      (!targetFilter.value || x.target === targetFilter.value) &&
+      (!categoryFilter.value || categoryOf(x) === categoryFilter.value),
+  )
 }
 const filtered = computed(() =>
   entries.value.filter(
     (e) =>
       (!state.value || String(e.enabled) === state.value) &&
-      (!targetFilter.value ||
-        (targetFilter.value === 'none'
-          ? !assigned(e).length
-          : assigned(e).some((x) => x.target === targetFilter.value))) &&
+      matchesAssignment(e) &&
       [
         e.name,
         e.id,
@@ -86,17 +131,21 @@ const filtered = computed(() =>
         e.namespace,
         e.target,
         e.kind,
-        ...assigned(e).flatMap((x) => [x.name, x.namespace, targetName(x)]),
+        ...assigned(e).flatMap((x) => [
+          x.name,
+          x.namespace,
+          x.target,
+          targetName(x),
+          categoryOf(x),
+          categoryName(categoryOf(x)),
+        ]),
       ]
         .join(' ')
         .toLowerCase()
         .includes(keyword.value.trim().toLowerCase()),
   ),
 )
-const { pageNumber, pageCount, pageRows } = useLocalPages(
-  () => filtered.value,
-  [keyword, state, targetFilter],
-)
+const { pageNumber, pageCount, pageRows } = useLocalPages(() => filtered.value, filters)
 const {
   pageRows: linkedPage,
   pageNumber: linkNumber,
@@ -128,6 +177,9 @@ function edit(row?: Entry) {
   rotate.value = false
   ready.value = true
   issue.value = ''
+  const key = row ? categoryOf(row) : 'staging'
+  categoryChoice.value = isPreset(key) ? key : ''
+  customCategory.value = isPreset(key) ? '' : key
   draft.value = row
     ? { ...row }
     : {
@@ -147,9 +199,58 @@ function toggleImport() {
   sealed.value = replacement.value = ''
   ready.value = !rotate.value
 }
+const formHint = computed(() => {
+  const x = draft.value
+  if (!x) return ''
+  if (!x.name.trim()) return label('请填写名称。|Enter a name.')
+  if (env) {
+    const key = chosenCategory.value
+    if (!key || [...key].length > 32 || /[\p{Cc}\u2028\u2029]/u.test(key))
+      return label(
+        '自定义环境类型需填写 1 至 32 个可见字符。|Enter 1 to 32 visible characters for the custom type.',
+      )
+    if (
+      !categoryChoice.value &&
+      (isPreset(key.toLowerCase()) ||
+        ['prod', '生产环境'].includes(key.toLowerCase()) ||
+        Object.values(presets).some((s) => s.split('|')[0] === key))
+    )
+      return label('该名称已是预设类型，请直接选择。|Choose this built-in type from the list.')
+    if (!selected.value) return label('请选择部署资源。|Choose a deployment resource.')
+    if (x.enabled && !selected.value.enabled)
+      return label('请先启用关联的部署资源。|Enable the linked resource first.')
+    if (
+      selected.value.kind === 'kubernetes' &&
+      !/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/.test(x.namespace)
+    )
+      return label(
+        '请填写命名空间，仅限小写字母、数字和中间的连字符。|Enter a namespace using lowercase letters, digits and internal hyphens.',
+      )
+  } else {
+    if (
+      x.id &&
+      (!x.enabled || (rotate.value && !x.api_server)) &&
+      assigned(x).some((e) => e.enabled)
+    )
+      return label('请先停用引用此资源的环境。|Disable environments using this resource first.')
+    if (kind === 'vm' && !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,252}$/.test(x.address))
+      return label(
+        '请填写主机名或 IP 地址，请勿包含协议或路径。|Enter a hostname or IP address without a scheme or path.',
+      )
+    if (kind === 'kubernetes' && !/^[a-zA-Z0-9][a-zA-Z0-9_.:@/-]{0,252}$/.test(x.address))
+      return label(
+        '请导入 Kubeconfig 并选择上下文，或填写已有上下文名称。|Import a kubeconfig and select a context, or enter an existing context name.',
+      )
+    if (!ready.value || (rotate.value && !sealed.value))
+      return label(
+        '请选择有效的集群上下文并完成凭据加密。|Choose a valid context and complete credential encryption.',
+      )
+  }
+  return ''
+})
 async function save() {
   const x = draft.value
-  if (!x || saving.value || !ready.value || (rotate.value && !sealed.value)) return
+  if (!x || saving.value || formHint.value) return
   saving.value = true
   issue.value = ''
   try {
@@ -164,6 +265,7 @@ async function save() {
               resource_id: x.resource_id,
               namespace: selected.value?.kind === 'vm' ? '' : x.namespace.trim(),
               target: x.target,
+              category: chosenCategory.value,
             }
           : {
               address: x.address.trim(),
@@ -199,23 +301,6 @@ async function save() {
       {{ title }} <span class="count">{{ filtered.length }}</span>
     </h2>
     <div class="actions">
-      <label class="search"
-        ><Search /><input
-          type="search"
-          v-model="keyword"
-          :placeholder="label('搜索名称、地址或环境|Name, address or environment')"
-      /></label>
-      <select v-searchable v-model="targetFilter" :aria-label="label('环境类型|Environment type')">
-        <option value="">{{ label('全部环境|All environments') }}</option>
-        <option value="production">{{ label('生产|Production') }}</option>
-        <option value="staging">{{ label('预发布|Staging') }}</option>
-        <option v-if="!env" value="none">{{ label('未关联|Unassigned') }}</option>
-      </select>
-      <select v-searchable v-model="state" :aria-label="label('状态|Status')">
-        <option value="">{{ label('全部状态|All statuses') }}</option>
-        <option value="true">{{ label('启用|Enabled') }}</option>
-        <option value="false">{{ label('停用|Disabled') }}</option>
-      </select>
       <button
         :disabled="busy"
         :title="label('刷新|Refresh')"
@@ -224,23 +309,65 @@ async function save() {
       >
         <RefreshCw />
       </button>
-      <button v-if="writable" class="primary" :disabled="busy || !!error" @click="edit()">
-        <Plus />{{
-          label(
-            env
-              ? '新建环境|New environment'
-              : kind === 'vm'
-                ? '登记虚拟机|Add VM'
-                : '登记集群|Add cluster',
-          )
-        }}
+      <button
+        v-if="writable"
+        class="primary"
+        :title="createLabel"
+        :aria-label="createLabel"
+        :disabled="busy || !!error || requiresResource || full"
+        @click="edit()"
+      >
+        <Plus /><span>{{ createLabel }}</span>
       </button>
     </div>
+  </div>
+  <div class="record-filters inventory-filters">
+    <label
+      ><Search /><input
+        type="search"
+        v-model="keyword"
+        :aria-label="label('搜索名称、地址或环境|Search by name, address or environment')"
+        :placeholder="label('搜索名称、地址或环境|Name, address or environment')"
+    /></label>
+    <select
+      v-searchable
+      v-model="categoryFilter"
+      :disabled="targetFilter === 'none'"
+      :aria-label="label('环境类型|Environment type')"
+    >
+      <option value="">{{ label('全部环境类型|All types') }}</option>
+      <option v-for="key in categories" :key="key" :value="key">{{ categoryName(key) }}</option>
+    </select>
+    <select
+      v-searchable
+      v-model="targetFilter"
+      :aria-label="label('部署通道|Deployment channel')"
+      @change="targetFilter === 'none' && (categoryFilter = '')"
+    >
+      <option value="">{{ label('全部部署通道|All channels') }}</option>
+      <option value="production">{{ label('生产|Production') }}</option>
+      <option value="staging">{{ label('非生产|Non-production') }}</option>
+      <option v-if="!env" value="none">{{ label('未关联|Unassigned') }}</option>
+    </select>
+    <select v-searchable v-model="state" :aria-label="label('状态|Status')">
+      <option value="">{{ label('全部状态|All statuses') }}</option>
+      <option value="true">{{ label('启用|Enabled') }}</option>
+      <option value="false">{{ label('停用|Disabled') }}</option>
+    </select>
   </div>
   <p v-if="error" role="alert" class="error">{{ translateError(error) }}</p>
   <p v-else-if="busy" role="status">{{ t('shell.loading') }}</p>
   <template v-else>
-    <p v-if="env && writable && !resources.some((r) => r.enabled)">
+    <p v-if="writable && full">
+      {{
+        label(
+          env
+            ? '已达到项目环境上限（100）。|Project limit reached (100 environments).'
+            : '集群和虚拟机合计已达项目上限（100）。|Project limit reached (100 clusters and VMs combined).',
+        )
+      }}
+    </p>
+    <p v-else-if="writable && requiresResource">
       {{ label('创建环境需要先登记并启用资源。|Register an enabled resource first.') }}
       <RouterLink :to="base + '/clusters'">Kubernetes</RouterLink> ·
       <RouterLink :to="base + '/vms'">VM</RouterLink>
@@ -257,7 +384,7 @@ async function save() {
                 : '集群上下文|Context',
           )
         }}</span>
-        <span>{{ label(env ? '环境类型|Target' : '关联环境|Environments') }}</span>
+        <span>{{ label(env ? '环境类型|Environment type' : '关联环境|Environments') }}</span>
         <span>{{ label('配置状态|Configuration') }}</span>
         <span v-if="writable">{{ t('workspace.actions') }}</span>
       </div>
@@ -287,7 +414,10 @@ async function save() {
             </small>
             <small v-if="env"><CellText :text="r.namespace || r.address" /></small>
           </div>
-          <span v-if="env">{{ targetName(r) }}</span>
+          <div v-if="env">
+            <CellText :text="categoryName(categoryOf(r))" />
+            <small>{{ targetName(r) }}</small>
+          </div>
           <div v-else class="bindings">
             <CellText
               v-if="assigned(r).length"
@@ -297,7 +427,7 @@ async function save() {
               "
               :detail="
                 assigned(r)
-                  .map((x) => x.name + ' · ' + targetName(x))
+                  .map((x) => [x.name, categoryName(categoryOf(x)), targetName(x)].join(' · '))
                   .join('\n')
               "
             />
@@ -317,14 +447,12 @@ async function save() {
         </div>
         <section v-if="expanded === r.id" class="resource-details">
           <div>
-            <small>{{ label('名称|Name') }}</small
-            ><strong>{{ r.name }}</strong> · v{{ r.version }}
+            <small>{{ label('名称|Name') }}</small><strong>{{ r.name }}</strong> · v{{ r.version }}
           </div>
           <div>
             <small>{{
               label(r.kind === 'vm' ? '主机地址|Host address' : '集群上下文|Context')
-            }}</small
-            ><code>{{ r.address }}</code>
+            }}</small><code>{{ r.address }}</code>
           </div>
           <div v-if="r.api_server">
             <small>API Server</small><code>{{ r.api_server }}</code>
@@ -333,14 +461,16 @@ async function save() {
             <small>CA SHA-256</small><code>{{ r.ca_sha256 }}</code>
           </div>
           <div v-if="env && r.namespace">
-            <small>{{ label('命名空间|Namespace') }}</small
-            ><code>{{ r.namespace }}</code>
+            <small>{{ label('命名空间|Namespace') }}</small><code>{{ r.namespace }}</code>
           </div>
           <div v-if="!env" class="associated">
             <small>{{ label('关联环境|Linked environments') }} · {{ assigned(r).length }}</small>
             <div v-for="x in linkedPage" :key="x.id" class="associated-row">
-              <strong>{{ x.name }}</strong><span>{{ targetName(x) }}</span
-              ><code>{{ x.namespace || x.address }}</code>
+              <strong>{{ x.name }}</strong>
+              <div>
+                {{ categoryName(categoryOf(x)) }}<small>{{ targetName(x) }}</small>
+              </div>
+              <code>{{ x.namespace || x.address }}</code>
               <span>{{ label(x.enabled ? '启用|Enabled' : '停用|Disabled') }}</span>
             </div>
             <ListPager v-model="linkNumber" :pages="linkPages" />
@@ -368,16 +498,6 @@ async function save() {
       </button>
     </section>
     <ListPager v-model="pageNumber" :pages="pageCount" />
-    <div class="inventory-links" v-if="!env">
-      <RouterLink :to="base + '/environments'"
-        >{{ label('环境配置|Environments') }} <ChevronRight
-      /></RouterLink>
-      <RouterLink
-        v-if="kind === 'kubernetes' && permits(project, 'monitor.view')"
-        :to="base + '/services'"
-        >{{ label('项目服务状态|Project service health') }} <ChevronRight
-      /></RouterLink>
-    </div>
   </template>
   <Modal
     v-if="draft"
@@ -397,10 +517,43 @@ async function save() {
         /></label>
         <template v-if="env">
           <label
-            >{{ label('环境类型|Target')
-            }}<select v-searchable name="target" v-model="draft.target" :disabled="!!draft.id">
-              <option value="staging">{{ label('预发布|Staging') }}</option>
-              <option value="production">{{ label('生产|Production') }}</option>
+            >{{ label('环境类型|Environment type') }}
+            <select v-searchable name="category" v-model="categoryChoice" @change="alignChannel">
+              <option
+                v-for="(value, key) in presets"
+                :key="key"
+                :value="key"
+                :disabled="!!draft.id && channel(key) !== draft.target"
+              >
+                {{ label(value) }}
+              </option>
+              <option value="">{{ label('自定义|Custom') }}</option>
+            </select></label
+          >
+          <label v-if="!categoryChoice"
+            >{{ label('自定义类型|Custom type') }}
+            <input
+              name="custom_category"
+              required
+              v-model="customCategory"
+              :placeholder="label('1 至 32 个字符|1 to 32 characters')"
+            />
+          </label>
+          <label
+            >{{ label('部署通道|Deployment channel')
+            }}<select
+              v-searchable
+              name="target"
+              v-model="draft.target"
+              :disabled="!!draft.id"
+              @change="alignCategory"
+            >
+              <option value="staging">
+                {{ label('非生产 (staging)|Non-production (staging)') }}
+              </option>
+              <option value="production">
+                {{ label('生产 (production)|Production (production)') }}
+              </option>
             </select></label
           >
           <label
@@ -430,6 +583,11 @@ async function save() {
               required
               pattern="[a-z0-9]([a-z0-9\-]{0,61}[a-z0-9])?"
           /></label>
+          <small v-if="draft.id">{{
+            label(
+              '保存后不可更改部署通道、资源和命名空间。|The deployment channel, resource and namespace are fixed after creation.',
+            )
+          }}</small>
         </template>
         <KubeContext
           v-else-if="kind === 'kubernetes' && !draft.id"
@@ -480,17 +638,15 @@ async function save() {
           }}</label
         >
       </fieldset>
+      <small v-if="formHint" class="form-hint" role="status" id="resource-hint">{{
+        formHint
+      }}</small>
       <div class="actions">
         <button type="button" :disabled="saving" @click="draft = undefined">
           {{ t('workspace.cancel') }}</button><button
           class="primary"
-          :disabled="
-            saving ||
-            !ready ||
-            (rotate && !sealed) ||
-            !draft.name.trim() ||
-            (env ? !selected : !draft.address)
-          "
+          :aria-describedby="formHint ? 'resource-hint' : undefined"
+          :disabled="saving || !!formHint"
         >
           {{ label('保存|Save') }}
         </button>
@@ -511,16 +667,29 @@ async function save() {
 .inventory:has(.readonly) {
   --columns: 1.25fr 1.55fr 1fr minmax(104px, 0.8fr);
 }
+.inventory-bar,
 .inventory-bar .actions {
-  flex-wrap: wrap;
-  max-width: 100%;
+  flex-wrap: nowrap;
+  gap: 8px;
 }
-.inventory-bar .search {
-  width: min(285px, 100%);
+.inventory-bar .actions {
+  flex: none;
 }
-.inventory-bar select {
-  width: auto;
-  max-width: 100%;
+.inventory-filters select {
+  max-width: min(220px, 100%);
+  text-overflow: ellipsis;
+}
+.form-hint {
+  margin-top: 12px;
+}
+@media (max-width: 480px) {
+  .inventory-bar .primary span {
+    display: none;
+  }
+  .inventory-filters select {
+    flex: 1 1 124px;
+    max-width: 100%;
+  }
 }
 .inventory .record {
   font-size: 13px;
@@ -541,8 +710,7 @@ async function save() {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.identity-name button svg,
-.inventory-links svg {
+.identity-name button svg {
   width: 15px;
   height: 15px;
 }
@@ -556,16 +724,10 @@ small {
   display: block;
   font-size: 12px;
 }
-.inventory-links {
-  display: flex;
-  gap: 16px;
-  flex-wrap: wrap;
-  margin-top: 14px;
-  font-size: 13px;
-}
 .resource-details {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  overflow-wrap: anywhere;
   gap: 10px 20px;
   padding: 14px 20px;
   background: var(--canvas);
@@ -614,7 +776,7 @@ small {
     grid-template-columns: 1fr;
   }
   .associated-row {
-    grid-template-columns: 1fr auto;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 </style>

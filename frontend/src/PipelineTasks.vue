@@ -16,7 +16,7 @@ const tabs = computed(() =>
   ),
 )
 const atCapacity = computed(
-  () => props.columns.flatMap((column) => column.tasks).length >= maxTasks,
+  () => props.columns.flatMap((column) => column.branches.flat()).length >= maxTasks,
 )
 const choices = computed(() =>
   supported.value
@@ -38,7 +38,10 @@ const choices = computed(() =>
           : label('添加副本 #|Add copy #') + id.split('.')[1]
       if (!allowed) {
         if (atCapacity.value) note = label('任务数已达上限|Task limit reached')
-        else if (props.target.parallel && props.columns[props.target.index].tasks.length >= 3)
+        else if (
+          props.target.mode === 'parallel' &&
+          props.columns[props.target.index].branches.length >= 3
+        )
           note = label('此阶段已满|Stage full')
         else note = label('所有打包须先于浏览器测试|Bundle all copies before browser tests')
       }
@@ -49,7 +52,15 @@ const choices = computed(() =>
 <template>
   <Modal
     class="task-picker"
-    :title="label(target.parallel ? '添加并行任务|Add parallel task' : '添加任务|Add task')"
+    :title="
+      label(
+        target.mode === 'parallel'
+          ? '添加并行分支|Add parallel branch'
+          : target.mode === 'serial'
+            ? '添加串行任务|Add sequential task'
+            : '添加任务|Add task',
+      )
+    "
     :busy="false"
     error=""
     @close="$emit('close')"
@@ -77,7 +88,7 @@ const choices = computed(() =>
     <p class="hint">
       {{
         label(
-          '每个任务可重复添加。每条流水线最多 24 个任务，每个阶段最多 3 个。|Add any task more than once. Up to 24 tasks per pipeline and 3 per stage.',
+          '每条流水线最多 24 个任务，每阶段最多 3 条并行分支。分支内任务依次执行。|Up to 24 tasks per pipeline and 3 parallel branches per stage. Tasks in a branch run in sequence.',
         )
       }}
     </p>

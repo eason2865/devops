@@ -140,6 +140,7 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 		Permit             *string `json:"permit_id"`
 		CD                 string  `json:"cd_id"`
 		CDVersion          string  `json:"cd_version"`
+		EnvironmentID      string  `json:"environment_id"`
 		EnvironmentVersion string  `json:"environment_version"`
 		Target             string  `json:"target"`
 		Image              *string `json:"image"`
@@ -167,7 +168,7 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 			return nil, err
 		}
 	}
-	destination, err := resolveCD(r, tx, in.Target, in.CD, in.CDVersion, in.EnvironmentVersion)
+	destination, err := resolveCD(r, tx, in.Target, in.CD, in.CDVersion, in.EnvironmentID, in.EnvironmentVersion, id)
 	if err != nil {
 		return nil, err
 	}
@@ -196,9 +197,9 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	// Let the partial unique indexes arbitrate concurrent submissions:
 	// named destinations use the environment ID, default ones the target.
 	p, err := scan(tx.QueryRow(r.Context(), `INSERT INTO release_plan(project_id,run_id,artifact_digest,target,reason,created_by,image,
- cd_id,cd_name,cd_version,environment_id,environment_name,environment_version,permit_id)
- VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'default')::bigint,$9,$10,NULLIF($11,'')::bigint,$12,$13,$14) ON CONFLICT DO NOTHING RETURNING `+fields,
-		r.PathValue("id"), id, digest, in.Target, in.Reason, a.ID, in.Image, destination.CDID, destination.CDName, destination.CDVersion, destination.EnvironmentID, destination.EnvironmentName, destination.EnvironmentVersion, in.Permit))
+ cd_id,cd_name,cd_version,environment_id,environment_name,environment_version,permit_id,cd_path)
+ VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'default')::bigint,$9,$10,NULLIF($11,'')::bigint,$12,$13,$14,COALESCE(NULLIF($15::jsonb,'null'),'[]')) ON CONFLICT DO NOTHING RETURNING `+fields,
+		r.PathValue("id"), id, digest, in.Target, in.Reason, a.ID, in.Image, destination.CDID, destination.CDName, destination.CDVersion, destination.EnvironmentID, destination.EnvironmentName, destination.EnvironmentVersion, in.Permit, destination.Path))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, api.Fail(409, "duplicate_plan", "该制品在此环境已有待审批计划")
 	}

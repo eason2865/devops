@@ -2,8 +2,7 @@
 import { transientReadError, withSearch } from './usePages'
 import { useCursorPages } from './useCursorPages'
 import RunImages from './RunImages.vue'
-import { archiveNotice, archiveRef } from './stages'
-import { label } from './navigation'
+import { archiveRef } from './stages'
 import ListPager from './ListPager.vue'
 import { useLocalPages } from './useLocalPages'
 import CellText from './CellText.vue'
@@ -33,7 +32,6 @@ const additional = computed(
   () => !!options.value?.sources.some((item) => item.extra_sources?.length),
 )
 const filters = [path, () => props.tool]
-const templates = useLocalPages(() => options.value?.templates ?? [], filters)
 const sources = useLocalPages(
   () =>
     (options.value?.sources ?? []).flatMap((item) => [
@@ -62,8 +60,6 @@ const title = computed(() => {
   switch (props.tool) {
     case 'repositories':
       return text('仓库管理', 'Repositories')
-    case 'templates':
-      return text('构建模板', 'Build templates')
     case 'artifacts':
       return text('制品仓库', 'Artifacts')
     default:
@@ -103,10 +99,7 @@ async function load(background = false) {
       artifacts.value = result.items.filter(
         (run) => run.status === 'succeeded' && run.artifact_digest,
       )
-    } else if (
-      props.tool === 'templates' ||
-      (props.tool === 'repositories' && permits(props.project, 'pipeline.view'))
-    ) {
+    } else if (props.tool === 'repositories' && permits(props.project, 'pipeline.view')) {
       const result = await request<BuildOptions>(path.value + '/build_options', { signal })
       if (!signal.aborted) options.value = result
     }
@@ -250,41 +243,9 @@ onBeforeUnmount(() => {
     </section>
   </template>
 
-  <section
-    v-else-if="
-      tool === 'templates' && options && !options.templates.length && !options.sources.length
-    "
-    class="card empty"
-    role="status"
-  >
-    <Package />
-    <h2>{{ text('尚未配置流水线', 'Pipeline not configured') }}</h2>
-    <p>{{ t('runs.noOptions') }}</p>
-  </section>
-  <template v-else-if="options">
-    <section v-if="tool === 'templates'" class="card records-list templates">
-      <div class="record labels">
-        <span>{{ t('runs.template') }}</span><span>{{
-          text('模板引用', 'Template reference')
-        }}</span>
-      </div>
-      <div class="record" v-for="item in templates.pageRows.value" :key="item.ref">
-        <CellText :text="item.name" /><code><CellText :text="item.ref" /></code>
-      </div>
-      <p v-if="templates.pageRows.value.some((item) => item.ref === archiveRef)" class="empty">
-        {{ label(archiveNotice) }}
-      </p>
-      <p v-if="!options.templates.length" class="empty">
-        {{ text('暂无可用模板', 'No templates available') }}
-      </p>
-    </section>
-    <ListPager
-      v-if="tool === 'templates'"
-      v-model="templates.pageNumber.value"
-      :pages="templates.pageCount.value"
-    />
-    <h3 v-if="tool === 'repositories'">{{ text('当前源码快照', 'Current source snapshot') }}</h3>
-    <section v-if="tool === 'repositories'" class="card records-list sources">
+  <template v-else-if="options && tool === 'repositories'">
+    <h3>{{ text('当前源码快照', 'Current source snapshot') }}</h3>
+    <section class="card records-list sources">
       <div class="record labels">
         <span>{{ text('仓库', 'Repository') }}</span>
         <span>{{ text('工作目录', 'Workspace path') }}</span>
@@ -303,13 +264,11 @@ onBeforeUnmount(() => {
         {{ text('暂无可用来源', 'No sources available') }}
       </p>
     </section>
-    <ListPager
-      v-if="tool === 'repositories'"
-      v-model="sources.pageNumber.value"
-      :pages="sources.pageCount.value"
-    />
-    <details v-if="tool === 'repositories'" class="card source-help">
-      <summary>{{ text('通过操作机绑定本地仓库', 'Bind local repositories from the operator') }}</summary>
+    <ListPager v-model="sources.pageNumber.value" :pages="sources.pageCount.value" />
+    <details class="card source-help">
+      <summary>
+        {{ text('通过操作机绑定本地仓库', 'Bind local repositories from the operator') }}
+      </summary>
       <p>
         {{
           text(
@@ -379,10 +338,6 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   gap: 8px;
   border-top: 1px solid var(--line);
-}
-.templates {
-  --columns: 1fr 1fr;
-  margin-top: 16px;
 }
 .sources {
   --columns: 1fr 1.3fr 1.3fr;

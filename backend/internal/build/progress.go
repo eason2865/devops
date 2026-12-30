@@ -3,7 +3,6 @@ package build
 import (
 	"context"
 	"errors"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -31,9 +30,9 @@ func pending(ctx context.Context, db *pgxpool.Pool) (any, error) {
 	return map[string]any{"items": items}, nil
 }
 
-// A running group is a barrier. Its tasks may report independently, but all
-// must succeed before the next group can start. Legacy Jobs have no fixed phases.
-func (p progress) advance(groups [][]string, states map[string]string) error {
+// Only the first unfinished task on each branch may advance. A stage is a
+// barrier, so the next stage cannot start until all its branches succeed.
+func (p progress) advance(groups [][]string, plan branchPlan, states map[string]string) error {
 	invalid := errors.New("invalid stage transition")
 	previous := states[p.Stage]
 	if p.Stage == "prepare" {
@@ -43,19 +42,28 @@ func (p progress) advance(groups [][]string, states map[string]string) error {
 		}
 		return invalid
 	}
-	if states["prepare"] != "" && states["prepare"] != "succeeded" {
+	// Only legacy Jobs may omit the fixed phases.
+	if len(plan) > 0 && len(plan) != len(groups) ||
+		(len(plan) > 0 || states["prepare"] != "") && states["prepare"] != "succeeded" {
 		return invalid
 	}
-	for _, group := range groups {
-		ready, failed := true, false
-		for _, stage := range group {
-			ready = ready && states[stage] == "succeeded"
-			failed = failed || states[stage] == "failed" || states[stage] == "canceled"
+	for g, group := range groups {
+		ready, failed, eligible := true, false, false
+		for _, branch := range plan.group(g, group) {
+			for _, stage := range branch {
+				if states[stage] == "succeeded" {
+					continue
+				}
+				ready = false
+				eligible = eligible || stage == p.Stage
+				failed = failed || states[stage] == "failed" || states[stage] == "canceled"
+				break
+			}
 		}
 		if ready {
 			continue
 		}
-		if !slices.Contains(group, p.Stage) {
+		if !eligible {
 			return invalid
 		}
 		if previous == "" && p.Status == "running" && !failed ||
@@ -80,13 +88,14 @@ func (p progress) report(ctx context.Context, db *pgxpool.Pool) error {
 	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
 		var stages []string
 		var groups [][]string
+		var branches branchPlan
 		var statuses map[string]string
 		var author int64
 		var rerun bool
-		err := tx.QueryRow(ctx, `SELECT stages,stage_groups,stage_status,created_by,rerun_of IS NOT NULL FROM build_run
+		err := tx.QueryRow(ctx, `SELECT stages,stage_groups,stage_branches,stage_status,created_by,rerun_of IS NOT NULL FROM build_run
 			WHERE project_id=$1 AND id=$2 AND status='running' AND attempt=$3
 			AND template_ref IN `+supportedTemplatesSQL+` AND lease_until>clock_timestamp()
-			FOR UPDATE`, p.Project, p.Run, p.Attempt).Scan(&stages, &groups, &statuses, &author, &rerun)
+			FOR UPDATE`, p.Project, p.Run, p.Attempt).Scan(&stages, &groups, &branches, &statuses, &author, &rerun)
 		if err != nil {
 			return err
 		}
@@ -100,7 +109,7 @@ func (p progress) report(ctx context.Context, db *pgxpool.Pool) error {
 		if len(groups) == 0 {
 			groups = serial(stages)
 		}
-		if err = p.advance(groups, statuses); err != nil {
+		if err = p.advance(groups, branches, statuses); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, "UPDATE build_run SET stage_status=$2 WHERE id=$1 AND lease_until>clock_timestamp()", p.Run, statuses)

@@ -61,15 +61,26 @@ function task(id: string) {
 const groups = computed(() => {
   const run = props.run
   const tasks = run.groups?.length ? run.groups : (run.stages || []).map((id) => [id])
-  const rows = tasks.map((ids, i) => ({
-    tasks: ids.map(task),
-    title: stageTitle(i, run.group_names?.[i]),
-  }))
+  function group(title: string, paths: string[][]) {
+    const branches = paths.map((ids, index) =>
+      ids.map((id, seq) => ({
+        ...task(id),
+        index,
+        seq,
+        size: ids.length,
+      })),
+    )
+    return { title, branches, tasks: branches.flat(), chained: branches.some((b) => b.length > 1) }
+  }
+  const rows = tasks.map((ids, i) =>
+    group(
+      stageTitle(i, run.group_names?.[i]),
+      run.branches?.[i]?.length ? run.branches[i] : ids.map((id) => [id]),
+    ),
+  )
   // Older jobs may have neither boundary. Only show phases actually reported by the Worker.
-  if (run.stage_status?.prepare)
-    rows.unshift({ tasks: [task('prepare')], title: label('开始|Start') })
-  if (run.stage_status?.archive)
-    rows.push({ tasks: [task('archive')], title: label('结束|Finish') })
+  if (run.stage_status?.prepare) rows.unshift(group(label('开始|Start'), [['prepare']]))
+  if (run.stage_status?.archive) rows.push(group(label('结束|Finish'), [['archive']]))
   return rows
 })
 const tasks = computed(() => groups.value.flatMap((group) => group.tasks))
@@ -125,28 +136,33 @@ const progress = computed(() => {
   if (run.status === 'running') return label('等待阶段上报|Awaiting stage update')
   if (!tasks.value.length || tasks.value.some((item) => item.state === 'unknown'))
     return label('阶段状态不完整|Incomplete stage data')
-  const parallel = groups.value.filter((group) => group.tasks.length > 1).length
+  const parallel = groups.value.filter((group) => group.branches.length > 1).length
   return parallel
     ? label('并行组|Parallel groups') + ' · ' + parallel
     : label('全部串行|Sequential')
 })
 </script>
 <template>
-  <span v-if="compact" class="compact" :class="{ dense: groups.length > 9 }">
+  <span
+    v-if="compact"
+    class="compact"
+    :class="{ dense: groups.length > 9 || groups.some((g) => g.chained) }"
+  >
     <span v-if="tasks.length" class="flow">
       <span class="track" :style="{ '--groups': groups.length }">
         <span v-for="group in groups" :key="group.tasks[0].id" class="step">
-          <span
-            v-for="item in group.tasks"
-            :key="item.id"
-            :data-state="item.state"
-            class="node"
-            role="img"
-            :title="group.title + ' · ' + item.name + ' · ' + item.caption"
-            :aria-label="group.title + ' · ' + item.name + ' · ' + item.caption"
-          >
-            <component :is="item.icon" />
-          </span>
+          <span v-for="lane in group.branches" :key="lane[0].id" class="lane">
+            <span
+              v-for="item in lane"
+              :key="item.id"
+              :data-state="item.state"
+              class="node"
+              role="img"
+              :title="group.title + ' · ' + item.name + ' · ' + item.caption"
+              :aria-label="group.title + ' · ' + item.name + ' · ' + item.caption"
+            >
+              <component :is="item.icon" /> </span
+          ></span>
         </span>
       </span>
       <span
@@ -176,8 +192,8 @@ const progress = computed(() => {
         <li v-for="group in groups" :key="group.tasks[0].id">
           <div class="stage-name">
             <strong>{{ group.title }}</strong>
-            <small v-if="group.tasks.length > 1"
-              ><GitFork />{{ label('并行|Parallel') }} × {{ group.tasks.length }}</small
+            <small v-if="group.branches.length > 1"
+              ><GitFork />{{ label('并行|Parallel') }} × {{ group.branches.length }}</small
             >
           </div>
           <div class="tasks">
@@ -196,6 +212,12 @@ const progress = computed(() => {
                 @click="selectNode(item.id, $event)"
               >
                 <span class="task-name"
+                  ><small v-if="group.chained"
+                    >{{
+                      group.branches.length > 1
+                        ? label('分支|Branch') + ' ' + (item.index + 1) + ' · '
+                        : ''
+                    }}{{ item.seq + 1 }}/{{ item.size }}</small
                   >{{ item.name }}<small v-if="item.target">{{ item.target }}</small></span
                 >
                 <span :class="['badge', item.state]"
@@ -271,7 +293,7 @@ const progress = computed(() => {
   top: calc(50% - 1px);
   background: var(--line);
 }
-.step:has(.node:nth-child(2))::after {
+.step:has(.lane:nth-child(2))::after {
   content: '';
   position: absolute;
   top: 8px;
@@ -279,6 +301,14 @@ const progress = computed(() => {
   left: min(7px, 50%);
   width: 2px;
   background: var(--line);
+}
+.lane {
+  display: flex;
+  gap: 2px;
+  min-width: 0;
+}
+.lane .node {
+  min-width: 0;
 }
 .node {
   z-index: 1;
@@ -317,7 +347,7 @@ const progress = computed(() => {
   flex: 1 1 0;
 }
 .dense .step::before,
-.dense .step:has(.node:nth-child(2))::after,
+.dense .step:has(.lane:nth-child(2))::after,
 .dense .node svg {
   display: none;
 }

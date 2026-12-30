@@ -71,6 +71,7 @@ export interface BuildOptions {
   sources: { name: string; ref: string; sha: string; extra_sources?: SourceRevision[] }[]
 }
 export interface Run {
+  branches?: string[][][]
   extra_sources?: SourceRevision[]
   task_options?: Record<string, TaskOptions>
   pipeline_id?: string
@@ -224,6 +225,16 @@ export async function page<T>(path: string, cursor = '', signal?: AbortSignal): 
   return { items: data.items, next_cursor: data.next_cursor || '' }
 }
 
+// randomUUID may be unavailable in embedded browsers or on a local test network.
+export function requestKey() {
+  return (
+    crypto.randomUUID?.() ??
+    Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
+      n.toString(16).padStart(2, '0'),
+    ).join('')
+  )
+}
+
 // Keep one key per unresolved form submission so a lost response can be retried safely.
 export function mutation() {
   let previous = ''
@@ -234,7 +245,7 @@ export function mutation() {
     const signature = JSON.stringify([method, path, version, body])
     if (owner !== session || signature !== previous) {
       owner = session
-      key = crypto.randomUUID()
+      key = requestKey()
       previous = signature
     }
     const headers: Record<string, string> = {

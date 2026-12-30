@@ -42,6 +42,7 @@ type assignment struct {
 	PipelineID      string           `json:"pipeline_id,omitempty"`
 	PipelineName    string           `json:"pipeline_name,omitempty"`
 	Groups          [][]string       `json:"groups,omitempty"`
+	Branches        branchPlan       `json:"branches,omitempty"`
 	TaskOptions     taskOptions      `json:"task_options,omitempty"`
 }
 
@@ -291,10 +292,11 @@ func transitionRun(ctx context.Context, db *pgxpool.Pool, requested *jobKey, r *
 		var states map[string]string
 		var version int64
 		var groups [][]string
+		var branches branchPlan
 		var pid, name string
-		err = tx.QueryRow(ctx, `SELECT created_by,status,attempt,template_ref,source_ref,sha,extra_sources,rerun_of IS NOT NULL,stages,pipeline_version,stage_status,stage_groups,task_options,coalesce(pipeline_id::text,'default'),pipeline_name
+		err = tx.QueryRow(ctx, `SELECT created_by,status,attempt,template_ref,source_ref,sha,extra_sources,rerun_of IS NOT NULL,stages,pipeline_version,stage_status,stage_groups,stage_branches,task_options,coalesce(pipeline_id::text,'default'),pipeline_name
             FROM build_run WHERE project_id=$1 AND id=$2 FOR UPDATE`, key.Project, key.Run).
-			Scan(&author, &state, &attempt, &actual.Template, &actual.Source, &actual.sha, &actual.extras, &rerun, &stages, &version, &states, &groups, &opts, &pid, &name)
+			Scan(&author, &state, &attempt, &actual.Template, &actual.Source, &actual.sha, &actual.extras, &rerun, &stages, &version, &states, &groups, &branches, &opts, &pid, &name)
 		if err != nil {
 			return err
 		}
@@ -322,7 +324,7 @@ func transitionRun(ctx context.Context, db *pgxpool.Pool, requested *jobKey, r *
 			if len(groups) == 0 {
 				groups = serial(stages)
 			}
-			if !opts.valid(stages) || !opts.available(src.extras) || !defaultPipeline(src.Template).validPlan(stages, groups) {
+			if !opts.valid(stages) || !opts.available(src.extras) || !defaultPipeline(src.Template).validPlan(stages, groups, branches) {
 				// A stored plan may no longer be valid after an upgrade. Leaving
 				// it pending would block every subsequent claim until queue expiry.
 				rejected = errors.New("invalid pipeline snapshot")
@@ -330,7 +332,7 @@ func transitionRun(ctx context.Context, db *pgxpool.Pool, requested *jobKey, r *
 				return err
 			}
 			a = assignment{
-				jobKey: key, Stages: stages, Groups: groups, TaskOptions: opts,
+				jobKey: key, Stages: stages, Groups: groups, Branches: branches, TaskOptions: opts,
 				PipelineVersion: version, PipelineID: pid, PipelineName: name,
 				Kind:   strings.TrimSuffix(strings.TrimPrefix(src.Template, "local-"), "@1"),
 				Commit: strings.TrimPrefix(src.Source, "git@"), SHA: src.sha, Extras: src.extras,
@@ -346,7 +348,7 @@ func transitionRun(ctx context.Context, db *pgxpool.Pool, requested *jobKey, r *
 		}
 		// Legacy Jobs omit both fixed phases. New Jobs enter archive before
 		// uploading, and succeed there only once the Worker validates the output.
-		if r.Reason == "" && states["prepare"] != "" {
+		if r.Reason == "" && (states["prepare"] != "" || len(branches) > 0) {
 			if states["prepare"] != "succeeded" || states["archive"] != "running" {
 				return errors.New("incomplete packaging")
 			}

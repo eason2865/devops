@@ -1,42 +1,116 @@
-import { onBeforeUnmount, reactive, ref } from 'vue'
-import { usePages, withSearch } from './usePages'
+import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
+import { explain, page } from './api'
+import { withSearch } from './usePages'
 
 export interface RemoteOptions {
   query: string
   active: boolean
   loading: boolean
   error: string
+  more: boolean
+  hidden?: string
   search: (text: string) => void
+  load: () => Promise<void>
 }
 
-// A server-backed select keeps the popup mounted while the result set changes.
-// Query, selection and pagination history always refer to the same filter.
-export function useChoicePages<T>(path: () => string, include: (item: T) => boolean) {
+// Keep the current selection in the native select while the popup displays
+// another result set. Only an explicit choice changes the form value.
+export function useChoicePages<T extends { id?: string }>(
+  path: () => string,
+  include: (item: T) => boolean = () => true,
+  key: (item: T) => string | undefined = (item) => item.id,
+) {
   const selection = ref('')
+  const pinned = shallowRef<T>()
+  const results = shallowRef<T[]>([])
   const query = ref('')
-  const pages = usePages<T>(() => withSearch(path(), query.value), include)
+  const cursor = ref('')
+  const loading = ref(false)
+  const error = ref('')
+  const visited = new Set<string>()
+  let controller: AbortController | undefined
   let timer: number | undefined
-  const remote: RemoteOptions = reactive({
-    query,
-    active: false,
-    loading: pages.loading,
-    error: pages.error,
-    search(text: string) {
-      window.clearTimeout(timer)
-      pages.reset()
-      selection.value = ''
-      remote.active = true
-      query.value = text
-      pages.loading.value = true
-      timer = window.setTimeout(() => void pages.load(), 220)
+
+  watch(
+    selection,
+    (value) => {
+      pinned.value = value ? results.value.find((item) => key(item) === value) : undefined
     },
-  })
-  function reset() {
+    { flush: 'sync' },
+  )
+  const hidden = computed(() =>
+    pinned.value && !results.value.some((row) => key(row) === selection.value)
+      ? selection.value
+      : undefined,
+  )
+  const items = computed(() =>
+    hidden.value && pinned.value ? [pinned.value, ...results.value] : results.value,
+  )
+
+  function clear() {
     window.clearTimeout(timer)
-    pages.reset()
+    controller?.abort()
+    visited.clear()
+    cursor.value = error.value = ''
+    results.value = []
+    loading.value = false
+  }
+  function reset() {
+    clear()
     remote.active = false
     selection.value = query.value = ''
   }
+
+  async function load() {
+    if (loading.value) return
+    controller = new AbortController()
+    const { signal } = controller
+    loading.value = true
+    error.value = ''
+    try {
+      const url = withSearch(path(), query.value)
+      const known = new Set(results.value.map(key))
+      do {
+        const data = await page<T>(url, cursor.value, signal)
+        if (signal.aborted) return
+        visited.add(cursor.value)
+        cursor.value = visited.has(data.next_cursor) ? '' : data.next_cursor
+        const added = data.items.filter((row) => {
+          const id = key(row)
+          if (!id || known.has(id) || !include(row)) return false
+          known.add(id)
+          return true
+        })
+        if (added.length) {
+          results.value = results.value.concat(added)
+          return
+        }
+      } while (cursor.value)
+    } catch (err) {
+      if (!signal.aborted) error.value = explain(err)
+    } finally {
+      if (!signal.aborted) loading.value = false
+    }
+  }
+  const remote: RemoteOptions = reactive({
+    query,
+    active: false,
+    loading,
+    error,
+    more: computed(() => !!cursor.value),
+    hidden,
+    load,
+    search(text: string) {
+      clear()
+      remote.active = true
+      query.value = text
+      loading.value = true
+      timer = window.setTimeout(() => {
+        loading.value = false
+        void load()
+      }, 220)
+    },
+  })
   onBeforeUnmount(reset)
-  return { ...pages, remote, selection, reset }
+  return { items, loading, error, load, remote, selection, reset }
 }

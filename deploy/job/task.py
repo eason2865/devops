@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Two containers per build. Only the relay sees this attempt's callback credential."""
 import base64
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
 import errno
 import hashlib
 import html
@@ -20,6 +21,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from threading import Event
 import time
 import zipfile
 
@@ -224,7 +226,7 @@ class Stage:
         self.output = bytearray()
         self.checks = bytearray()
         self.changed = False
-        self.complete = False
+        self.final_sent = False
         self.pending_tail = None
         self.start = time.monotonic()
         self.refresh = self.start + 3
@@ -238,15 +240,16 @@ class Stage:
             pass
 
     def upload(self, final=False, reporter=None):
-        if self.complete:
+        if self.final_sent:
             return
         if not final and self.pending_tail is not None and not self.pending_tail.done():
             return
         limit = (128 if final else 17) * 1024
         data = self.header + self.output[len(self.checks)-limit:] + self.checks
         if final:
+            # A dropped acknowledgement must not cause a second final upload.
+            self.final_sent = True
             callback('log', data)
-            self.complete = True
         else:
             if reporter is None:
                 self.send_tail(data)
@@ -264,12 +267,13 @@ class Stage:
         # Never forward repository check stdout, stderr or environment.
         self.checks.extend(f'\n[check] {name}: {state}'.encode())
 
-    def checks_before(self, groups, source, deadline):
+    def checks_before(self, groups, source, deadline, check_canceled):
         for index, group in enumerate(groups):
+            check_canceled()
             self.record('group', 'starting ' + ', '.join(step.name for step in group))
             if index == 0 or time.monotonic() >= self.refresh:
                 self.upload()
-            run_group(group, source, unpack, deadline, self.record)
+            run_group(group, source, unpack, deadline, self.record, check_canceled=check_canceled)
         if self.checks:
             self.checks.extend(b'\n')
             self.upload()
@@ -323,76 +327,99 @@ def progress(stage, status):
     callback('progress', {'stage': stage, 'status': status})
 
 
-def run_batch(batch, env, deadline, plan, source, elapsed):
-    active = {}
-    # Serialize callbacks in stage-event order without blocking sibling
-    # stdout drains or timeout checks on the relay's network round trips.
-    reports = []
-    with selectors.DefaultSelector() as stream, ThreadPoolExecutor(max_workers=1) as reporter:
-        try:
-            for stage in batch:
-                progress(stage.name, 'running')
-                active[stage.name] = stage
-                stage.start = time.monotonic()
-                stop = min(deadline, stage.start + stage.timeout) if stage.timeout else deadline
-                stage.checks_before(plan.get(stage.name, ()), source, stop)
-                stage.check_time = time.monotonic() - stage.start
-            # Start every independent command before waiting for any of them.
-            for stage in batch:
-                # A sibling's prerequisite checks do not consume this instance's timeout.
-                stage.deadline = deadline
-                if stage.timeout:
-                    stage.deadline = min(deadline, time.monotonic() + stage.timeout - stage.check_time)
-                if time.monotonic() >= stage.deadline:
-                    raise subprocess.TimeoutExpired(stage.name, stage.timeout or 1080)
-                stage.launch(stream, env)
-            while active:
-                for stage, report in reports:
-                    if report.done():
-                        report.result()
-                now = time.monotonic()
-                stage = min(active.values(), key=lambda item: item.deadline)
-                if now >= stage.deadline:
-                    raise subprocess.TimeoutExpired(stage.name, stage.timeout or 1080)
-                for key, _ in stream.select(min(.1, stage.deadline - now)):
-                    stage = key.data
-                    stage.drain(stream)
-                for stage in list(active.values()):
-                    if time.monotonic() >= stage.deadline:
-                        raise subprocess.TimeoutExpired(stage.name, stage.timeout or 1080)
+def run_task(stage, env, deadline, checks, source, reporter, check_canceled):
+    stage.start = time.monotonic()
+    stage.refresh = stage.start + 3
+    if stage.timeout:
+        deadline = min(deadline, stage.start + stage.timeout)
+
+    def remaining():
+        check_canceled()
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise subprocess.TimeoutExpired(stage.name, stage.timeout or 1080)
+        return seconds
+
+    try:
+        remaining()
+        stage.checks_before(checks, source, deadline, check_canceled)
+        with selectors.DefaultSelector() as stream:
+            while True:
+                remaining()
+                if not stage.launch(stream, env):
+                    break
+                while not stage.child.stdout.closed or stage.child.poll() is None:
+                    if stream.select(min(.05, remaining())):
+                        stage.drain(stream)
                     if stage.changed and time.monotonic() >= stage.refresh:
                         stage.upload(reporter=reporter)
-                    if not stage.child.stdout.closed or stage.child.poll() is None:
-                        continue
-                    code = stage.child.returncode
-                    if code:
-                        if stage.name.partition('.')[0] == 'files':
-                            stage.output.extend(b'Expected a nonempty file in the selected repository.\n')
-                        raise subprocess.CalledProcessError(code, stage.child.args)
-                    stage.stop()
-                    if stage.launch(stream, env):
-                        continue
-                    elapsed[stage.name] = round(time.monotonic() - stage.start, 3)
-                    del active[stage.name]
-                    reports.append((stage, reporter.submit(stage.report_success)))
-            # The next group cannot start until every success is acknowledged.
-            for stage, report in reports:
-                report.result()
+                if stage.child.returncode:
+                    if stage.name.partition('.')[0] == 'files':
+                        stage.output.extend(b'Expected a nonempty file in the selected repository.\n')
+                    raise subprocess.CalledProcessError(stage.child.returncode, stage.child.args)
+                stage.stop()
+    except subprocess.TimeoutExpired:
+        if stage.timeout:
+            stage.output.extend(b'\nTask execution timed out.\n')
+        raise
+    finally:
+        stage.stop()
+    return round(time.monotonic() - stage.start, 3)
+
+
+def run_batch(batch, env, deadline, plan, source, elapsed, *, setup=nullcontext):
+    """Advance each branch on its own acknowledgements, with one barrier per phase."""
+    stopped = Event()
+
+    def check_canceled():
+        if stopped.is_set():
+            raise CancelledError()
+
+    def start(name):
+        check_canceled()
+        progress(name, 'running')
+
+    def run_branch(branch):
+        stage = None
+        try:
+            for item in branch:
+                name = item.name if isinstance(item, Stage) else item
+                reporter.submit(start, name).result()
+                # A workspace failure after 'running' still needs a terminal log and status.
+                stage = Stage(name, (), None)
+                with setup(item) as stage:
+                    try:
+                        duration = run_task(stage, env, deadline, plan.get(name, ()), source,
+                                            reporter, check_canceled)
+                    except Exception:
+                        # Signal peers before cleaning up a potentially large workspace.
+                        stopped.set()
+                        raise
+                check_canceled()
+                reporter.submit(stage.report_success).result()
+                elapsed[name] = duration
+                stage = None
         except Exception as exc:
-            failed = stage.name
-            if isinstance(exc, subprocess.TimeoutExpired) and stage.timeout:
-                stage.output.extend(b'\nTask execution timed out.\n')
-            # Stop all process groups before doing any potentially slow I/O.
-            for item in active.values():
-                item.stop()
-            # A previously queued success must precede the failure event.
-            reporter.shutdown(wait=True)
-            for item in sorted(active.values(), key=lambda x: x.name != failed):
-                status = 'failed' if item.name == failed else 'canceled'
-                item.output.extend(f'\n[{item.name}] {status}\n'.encode())
-                item.upload(final=True)
-                progress(item.name, status)
-            raise
+            stopped.set()
+            return stage, exc
+
+    # At most three branch threads drain their own output and monitor deadlines.
+    # Slow relay writes never block a sibling's stdout or timeout checks.
+    with ThreadPoolExecutor(max_workers=1) as reporter, ThreadPoolExecutor(max_workers=len(batch)) as pool:
+        futures = [pool.submit(run_branch, [item] if isinstance(item, Stage) else item)
+                   for item in batch]
+        failures = [result for f in futures if (result := f.result())]
+    if failures:
+        # All processes have stopped and final successes were acknowledged. A
+        # failed task must be reported before any of its siblings can be canceled.
+        failures.sort(key=lambda pair: isinstance(pair[1], CancelledError))
+        for stage, exc in failures:
+            if stage is not None:
+                status = 'canceled' if isinstance(exc, CancelledError) else 'failed'
+                stage.output.extend(f'\n[{stage.name}] {status}\n'.encode())
+                stage.upload(final=True)
+                progress(stage.name, status)
+        raise failures[0][1]
 
 
 def prepare(job, work):
@@ -452,7 +479,13 @@ def execute(job, work):
     if phases:
         progress('prepare', 'running')
     try:
-        groups, options = validate_tasks(job)
+        # Older executors must reject a multi-task branch rather than silently
+        # running its flattened group in parallel. Reports use the template kind.
+        if str(job.get('kind')).endswith('+branches'):
+            if 'branches' not in job or not phases:
+                raise InvalidPipeline('Missing branch plan')
+            job = {**job, 'kind': job['kind'].removesuffix('+branches')}
+        phases_plan, options = validate_tasks(job)
         repo, source, plan = prepare(job, work)
         validate_atom_sources(repo, options)
         scripts = archive_commands(repo, job['stages']) if job['kind'] == 'archive' else {}
@@ -464,48 +497,46 @@ def execute(job, work):
     if phases:
         callback('log', b'\n=== prepare ===\nSource digest verified and pipeline loaded.\n')
         progress('prepare', 'succeeded')
-    primary = 'build' if 'build' in job['stages'] else 'test'
+    primary = {'site': 'bundle', 'stack': 'frontend',
+               'archive': 'build' if 'build' in job['stages'] else 'test'}[job['kind']]
     binary = work / 'devops'
     web = repo / 'frontend'
     env = {k: v for k, v in os.environ.items()
            if k not in ('ASSIGNMENT', 'CALLBACK_TOKEN') and not k.startswith('CI_')}
     env.update(CGO_ENABLED='0', CI='true')
     elapsed = {}
-    for group in groups:
-        # Retain only the primary producer's output. Every other task gets a
-        # clean Git snapshot, reclaimed at the barrier to bound disk usage.
+
+    @contextmanager
+    def setup(task):
+        # Unpack just in time, including a browser's copy of a preceding
+        # bundle. Only the primary producer's output survives task cleanup.
+        kind = task.partition('.')[0]
+        item = options.get(task, {})
         with tempfile.TemporaryDirectory(dir=work) as tmp:
-            batch = []
-            for task in group:
-                kind = task.partition('.')[0]
-                if kind in ATOMS:
-                    item = options.get(task, {})
-                    workspace = Path(tmp) / task
-                    checkout = workspace / 'repo'
-                    checkout.mkdir(parents=True)
-                    unpack(source, checkout, source_alias=item.get('source_alias', ''))
-                    directory, cmds = atom_commands(kind, checkout, item)
-                    batch.append(Stage(task, cmds, directory, item, workspace))
-                    continue
-                if scripts:
-                    directory = repo if task == primary else Path(tmp) / task / 'repo'
-                    if task != primary:
-                        directory.mkdir(parents=True)
-                        unpack(source, directory)
-                    batch.append(Stage(task, scripts[kind], directory, options.get(task), directory.parent))
-                    continue
-                directory = repo
-                if task not in ('frontend', 'bundle'):
-                    directory = Path(tmp) / task
-                    directory.mkdir()
-                    unpack(source, directory)
-                if kind == 'browser':
-                    # Test an independent copy of exactly the page we archive.
-                    (directory / 'dist').mkdir(exist_ok=True)
-                    (directory / 'dist/index.html').write_bytes(site_page(repo))
-                output = binary if task == 'backend' else Path(tmp) / (task + '-devops')
-                batch.append(Stage(task, commands(kind, directory, output), directory, options.get(task)))
-            run_batch(batch, env, deadline, plan, source, elapsed)
+            workspace = Path(tmp)
+            if kind in ATOMS:
+                checkout = workspace / 'repo'
+                checkout.mkdir()
+                unpack(source, checkout, source_alias=item.get('source_alias', ''))
+                directory, cmds = atom_commands(kind, checkout, item)
+                yield Stage(task, cmds, directory, item, workspace)
+                return
+            directory = repo
+            if task != primary:
+                directory = workspace / 'repo'
+                directory.mkdir()
+                unpack(source, directory)
+            if scripts:
+                yield Stage(task, scripts[kind], directory, item, directory.parent)
+                return
+            if kind == 'browser':
+                (directory / 'dist').mkdir(exist_ok=True)
+                (directory / 'dist/index.html').write_bytes(site_page(repo))
+            output = binary if task == 'backend' else workspace / 'devops'
+            yield Stage(task, commands(kind, directory, output), directory, item)
+
+    for phase in phases_plan:
+        run_batch(phase, env, deadline, plan, source, elapsed, setup=setup)
     if phases:
         progress('archive', 'running')
     try:

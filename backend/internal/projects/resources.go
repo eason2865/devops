@@ -37,6 +37,7 @@ type inventoryRow struct {
 	ResourceID   string `json:"resource_id,omitempty"`
 	ResourceName string `json:"resource_name,omitempty"`
 	Target       string `json:"target,omitempty"`
+	Category     string `json:"category,omitempty"`
 	Namespace    string `json:"namespace"`
 }
 type edit struct {
@@ -136,6 +137,35 @@ func resources(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
  RETURNING id::text`, project, id, in.Name, *in.Enabled, in.Version, in.Kind, in.Address, in.Sealed, identity.Server, identity.CA, used).Scan(&out)
 	return inventoryResult(out, err)
 }
+
+// A category is a display label. Only the immutable target selects the
+// deployment channel, including for custom categories.
+func environmentCategory(value *string, target string) (string, bool) {
+	if value == nil {
+		return target, true
+	}
+	category := strings.TrimSpace(*value)
+	if category == "" || utf8.RuneCountInString(category) > 32 ||
+		strings.IndexFunc(category, unicode.IsControl) >= 0 || strings.ContainsAny(category, "\u2028\u2029") {
+		return "", false
+	}
+	switch strings.ToLower(category) {
+	case "production", "prod", "生产", "生产环境":
+		return "production", target == "production"
+	case "development", "开发":
+		return "development", target == "staging"
+	case "test", "测试":
+		return "test", target == "staging"
+	case "integration", "集成":
+		return "integration", target == "staging"
+	case "uat", "验收":
+		return "uat", target == "staging"
+	case "staging", "预发布":
+		return "staging", target == "staging"
+	}
+	return category, true
+}
+
 func environments(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	if err := inventoryAccess(r, tx, a); err != nil {
 		return nil, err
@@ -143,7 +173,8 @@ func environments(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	ctx, project, id := r.Context(), r.PathValue("id"), r.PathValue("environment_id")
 	if r.Method == "GET" {
 		rows, err := tx.Query(ctx, `SELECT e.id::text,e.name,r.kind,r.address,e.version::text,e.enabled,e.resource_id::text AS resourceid,
- r.name AS resourcename,r.api_server AS server,r.ca_sha256 AS ca,e.target,e.namespace FROM project_environment e JOIN project_resource r ON r.id=e.resource_id AND r.project_id=e.project_id WHERE e.project_id=$1 ORDER BY e.id DESC`, project)
+ r.name AS resourcename,r.api_server AS server,r.ca_sha256 AS ca,e.target,coalesce(nullif(e.category,''),e.target) AS category,e.namespace
+ FROM project_environment e JOIN project_resource r ON r.id=e.resource_id AND r.project_id=e.project_id WHERE e.project_id=$1 ORDER BY e.id DESC`, project)
 		if err != nil {
 			return nil, err
 		}
@@ -152,9 +183,10 @@ func environments(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	}
 	var in struct {
 		edit
-		Resource  string `json:"resource_id"`
-		Target    string `json:"target"`
-		Namespace string `json:"namespace"`
+		Resource  string  `json:"resource_id"`
+		Target    string  `json:"target"`
+		Category  *string `json:"category"`
+		Namespace string  `json:"namespace"`
 	}
 	if err := api.Decode(r, &in); err != nil {
 		return nil, err
@@ -162,6 +194,10 @@ func environments(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	in.Name = strings.TrimSpace(in.Name)
 	invalid := api.Fail(422, "invalid_environment", "请检查环境名称、类型、资源或命名空间")
 	if !in.valid(id) || positive(in.Resource) == 0 || (in.Target != "staging" && in.Target != "production") {
+		return nil, invalid
+	}
+	category, valid := environmentCategory(in.Category, in.Target)
+	if !valid {
 		return nil, invalid
 	}
 	if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", positive(project)); err != nil {
@@ -180,21 +216,21 @@ func environments(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	}
 	var out string
 	if id == "" {
-		err := tx.QueryRow(ctx, `INSERT INTO project_environment(project_id,name,resource_id,target,namespace,enabled) SELECT $1,$2,$3,$4,$5,$6
- WHERE (SELECT count(*) FROM project_environment WHERE project_id=$1)<100 RETURNING id::text`, project, in.Name, in.Resource, in.Target, in.Namespace, *in.Enabled).Scan(&out)
+		err := tx.QueryRow(ctx, `INSERT INTO project_environment(project_id,name,resource_id,target,namespace,enabled,category) SELECT $1,$2,$3,$4,$5,$6,$7
+ WHERE (SELECT count(*) FROM project_environment WHERE project_id=$1)<100 RETURNING id::text`, project, in.Name, in.Resource, in.Target, in.Namespace, *in.Enabled, category).Scan(&out)
 		return inventoryResult(out, err)
 	}
 	var active bool
 	if err := tx.QueryRow(ctx, "SELECT enabled FROM project_environment WHERE project_id=$1 AND id=$2 FOR UPDATE", project, id).Scan(&active); err != nil {
 		return inventoryResult("", err)
 	}
-	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM cd_pipeline WHERE project_id=$1 AND environment_id=$2 AND enabled)", project, id).Scan(&active); err != nil {
+	if err := tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM cd_pipeline WHERE project_id=$1 AND enabled AND (environment_id=$2 OR $2::bigint=ANY(prerequisite_ids)))", project, id).Scan(&active); err != nil {
 		return nil, err
 	}
 	if active {
 		return nil, api.Fail(409, "environment_used", "请先停用引用此环境的 CD 流水线")
 	}
-	err = tx.QueryRow(ctx, `UPDATE project_environment SET name=$3,enabled=$4,version=version+1
- WHERE project_id=$1 AND id=$2 AND version=$5 AND resource_id=$6 AND target=$7 AND namespace=$8 RETURNING id::text`, project, id, in.Name, *in.Enabled, in.Version, in.Resource, in.Target, in.Namespace).Scan(&out)
+	err = tx.QueryRow(ctx, `UPDATE project_environment SET name=$3,enabled=$4,version=version+1,category=$9
+ WHERE project_id=$1 AND id=$2 AND version=$5 AND resource_id=$6 AND target=$7 AND namespace=$8 RETURNING id::text`, project, id, in.Name, *in.Enabled, in.Version, in.Resource, in.Target, in.Namespace, category).Scan(&out)
 	return inventoryResult(out, err)
 }

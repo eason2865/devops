@@ -316,6 +316,9 @@ func (c *controller) finish(ctx context.Context, key jobKey, attempt int, body i
 		if len(report.Groups) == 0 {
 			report.Groups = serial(report.Stages)
 		}
+		if report.Branches == nil {
+			report.Branches = branchPlan{}
+		}
 		if report.Extras == nil {
 			report.Extras = []sourceRevision{}
 		}
@@ -326,8 +329,8 @@ func (c *controller) finish(ctx context.Context, key jobKey, attempt int, body i
 		err := c.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM build_run WHERE project_id=$1 AND id=$2 AND attempt=$3
             AND template_ref=$4 AND source_ref=$5 AND sha=$6 AND stages=$7 AND pipeline_version=$8
             AND coalesce(pipeline_id::text,'default')=$9 AND pipeline_name=$10
-            AND extra_sources=$14 AND task_options=$13 AND (stage_groups=$11 OR (stage_groups='[]' AND $12)))`,
-			key.Project, key.Run, attempt, "local-"+report.Kind+"@1", "git@"+report.Commit, report.SHA, report.Stages, report.PipelineVersion, report.PipelineID, report.PipelineName, report.Groups, len(report.Groups) == len(report.Stages), report.TaskOptions, report.Extras).Scan(&matches)
+            AND stage_branches=$15 AND extra_sources=$14 AND task_options=$13 AND (stage_groups=$11 OR (stage_groups='[]' AND $12)))`,
+			key.Project, key.Run, attempt, "local-"+report.Kind+"@1", "git@"+report.Commit, report.SHA, report.Stages, report.PipelineVersion, report.PipelineID, report.PipelineName, report.Groups, len(report.Groups) == len(report.Stages), report.TaskOptions, report.Extras, report.Branches).Scan(&matches)
 		if err != nil {
 			return err
 		}

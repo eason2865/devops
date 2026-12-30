@@ -12,7 +12,7 @@ import {
   Terminal,
   type LucideIcon,
 } from '@lucide/vue'
-import { taskType, validGroups, type Pipeline } from './stages'
+import { taskType, validBranches, type Pipeline } from './stages'
 
 export const categories = {
   all: '全部|All',
@@ -117,33 +117,47 @@ export const tasks: Record<string, Task> = {
 
 export interface Column {
   name: string
-  tasks: string[]
-}
-export interface Position {
-  index: number
-  parallel: boolean
+  branches: string[][]
 }
 
+export type Position =
+  | { index: number; mode: 'stage' | 'parallel' }
+  | { index: number; mode: 'serial'; branch: number; offset: number }
+
 export function nextTask(columns: Column[], type: string) {
-  const used = new Set(columns.flatMap((column) => column.tasks))
+  const used = new Set(columns.flatMap((column) => column.branches.flat()))
   if (!used.has(type)) return type
   let copy = 2
   while (used.has(type + '.' + copy)) copy++
   return type + '.' + copy
 }
 
+function withoutTask(columns: Column[], task: string) {
+  return columns.map((column) => ({
+    ...column,
+    branches: column.branches.map((lane) => lane.filter((id) => id !== task)),
+  }))
+}
+
+function compact(columns: Column[]) {
+  return columns
+    .map((column) => ({
+      ...column,
+      branches: column.branches.filter((lane) => lane.length),
+    }))
+    .filter((column) => column.branches.length)
+}
+
 export function removeTask(columns: Column[], id: string) {
-  const next = columns
-    .map((c) => ({ ...c, tasks: c.tasks.filter((task) => task !== id) }))
-    .filter((c) => c.tasks.length)
+  const next = compact(withoutTask(columns, id))
   let promoted: string | undefined
   if (taskType(id) === id) {
-    // Promote one remaining instance so the canonical ID stays available to hooks.
-    for (const column of next) {
-      const i = column.tasks.findIndex((task) => taskType(task) === id)
+    // Keep the canonical ID used by hooks and output collection.
+    for (const lane of next.flatMap((column) => column.branches)) {
+      const i = lane.findIndex((task) => taskType(task) === id)
       if (i >= 0) {
-        promoted = column.tasks[i]
-        column.tasks[i] = id
+        promoted = lane[i]
+        lane[i] = id
         break
       }
     }
@@ -157,35 +171,37 @@ export function placeTask(
   task: string,
   target: Position,
 ) {
-  const { index, parallel } = target
-  if (
-    index < 0 ||
-    index > columns.length ||
-    (parallel && (!columns[index] || columns[index].tasks.includes(task)))
-  )
-    return
-  const original = columns.find((column) => column.tasks.includes(task))
-  const next = columns.map((column) => ({
-    ...column,
-    tasks: column.tasks.filter((key) => key !== task),
-  }))
-  if (parallel) next[index].tasks.push(task)
-  else
+  const { index, mode } = target
+  if (index < 0 || index > columns.length) return
+  // Keep empty lanes and stages until insertion so targets use the original canvas indexes.
+  const next = withoutTask(columns, task)
+  if (mode === 'stage') {
+    const original = columns.find((column) => column.branches.some((lane) => lane.includes(task)))
     next.splice(index, 0, {
-      name: original?.tasks.length === 1 ? original.name : '',
-      tasks: [task],
+      name: original?.branches.flat().length === 1 ? original.name : '',
+      branches: [[task]],
     })
-  const result = next.filter((c) => c.tasks.length)
+  } else if (mode === 'serial') {
+    const { branch, offset } = target
+    const before = columns[index]?.branches[branch]
+    if (!before || offset < 0 || offset > before.length) return
+    const source = before.indexOf(task)
+    const at = source >= 0 && source < offset ? offset - 1 : offset
+    next[index].branches[branch].splice(at, 0, task)
+  } else {
+    if (!next[index]) return
+    next[index].branches.push([task])
+  }
+  const result = compact(next)
   if (
-    !validGroups(
+    validBranches(
       kind,
-      result.map((c) => c.tasks),
+      result.map((c) => c.branches),
       true,
-    ) ||
-    JSON.stringify(result) === JSON.stringify(columns)
+    ) &&
+    JSON.stringify(result) !== JSON.stringify(columns)
   )
-    return
-  return result
+    return result
 }
 
 export function moveColumn(kind: Pipeline['kind'], columns: Column[], from: number, to: number) {
@@ -193,9 +209,9 @@ export function moveColumn(kind: Pipeline['kind'], columns: Column[], from: numb
   const next = columns.slice()
   next.splice(to, 0, ...next.splice(from, 1))
   if (
-    validGroups(
+    validBranches(
       kind,
-      next.map((c) => c.tasks),
+      next.map((c) => c.branches),
       true,
     )
   )

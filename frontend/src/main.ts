@@ -42,6 +42,11 @@ const router = createRouter({
     { path: '/projects/:id/todos', redirect: (to) => '/projects/' + to.params.id + '/inbox' },
     { path: '/workspace/todos', redirect: '/workspace/inbox' },
     { path: '/projects/:id/monitor', redirect: (to) => '/projects/' + to.params.id + '/home' },
+    {
+      path: '/projects/:id/templates',
+      redirect: (to) => '/projects/' + to.params.id + '/pipelines',
+    },
+    { path: '/workspace/templates', redirect: '/workspace/pipelines' },
     { path: '/workspace/monitor', redirect: '/home' },
     { path: `/projects/:id/:tool(${releaseTools.join('|')})`, component: Releases },
     { path: '/recent', redirect: '/projects' },
@@ -78,7 +83,7 @@ const router = createRouter({
     { path: '/projects/:id/variables', component: ProjectVariables, meta: { tool: 'variables' } },
     { path: '/projects/:id/members', component: Members, meta: { tool: 'members' } },
     {
-      path: '/projects/:id/:tool(repositories|templates|artifacts)',
+      path: '/projects/:id/:tool(repositories|artifacts)',
       component: ProjectTools,
     },
     { path: '/:pathMatch(.*)*', redirect: '/home' },

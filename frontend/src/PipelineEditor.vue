@@ -23,6 +23,7 @@ import { usePages } from './usePages'
 import { useSearchQuery } from './useSearchQuery'
 import AdminList from './AdminList.vue'
 import PipelineCanvas from './PipelineCanvas.vue'
+import PipelineStart, { type PipelinePreset } from './PipelineStart.vue'
 import PipelinePath from './PipelinePath.vue'
 import Modal from './Modal.vue'
 
@@ -58,6 +59,7 @@ const {
   pageCount,
 } = useLocalPages(() => visible.value, [query, archived])
 const editor = ref<Pipeline>()
+const starting = ref(false)
 const more = ref<Pipeline>()
 const retiring = ref<Pipeline>()
 const busy = ref(false)
@@ -76,18 +78,25 @@ function switchList() {
   query.value = notice.value = ''
   reload()
 }
-function create() {
-  if (!source.value || source.value.kind === 'unbound' || !canEdit.value) return
+function start(preset: PipelinePreset) {
+  if (!source.value || !canEdit.value || !preset.kind || !preset.branches) return
+  const { kind, branches } = preset
+  starting.value = false
   editor.value = {
-    ...source.value,
     id: '',
     name: '',
     version: '0',
-    task_options: undefined,
-    groups: [],
-    group_names: [],
-    stages: [],
+    archived: false,
+    kind,
+    branches,
+    groups: branches.map((stage) => stage.flat()),
+    group_names: branches.map(() => ''),
+    stages: branches.flat(2),
   }
+}
+function restart() {
+  editor.value = undefined
+  starting.value = true
 }
 function saved() {
   editor.value = undefined
@@ -130,7 +139,14 @@ onBeforeUnmount(() => {
 })
 </script>
 <template>
-  <PipelineCanvas v-if="editor" :project :pipeline="editor" @close="exit" @saved="saved" />
+  <PipelineCanvas
+    v-if="editor"
+    :project
+    :pipeline="editor"
+    @close="exit"
+    @restart="restart"
+    @saved="saved"
+  />
   <section v-else class="pipelines">
     <div class="bar">
       <h2>{{ label('CI 流水线|CI pipelines') }}</h2>
@@ -147,7 +163,8 @@ onBeforeUnmount(() => {
           v-if="canEdit && !archived"
           class="primary create-pipeline"
           :disabled="loading || !source || source.kind === 'unbound'"
-          @click="create"
+          aria-haspopup="dialog"
+          @click="starting = true"
         >
           <Plus />{{ label('新建流水线|New pipeline') }}
         </button>
@@ -249,6 +266,12 @@ onBeforeUnmount(() => {
       :pages="knownPages"
       @update:model-value="load"
       :disabled="loading"
+    />
+    <PipelineStart
+      v-if="starting && canEdit && source && source.kind !== 'unbound'"
+      :ci-kind="source.kind"
+      @choose="start"
+      @close="starting = false"
     />
     <Modal
       v-if="more"

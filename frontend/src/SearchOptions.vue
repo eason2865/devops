@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Check, Search } from '@lucide/vue'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { translateError } from './i18n'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
+import { t, translateError } from './i18n'
 import type { RemoteOptions } from './useChoicePages'
 import { label } from './navigation'
 
@@ -23,7 +23,7 @@ if (props.remote) {
 }
 const selected = ref(select.selectedIndex)
 const current = ref(-1)
-const listId = 'search-' + crypto.randomUUID()
+const listId = 'search-' + useId()
 function normalize(value: string) {
   return value.normalize('NFKC').toLowerCase().trim()
 }
@@ -41,8 +41,8 @@ function options() {
 const rows = shallowRef(options())
 const matches = computed(() => {
   if (props.remote) {
-    if (props.remote.loading || props.remote.error) return []
-    return rows.value.filter((row) => !row.disabled)
+    if (props.remote.loading && !props.remote.more) return []
+    return rows.value.filter((row) => !row.disabled && row.option.value !== props.remote?.hidden)
   }
   const words = normalize(query.value).split(/\s+/)
   return rows.value.filter((row) => words.every((term) => row.match.includes(term)))
@@ -51,13 +51,25 @@ const enabled = computed(() => matches.value.filter((row) => !row.disabled))
 const highlight = computed(() => enabled.value[current.value])
 watch(
   enabled,
-  (items) => {
+  (items, previous) => {
+    // Appending results must not jump back to the selected row.
+    const active = previous?.[current.value]?.option
+    if (props.remote && active && items[current.value]?.option === active) return
     const index = items.findIndex((row) => row.index === selected.value)
     current.value = !query.value && index >= 0 ? index : items.length ? 0 : -1
   },
   { immediate: true },
 )
-watch(highlight, () => void nextTick(reveal))
+watch(
+  () => highlight.value?.option,
+  () => void nextTick(reveal),
+)
+function loadMore() {
+  const box = viewport.value
+  const remote = props.remote
+  if (!box || !remote?.more || remote.loading || remote.error) return
+  if (box.scrollHeight - box.scrollTop - box.clientHeight <= 50) void remote.load()
+}
 function reveal() {
   const box = viewport.value
   const row = box?.querySelector<HTMLElement>('.highlight')
@@ -132,12 +144,26 @@ const observer = new MutationObserver(() => {
   selected.value = select.selectedIndex
   rows.value = options()
 })
-watch(matches, () => void nextTick(position))
+watch(
+  [matches, () => props.remote?.loading, () => props.remote?.error],
+  () => {
+    position()
+  },
+  { flush: 'post' },
+)
+watch(
+  rows,
+  () => {
+    if (viewport.value?.clientHeight) loadMore()
+  },
+  { flush: 'post' },
+)
 onMounted(() => {
   root.value?.showPopover?.()
   position()
   search.value?.focus({ preventScroll: true })
   reveal()
+  if (viewport.value?.clientHeight) loadMore()
   observer.observe(select, {
     attributes: true,
     childList: true,
@@ -186,6 +212,8 @@ onBeforeUnmount(() => {
       role="listbox"
       :id="listId"
       ref="viewport"
+      @scroll="loadMore"
+      :aria-busy="remote?.loading"
       :aria-label="select.getAttribute('aria-label') || label('选项|Options')"
     >
       <div
@@ -202,8 +230,15 @@ onBeforeUnmount(() => {
         <span>{{ row.text }}</span><Check v-if="row.index === selected" />
       </div>
     </div>
-    <small role="status" v-if="remote?.loading">{{ label('正在搜索…|Searching…') }}</small>
-    <small role="alert" v-else-if="remote?.error">{{ translateError(remote.error) }}</small>
+    <small role="status" v-if="remote?.loading">
+      {{ matches.length ? label('加载更多…|Loading more…') : label('正在搜索…|Searching…') }}
+    </small>
+    <small role="alert" v-else-if="remote?.error">
+      {{ translateError(remote.error) }}
+      <button type="button" class="text" @mousedown.prevent @click="remote.load()">
+        {{ t('shell.retry') }}
+      </button>
+    </small>
     <small role="status" v-else-if="!matches.length">{{
       label('没有匹配的选项|No matching options')
     }}</small>

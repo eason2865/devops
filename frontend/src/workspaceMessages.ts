@@ -76,6 +76,7 @@ export const workspaceMessages = {
   'members.editLabel': ['修改{name}的角色', 'Edit roles for {name}'],
   'members.removeLabel': ['移除{name}', 'Remove {name}'],
   'members.removeAction': ['移除', 'Remove'],
+  'members.lastMaintainer': ['请先指定其他维护者', 'Assign another maintainer first.'],
   'members.selfHint': ['不能修改本人权限', 'You cannot change your own permissions.'],
   'members.select': ['选择成员', 'Select member'],
   'members.confirm': [

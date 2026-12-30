@@ -4,7 +4,7 @@
 
 DevOps is an open-source, self-hosted CI/CD console for Kubernetes with English and Chinese interfaces. Trace a deployment back to its image, reviewer, build artifact and Git commits, or open a failed build to inspect the logs for the task that failed.
 
-A project can have multiple CI and CD pipelines. **CI defines the build, CD selects an environment, and a release request pins the version to deploy.** Teams can promote the same build to several environments through separate requests. A named production CD pipeline can also deploy a permitted external OCI image independently of CI.
+A project can have multiple CI and CD pipelines. **CI defines the build, CD orders the environments, and a release request pins the version to deploy.** Start from a built-in template or a blank pipeline. Each stage requires its own request and approval. Promotion requires successful deployments of the same build to all earlier environments in order. A single-stage production CD pipeline can also deploy a permitted external OCI image independently of CI.
 
 | Workflow | What you can do in the console |
 | --- | --- |
@@ -58,7 +58,7 @@ flowchart LR
     class Verify,Contract,Guards,Backend,Frontend task
 ```
 
-Each run pins the Git commits, source archive digest and pipeline version. A saved, named CI pipeline can inherit the project sources or pin a primary repository and up to eight additional repositories. Drag tasks into a stage to run up to three in parallel. Double-click a task to configure its inputs, timeout and non-secret parameters.
+Each run pins the Git commits, source archive digest and pipeline version. A saved, named CI pipeline can inherit the project sources or pin a primary repository and up to eight additional repositories. Each stage supports up to three parallel branches. Chain tasks within a branch to run them in order while the other branches continue independently. Double-click a task to configure its inputs, timeout and non-secret parameters.
 
 | Template | Use case | Output |
 | --- | --- | --- |
@@ -169,7 +169,7 @@ Administrators can create users and rotate sign-in credentials. Resetting a cred
 
 ## Release and upgrades
 
-Use an annotated tag for a reproducible source version. Release 1.3.1 requires migrations 001–038. Migration 038 adds per-pipeline source bindings. Existing pipelines inherit the project source until you configure a separate binding.
+Use an annotated tag for a reproducible source version. Release 1.4.0 requires migrations 001–040. Migration 039 stores CI branches and their run snapshots. Migration 040 adds environment categories, ordered CD stages and release path snapshots. Existing single-environment pipelines keep working.
 
 Pause repository syncs and production releases during the upgrade. Update the console, all API replicas, worker, build Job toolchain, optional Git connector and production drivers together. Back up each operator’s production claim journal. Before upgrading, [rehearse a database restore](docs/operations.zh-CN.md#验证备份) and review the [migration notes](docs/migrations.zh-CN.md). On Docker Desktop, [back up delivery data](docs/operations.zh-CN.md#同时备份交付文件) with `python3 scripts/backup.py --include-delivery`. Back up secrets, images and external storage separately.
 

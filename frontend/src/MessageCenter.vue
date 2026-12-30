@@ -248,6 +248,7 @@ onBeforeUnmount(() => {
       <div class="actions">
         <button
           :disabled="busy || loading || !page?.unread"
+          :title="!page?.unread ? label('没有未读消息|No unread messages') : undefined"
           @click="write('/notices/read', { all: true })"
         >
           <CheckCheck />{{ label('全部已读|Mark all read') }}

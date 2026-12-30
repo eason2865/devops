@@ -93,6 +93,7 @@ export interface Pipeline {
   version: string
   stages: string[]
   groups: string[][]
+  branches?: string[][][]
   group_names: string[]
 }
 
@@ -117,16 +118,40 @@ function validTasks(kind: Pipeline['kind'], tasks: string[], draft: boolean) {
   return kind === 'archive' || expected.every((task) => tasks.includes(task))
 }
 
+// Before branch chains, every task in a group was a separate lane.
+export function branchesFor({ branches, groups }: Pick<Pipeline, 'branches' | 'groups'>) {
+  return branches?.length ? branches : groups.map((group) => group.map((id) => [id]))
+}
+
+export function validBranches(kind: Pipeline['kind'], branches: string[][][], draft = false) {
+  if (
+    branches.some(
+      (stage) => !stage.length || stage.length > 3 || stage.some((lane) => !lane.length),
+    )
+  )
+    return false
+  if (!validTasks(kind, branches.flat(2), draft)) return false
+  if (kind !== 'site') return true
+  // A browser can only depend on an earlier stage or an earlier task in its own branch.
+  const positions = branches.flatMap((stage, index) =>
+    stage.flatMap((lane, branch) =>
+      lane.map((task, order) => ({ type: taskType(task), index, branch, order })),
+    ),
+  )
+  const bundles = positions.filter((task) => task.type === 'bundle')
+  return positions
+    .filter((task) => task.type === 'browser')
+    .every((test) =>
+      bundles.every(
+        (build) =>
+          build.index < test.index ||
+          (build.index === test.index && build.branch === test.branch && build.order < test.order),
+      ),
+    )
+}
+
 export function validGroups(kind: Pipeline['kind'], groups: string[][], draft = false) {
-  if (groups.some((group) => !group.length || group.length > 3)) return false
-  if (!validTasks(kind, groups.flat(), draft)) return false
-  const lastBundle = groups.findLastIndex((group) =>
-    group.some((task) => taskType(task) === 'bundle'),
-  )
-  const firstBrowser = groups.findIndex((group) =>
-    group.some((task) => taskType(task) === 'browser'),
-  )
-  return firstBrowser < 0 || lastBundle < firstBrowser
+  return validBranches(kind, branchesFor({ groups }), draft)
 }
 
 export function validOrder(kind: Pipeline['kind'], order: string[]) {

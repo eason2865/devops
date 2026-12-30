@@ -17,7 +17,6 @@ export const groups: [string, string, Record<string, string>][] = [
     {
       pipelines: 'CI 流水线|CI pipelines',
       runs: '执行记录|Runs',
-      templates: '构建模板|Templates',
       artifacts: '构建制品|Build artifacts',
       reports: '质量报告|Quality reports',
     },
