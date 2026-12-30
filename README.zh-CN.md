@@ -33,6 +33,10 @@ python3 scripts/runner.py bind 1 stack
 
 集群支持粘贴或导入 Kubeconfig，默认只保存上下文名称。可选择在浏览器中加密所选凭据，供[生产发布](docs/production.zh-CN.md)使用。请将操作机私钥 `.local/k8s/secrets/deployment.pem` 与数据库分开备份。
 
+## 版本与升级
+
+使用附注标签固定发布版本。1.0.0 对应数据库迁移 001 至 036，API 和 Worker 使用相同版本，构建 Job 镜像也需一起更新。升级前先[备份并演练恢复](docs/operations.zh-CN.md#验证备份)，再按[迁移手册](docs/migrations.zh-CN.md)的顺序升级。内置流程面向受信任的仓库与操作机。独立集群需自行提供数据库、证书、密钥和持久卷保障。
+
 ## 功能边界
 
 - 前端网关、API、Worker、数据库和迁移任务运行在 Kubernetes。API 和 Worker 共用一个后端镜像，独立运行。Worker 从 PostgreSQL 领取任务，创建临时 [Kubernetes Job](docs/jobs.zh-CN.md)。源码绑定与发布命令由受信任的操作机执行。

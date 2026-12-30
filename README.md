@@ -6,6 +6,10 @@ DevOps is a bilingual CI/CD console for trusted Kubernetes environments. A proje
 
 For a separate cluster, see the [HTTPS gateway and external PostgreSQL installation](docs/cluster.zh-CN.md). The default installer targets Docker Desktop.
 
+## Release and upgrades
+
+Use an annotated tag for a reproducible source version. Release 1.0.0 requires migrations 001–036. Keep the API, worker and build Job toolchain in sync. Before upgrading, [rehearse a database restore](docs/operations.zh-CN.md#验证备份) and review the [migration notes](docs/migrations.zh-CN.md). Keep separate backups of the delivery volume, operator state and secrets.
+
 ## Start locally
 
 Use a single-node Docker Desktop Kubernetes cluster with context `docker-desktop`, node `desktop-control-plane`, native sidecar support, a default StorageClass and the local Docker engine. Install Git, Bash, Make, OpenSSL, Python 3.10+, Go as specified in [go.mod](backend/go.mod), Node.js 24, pnpm 11 and kubectl with Kustomize. The local driver requires macOS or Linux.

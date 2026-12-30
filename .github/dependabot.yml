@@ -1,11 +1,15 @@
 version: 2
+# Keep regular dependency updates on main. Security updates remain independent.
 updates:
   - package-ecosystem: gomod
     directory: /backend
+    open-pull-requests-limit: 0
     schedule: {interval: weekly}
   - package-ecosystem: npm
     directory: /frontend
+    open-pull-requests-limit: 0
     schedule: {interval: weekly}
   - package-ecosystem: github-actions
     directory: /
+    open-pull-requests-limit: 0
     schedule: {interval: weekly}
