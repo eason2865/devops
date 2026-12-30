@@ -48,6 +48,7 @@ python3 scripts/deliver.py 1 1 --rollback < "$PUBLISHER_TOKEN_FILE"
 - Run history includes the last 16 KiB per stage for new builds. Release requests, approval, staging downloads and successful deployment reports require the latest check of the exact artifact to pass. Retrying an interrupted rollout reconciles the saved Pod templates before reporting the outcome.
 - Use the local staging driver or an operator-run [Kubernetes production rollout](docs/production.zh-CN.md) with an approved OCI digest, a canary replica and readiness-based rollback.
 - Optional operator tools include [Jenkins, Redis, S3 and BuildKit](docs/tools.zh-CN.md).
+- Manage [remote Git repositories](docs/git.zh-CN.md) and [project variables](docs/variables.zh-CN.md). Named production CD pipelines can also deploy [operator-approved external OCI digests](docs/production.zh-CN.md) independently of CI.
 - Optional integrations include [OIDC and OCI registries](docs/integrations.zh-CN.md), [signed GitHub push triggers](docs/git.zh-CN.md) and [versioned pipeline steps](docs/pipeline.zh-CN.md).
 - Overview shows 24-hour build results, duration including queue time, and the current queue. An optional Grafana link carries the project and time range. The bell opens the searchable message center. Announcements support Markdown formatting and preview. The account menu lets users manage multiple personal tokens. Administrators can search the audit log by actor, operation, request ID, status and time range. The [external API](backend/api/README.md) can be exported for an MCP adapter.
 

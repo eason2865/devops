@@ -16,6 +16,9 @@ import (
 )
 
 func Register(m *http.ServeMux) {
+	api.Handle(m, "GET /api/projects/{id}/variables", variables)
+	api.Handle(m, "PATCH /api/projects/{id}/variables", variables)
+	registerRepositories(m)
 	api.Handle(m, "GET /api/projects/{id}/runs/{run_id}/images", listImages)
 	api.Handle(m, "POST /api/projects/{id}/runs/{run_id}/images", registerImage)
 	api.Handle(m, "GET /api/projects/{id}/git", gitSettings)
@@ -39,6 +42,7 @@ type input struct {
 }
 
 type run struct {
+	VariablesVersion int64 `json:"variables_version,string"`
 	input
 	Extras          []sourceRevision  `json:"extra_sources"`
 	ID              string            `json:"id"`
@@ -63,12 +67,12 @@ type run struct {
 	author          int64
 }
 
-const columns = "id::text, status, template_ref, source_ref, sha, extra_sources, artifact_digest, coalesce(nullif(reason,''),rerun_reason), created_at, coalesce(rerun_of::text,''), created_by, stages, pipeline_version, stage_status,bundle_status,coalesce(pipeline_id::text,'default'),pipeline_name,stage_groups,group_names,task_options"
+const columns = "id::text, status, template_ref, source_ref, sha, extra_sources, artifact_digest, coalesce(nullif(reason,''),rerun_reason), created_at, coalesce(rerun_of::text,''), created_by, stages, pipeline_version, stage_status,bundle_status,coalesce(pipeline_id::text,'default'),pipeline_name,stage_groups,group_names,task_options,variables_version"
 
 func (b binding) readRun(row pgx.Row, user int64, access grants) (run, error) {
 	var x run
 	var at time.Time
-	err := row.Scan(&x.ID, &x.Status, &x.Template, &x.Source, &x.SHA, &x.Extras, &x.Digest, &x.Reason, &at, &x.RerunOf, &x.author, &x.Stages, &x.PipelineVersion, &x.StageStatus, &x.Bundle, &x.PipelineID, &x.PipelineName, &x.Groups, &x.GroupNames, &x.TaskOptions)
+	err := row.Scan(&x.ID, &x.Status, &x.Template, &x.Source, &x.SHA, &x.Extras, &x.Digest, &x.Reason, &at, &x.RerunOf, &x.author, &x.Stages, &x.PipelineVersion, &x.StageStatus, &x.Bundle, &x.PipelineID, &x.PipelineName, &x.Groups, &x.GroupNames, &x.TaskOptions, &x.VariablesVersion)
 	if len(x.Groups) == 0 {
 		x.Groups = serial(x.Stages)
 		x.GroupNames = make([]string, len(x.Groups))
@@ -179,8 +183,16 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 			return nil, pipelineChanged()
 		}
 	}
-	item, err := src.readRun(tx.QueryRow(r.Context(), `INSERT INTO build_run(project_id,created_by,template_ref,source_ref,sha,stages,pipeline_version,pipeline_id,pipeline_name,stage_groups,group_names,task_options,extra_sources)
-        VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'default')::bigint,$9,$10,$11,$12,$13) RETURNING `+columns, id, a.ID, in.Template, in.Source, src.sha, p.Stages, p.Version, p.ID, p.Name, p.Groups, p.GroupNames, p.TaskOptions, src.extras), a.ID, access)
+	vars, err := readVariables(r.Context(), tx, id)
+	if err != nil {
+		return nil, err
+	}
+	effective, err := vars.freeze(p.Stages, p.TaskOptions)
+	if err != nil {
+		return nil, err
+	}
+	item, err := src.readRun(tx.QueryRow(r.Context(), `INSERT INTO build_run(project_id,created_by,template_ref,source_ref,sha,stages,pipeline_version,pipeline_id,pipeline_name,stage_groups,group_names,task_options,extra_sources,variables_version)
+        VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'default')::bigint,$9,$10,$11,$12,$13,$14) RETURNING `+columns, id, a.ID, in.Template, in.Source, src.sha, p.Stages, p.Version, p.ID, p.Name, p.Groups, p.GroupNames, effective, src.extras, vars.Version), a.ID, access)
 	if err == nil && in.GitHub != nil {
 		err = in.GitHub.record(r, tx, id, item)
 	}
@@ -329,8 +341,8 @@ func action(rerun bool) api.Handler {
 			if !old.CanRerun {
 				return nil, api.Fail(409, "cannot_rerun", "运行尚未结束或原始构建输入已不可用")
 			}
-			return src.readRun(tx.QueryRow(ctx, `INSERT INTO build_run(project_id,created_by,template_ref,source_ref,sha,rerun_of,rerun_reason,stages,pipeline_version,pipeline_id,pipeline_name,stage_groups,group_names,task_options,extra_sources)
-                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,'default')::bigint,$11,$12,$13,$14,$15) RETURNING `+columns, id, a.ID, old.Template, old.Source, old.SHA, rid, reason, old.Stages, old.PipelineVersion, old.PipelineID, old.PipelineName, old.Groups, old.GroupNames, old.TaskOptions, old.Extras), a.ID, access)
+			return src.readRun(tx.QueryRow(ctx, `INSERT INTO build_run(project_id,created_by,template_ref,source_ref,sha,rerun_of,rerun_reason,stages,pipeline_version,pipeline_id,pipeline_name,stage_groups,group_names,task_options,extra_sources,variables_version)
+                VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,NULLIF($10,'default')::bigint,$11,$12,$13,$14,$15,$16) RETURNING `+columns, id, a.ID, old.Template, old.Source, old.SHA, rid, reason, old.Stages, old.PipelineVersion, old.PipelineID, old.PipelineName, old.Groups, old.GroupNames, old.TaskOptions, old.Extras, old.VariablesVersion), a.ID, access)
 		}
 		if old.author != a.ID {
 			return nil, api.Fail(403, "forbidden", "只能取消自己发起的运行")

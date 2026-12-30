@@ -28,11 +28,11 @@ defineOptions({ inheritAttrs: false })
 const props = defineProps<{ project: Project; me: User; tool: string }>()
 type Target = 'staging' | 'production'
 type Decision = 'approved' | 'rejected'
-type CheckStatus = 'passed' | 'unchecked' | 'failed' | 'unavailable'
+type CheckStatus = 'external' | 'passed' | 'unchecked' | 'failed' | 'unavailable'
 interface Release extends DeliverySnapshot {
   cd_ready: boolean
   id: string
-  run_id: string
+  run_id?: string
   artifact_digest: string
   image?: string
   check_status: CheckStatus
@@ -87,6 +87,8 @@ const canCreate = computed(
 )
 function checkLabel(status: CheckStatus) {
   switch (status) {
+    case 'external':
+      return text('外部镜像许可有效', 'External image permit active')
     case 'passed':
       return text('复检通过', 'Check passed')
     case 'failed':
@@ -166,22 +168,41 @@ const runId = builds.selection
 const run = computed(() => runs.value.find((r) => r.id === runId.value))
 const target = ref<Target>('staging')
 const image = ref('')
-const images = usePages<{ image: string }>(() => path.value + '/runs/' + runId.value + '/images')
-watch([target, runId], () => {
+const source = ref<'build' | 'external'>('build')
+const external = computed(
+  () => source.value === 'external' && chosen.value?.target === 'production',
+)
+const images = usePages<{ id?: string; image: string; expires_at?: string; evidence?: string }>(
+  () =>
+    external.value
+      ? path.value + '/cd_pipelines/' + cdId.value + '/images'
+      : path.value + '/runs/' + runId.value + '/images',
+)
+const chosenImage = computed(() =>
+  images.items.value.find((i) => (external.value ? i.id === image.value : i.image === image.value)),
+)
+watch([target, runId, source, cdId], () => {
   images.reset()
   image.value = ''
-  if (target.value === 'production' && runId.value) void images.load()
+  if (modal.value === 'create' && target.value === 'production' && (external.value || runId.value))
+    void images.load()
 })
 function changeImages(direction: PageTarget) {
   image.value = ''
   void images.load(direction)
 }
+function gatePassed(item: Release) {
+  return item.source === 'external'
+    ? item.check_status === 'external' && !!item.permit_id
+    : item.check_status === 'passed'
+}
+function approvalStatus(item: Release) {
+  return item.source === 'external' && !gatePassed(item)
+    ? text('外部镜像许可已过期或撤销。', 'The external image permit has expired or was revoked.')
+    : checkLabel(item.check_status)
+}
 function approvable(item: Release) {
-  return (
-    item.cd_ready !== false &&
-    item.check_status === 'passed' &&
-    (item.target === 'staging' || !!item.image)
-  )
+  return item.cd_ready !== false && gatePassed(item) && (item.target === 'staging' || !!item.image)
 }
 const comment = ref('')
 const decision = ref<Decision>()
@@ -190,7 +211,7 @@ const busy = ref(false)
 const downloading = ref('')
 let downloadController: AbortController | undefined
 const formError = ref('')
-const notice = ref<{ id: string; status: Release['status'] }>()
+const notice = ref<Release>()
 const ready = computed(() => {
   if (busy.value || length.value < 1 || length.value > 500) return false
   if (modal.value === 'review')
@@ -203,11 +224,9 @@ const ready = computed(() => {
   return (
     modal.value === 'create' &&
     canCreate.value &&
-    canSeeBuilds.value &&
-    !!run.value &&
+    (external.value || (canSeeBuilds.value && !!run.value && !runsLoading.value)) &&
     (cdId.value === 'default' || chosen.value?.ready === true) &&
-    (target.value === 'staging' || images.items.value.some((i) => i.image === image.value)) &&
-    !runsLoading.value
+    (target.value === 'staging' || (!!chosenImage.value && !images.loading.value))
   )
 })
 let submit = mutation()
@@ -216,6 +235,7 @@ function close() {
   images.reset()
   builds.reset()
   modal.value = undefined
+  source.value = 'build'
   cdId.value = 'default'
   selected.value = undefined
   decision.value = undefined
@@ -227,14 +247,15 @@ function open(item?: Release) {
   notice.value = undefined
   selected.value = item
   modal.value = item ? 'review' : 'create'
-  if (!item && canSeeBuilds.value) {
+  if (!item) {
     cdId.value = filter.value || 'default'
     changeLine()
-    changeBuildPage('refresh')
+    if (canSeeBuilds.value) changeBuildPage('refresh')
   }
 }
 function changeLine() {
   target.value = chosen.value?.target ?? 'staging'
+  source.value = !canSeeBuilds.value && target.value === 'production' ? 'external' : 'build'
   formError.value = ''
 }
 function changeBuildPage(direction: PageTarget) {
@@ -291,7 +312,9 @@ async function save() {
           note: comment.value.trim(),
         })
       : await submit<Release>(url, {
-          run_id: runId.value,
+          ...(external.value
+            ? { source: 'external', permit_id: chosenImage.value?.id }
+            : { run_id: runId.value }),
           ...(chosen.value
             ? {
                 cd_id: chosen.value.id,
@@ -300,17 +323,26 @@ async function save() {
               }
             : {}),
           target: target.value,
-          ...(target.value === 'production' ? { image: image.value } : {}),
+          ...(target.value === 'production' ? { image: chosenImage.value?.image } : {}),
           reason: comment.value.trim(),
         })
     if (active !== generation) return
-    notice.value = { id: result.id, status: result.status }
+    notice.value = result
     close()
     list.reset()
     await list.load()
   } catch (err) {
     if (active !== generation) return
-    if (err instanceof ApiError && err.code === 'delivery_changed') {
+    if (err instanceof ApiError && err.code === 'external_image_unavailable') {
+      if (item) {
+        close()
+        await list.load()
+        if (active === generation) error.value = explain(err)
+      } else {
+        changeImages('refresh')
+        formError.value = explain(err)
+      }
+    } else if (err instanceof ApiError && err.code === 'delivery_changed') {
       close()
       await Promise.all([list.load(), choices.load()])
       if (active === generation)
@@ -326,8 +358,8 @@ async function save() {
       formError.value =
         err instanceof ApiError && err.code === 'duplicate_plan'
           ? text(
-              '该构建在此环境已有待审批计划。',
-              'This build already has a pending request for this destination.',
+              '该制品在此环境已有待审批计划。',
+              'This artifact already has a pending request for this destination.',
             )
           : explain(err)
       if (
@@ -430,6 +462,19 @@ onBeforeUnmount(reset)
     </p>
     <p v-if="notice" role="status" class="success">
       {{ text('申请', 'Request') }} #{{ notice.id }} · {{ outcome(notice.status) }}
+      <button
+        v-if="notice.source === 'external' && pipelineId"
+        type="button"
+        class="text"
+        @click="pipelineId = ''"
+      >
+        {{
+          text(
+            '清除 CI 筛选以查看外部镜像申请',
+            'Clear the CI filter to see external image requests',
+          )
+        }}
+      </button>
     </p>
     <p v-if="error" class="error" role="alert">
       {{ translateError(error) }} <button @click="refreshList()">{{ t('shell.retry') }}</button>
@@ -447,8 +492,8 @@ onBeforeUnmount(reset)
       <p v-if="view === 'all' && !canCreate">
         {{
           text(
-            '有发布权限的成员可为通过复检的成功构建发起申请。',
-            'Publishers can request a release after a successful build passes its artifact check.',
+            '有发布权限的成员可提交通过复检的构建，或通过命名生产 CD 申请发布已获许可的外部镜像。',
+            'Publishers can request a verified build or a permitted external image on a named production CD pipeline.',
           )
         }}
       </p>
@@ -458,7 +503,7 @@ onBeforeUnmount(reset)
         <span>{{ text('状态', 'Status') }}</span><span>{{
           text('申请 / 环境', 'Request / Target')
         }}</span>
-        <span>{{ text('构建', 'Build') }}</span><span>{{ text('申请理由', 'Reason') }}</span
+        <span>{{ text('来源', 'Source') }}</span><span>{{ text('申请理由', 'Reason') }}</span
         ><span>{{ text('申请时间', 'Created') }}</span
         ><span>{{ t('workspace.actions') }}</span>
       </div>
@@ -476,7 +521,12 @@ onBeforeUnmount(reset)
               text('配置已变更', 'Configuration changed')
             }}</small></strong
           >
-          <span class="secondary"
+          <CellText
+            v-if="item.source === 'external'"
+            :text="text('外部镜像', 'External OCI')"
+            :detail="item.image"
+          />
+          <span v-else class="secondary"
             ><span class="mobile-label">{{ text('构建', 'Build') }} </span>#{{ item.run_id }}</span
           >
           <CellText
@@ -513,8 +563,19 @@ onBeforeUnmount(reset)
           </div>
         </div>
         <dl v-if="expanded === item.id">
-          <dt>{{ text('来源 CI', 'Source CI') }}</dt>
-          <dd>{{ ciStamp(item) }}</dd>
+          <template v-if="item.source === 'external'">
+            <dt>{{ text('镜像许可', 'Image permit') }}</dt>
+            <dd>
+              #{{ item.permit_id }} · {{ item.permit_evidence }} · {{ text('到期', 'Expires') }}
+              {{ date(item.permit_expires_at || '') }}
+            </dd>
+          </template>
+          <template v-else>
+            <dt>{{ text('来源 CI', 'Source CI') }}</dt>
+            <dd>{{ ciStamp(item) }}</dd>
+            <dt>{{ text('构建', 'Build') }}</dt>
+            <dd>#{{ item.run_id }}</dd>
+          </template>
           <dt>{{ text('发布流水线', 'CD pipeline') }}</dt>
           <dd>{{ stamp(item) }}</dd>
           <dt>{{ text('申请人', 'Requester') }}</dt>
@@ -524,8 +585,6 @@ onBeforeUnmount(reset)
               text('不能审批自己的申请', 'You cannot review your own request.')
             }}</small>
           </dd>
-          <dt>{{ text('构建', 'Build') }}</dt>
-          <dd>#{{ item.run_id }}</dd>
           <dt>{{ t('runs.artifactDigest') }}</dt>
           <dd>
             <code>{{ item.artifact_digest }}</code>
@@ -539,11 +598,13 @@ onBeforeUnmount(reset)
             </dd>
           </template>
           <dt>{{ text('当前质量状态', 'Current check') }}</dt>
-          <dd :class="{ danger: item.check_status !== 'passed' }">
-            {{ checkLabel(item.check_status) }}
-            <RouterLink v-if="canSeeReports" :to="path + '/reports'">{{
-              text('质量报告', 'Quality reports')
-            }}</RouterLink>
+          <dd :class="{ danger: !gatePassed(item) }">
+            {{ approvalStatus(item) }}
+            <RouterLink
+              v-if="item.source !== 'external' && canSeeReports"
+              :to="path + '/reports'"
+              >{{ text('质量报告', 'Quality reports') }}</RouterLink
+            >
           </dd>
           <dt>{{ text('申请理由', 'Reason') }}</dt>
           <dd>{{ item.reason }}</dd>
@@ -597,7 +658,12 @@ onBeforeUnmount(reset)
       <fieldset :disabled="busy">
         <strong>{{ project.name }} · {{ project.slug }}</strong>
         <template v-if="selected">
-          <span>CI · {{ ciStamp(selected) }}</span>
+          <span v-if="selected.source === 'external'"
+            >{{ text('外部镜像许可', 'External image permit') }} #{{ selected.permit_id }} ·
+            {{ selected.permit_evidence }} · {{ text('到期', 'Expires') }}
+            {{ date(selected.permit_expires_at || '') }}</span
+          >
+          <span v-else>CI · {{ ciStamp(selected) }}</span>
           <span>CD · {{ stamp(selected) }}</span>
           <p v-if="selected.cd_ready === false" role="alert" class="error">
             {{
@@ -608,9 +674,10 @@ onBeforeUnmount(reset)
             }}
           </p>
           <span
-            >{{ environment(selected.target) }} · {{ text('构建', 'Build') }} #{{
-              selected.run_id
-            }}
+            >{{ environment(selected.target) }}
+            <template v-if="selected.run_id">
+              · {{ text('构建', 'Build') }} #{{ selected.run_id }}</template
+            >
             · {{ text('申请人', 'Requester') }} {{ actor(selected.created_by) }}</span
           >
           <div>
@@ -629,8 +696,8 @@ onBeforeUnmount(reset)
             }}</span>
           </div>
           <p>{{ text('申请理由', 'Reason') }} · {{ selected.reason }}</p>
-          <p :class="{ danger: selected.check_status !== 'passed' }">
-            {{ checkLabel(selected.check_status) }}
+          <p :class="{ danger: !gatePassed(selected) }">
+            {{ approvalStatus(selected) }}
             <template v-if="selected.check_status === 'unavailable'">
               {{
                 text(
@@ -639,7 +706,7 @@ onBeforeUnmount(reset)
                 )
               }}
             </template>
-            <template v-else-if="selected.check_status !== 'passed'">
+            <template v-else-if="!gatePassed(selected)">
               {{
                 text(
                   '目前只能驳回。复检通过后刷新申请即可批准。',
@@ -688,70 +755,81 @@ onBeforeUnmount(reset)
               chosen.environment_version
             }}</small
           >
-          <p v-if="!canSeeBuilds" role="alert" class="error">
-            {{
-              text(
-                '缺少查看构建的权限，请联系项目维护者。',
-                'You need permission to view builds. Contact a project maintainer.',
-              )
-            }}
-          </p>
-          <BuildSelector
-            v-else-if="runs.length || builds.remote.active"
-            :remote="builds.remote"
-            v-model="runId"
-            :runs="runs"
-            :selected="run"
-            verified
-          />
-          <p v-else-if="runsLoading" role="status">{{ t('runs.loading') }}</p>
-          <p v-else-if="runsError" class="error" role="alert">
-            {{ translateError(runsError) }}
-            <button type="button" @click="changeBuildPage('refresh')">
-              {{ t('shell.retry') }}
-            </button>
-          </p>
-
-          <div v-else class="no-candidates" role="status">
-            {{
-              text(
-                '暂无可选构建。仅可申请最近一次复检通过的成功构建。',
-                'No eligible builds. A successful build must also pass its latest artifact check.',
-              )
-            }}
-            <div class="actions">
-              <RouterLink :to="path + '/runs'">{{ t('shell.runs') }}</RouterLink>
-              <RouterLink v-if="canSeeReports" :to="path + '/reports'">{{
-                text('质量报告', 'Quality reports')
-              }}</RouterLink>
+          <label v-if="chosen?.target === 'production'"
+            >{{ text('制品来源', 'Artifact source') }}
+            <select v-searchable name="source" v-model="source">
+              <option value="build" :disabled="!canSeeBuilds">
+                {{ text('项目构建', 'Project build') }}
+              </option>
+              <option value="external">{{ text('外部 OCI 镜像', 'External OCI image') }}</option>
+            </select>
+          </label>
+          <template v-if="!external">
+            <p v-if="!canSeeBuilds" role="alert" class="error">
+              {{
+                text(
+                  '缺少查看构建的权限。可选择命名生产 CD 发布已获许可的外部镜像。',
+                  'You cannot view builds. Select a named production CD pipeline to release a permitted external image.',
+                )
+              }}
+            </p>
+            <BuildSelector
+              v-else-if="runs.length || builds.remote.active"
+              :remote="builds.remote"
+              v-model="runId"
+              :runs="runs"
+              :selected="run"
+              verified
+            />
+            <p v-else-if="runsLoading" role="status">{{ t('runs.loading') }}</p>
+            <p v-else-if="runsError" class="error" role="alert">
+              {{ translateError(runsError) }}
               <button type="button" @click="changeBuildPage('refresh')">
-                {{ text('刷新构建', 'Refresh builds') }}
+                {{ t('shell.retry') }}
               </button>
+            </p>
+
+            <div v-else class="no-candidates" role="status">
+              {{
+                text(
+                  '暂无可选构建。仅可申请最近一次复检通过的成功构建。',
+                  'No eligible builds. A successful build must also pass its latest artifact check.',
+                )
+              }}
+              <div class="actions">
+                <RouterLink :to="path + '/runs'">{{ t('shell.runs') }}</RouterLink>
+                <RouterLink v-if="canSeeReports" :to="path + '/reports'">{{
+                  text('质量报告', 'Quality reports')
+                }}</RouterLink>
+                <button type="button" @click="changeBuildPage('refresh')">
+                  {{ text('刷新构建', 'Refresh builds') }}
+                </button>
+              </div>
+              <small v-if="!canSeeReports">
+                {{
+                  text(
+                    '当前账号不能查看质量报告，请联系有复检权限的成员。',
+                    'You cannot view quality reports. Ask a member with check permission for help.',
+                  )
+                }}
+              </small>
+              <small v-else-if="!canCheck">
+                {{
+                  text(
+                    '你可以查看报告。请联系有复检权限的成员发起检查。',
+                    'You can view reports. Ask a member with check permission to run the check.',
+                  )
+                }}
+              </small>
             </div>
-            <small v-if="!canSeeReports">
-              {{
-                text(
-                  '当前账号不能查看质量报告，请联系有复检权限的成员。',
-                  'You cannot view quality reports. Ask a member with check permission for help.',
-                )
-              }}
-            </small>
-            <small v-else-if="!canCheck">
-              {{
-                text(
-                  '你可以查看报告。请联系有复检权限的成员发起检查。',
-                  'You can view reports. Ask a member with check permission to run the check.',
-                )
-              }}
-            </small>
-          </div>
-          <ListPager
-            cursor
-            :model-value="builds.pageNumber.value"
-            :pages="builds.knownPages.value"
-            @update:model-value="changeBuildPage"
-            :disabled="runsLoading || busy"
-          />
+            <ListPager
+              cursor
+              :model-value="builds.pageNumber.value"
+              :pages="builds.knownPages.value"
+              @update:model-value="changeBuildPage"
+              :disabled="runsLoading || busy"
+            />
+          </template>
           <label
             >{{ text('目标环境', 'Target environment') }}
             <select v-searchable name="target" v-model="target" :disabled="!!chosen">
@@ -759,7 +837,7 @@ onBeforeUnmount(reset)
               <option value="production">{{ environment('production') }}</option>
             </select>
           </label>
-          <template v-if="target === 'production' && runId">
+          <template v-if="target === 'production' && (external || runId)">
             <p v-if="images.loading.value" role="status">{{ t('runs.loading') }}</p>
             <p v-else-if="images.error.value" class="error" role="alert">
               {{ translateError(images.error.value) }}
@@ -767,10 +845,15 @@ onBeforeUnmount(reset)
             </p>
             <p v-else-if="!images.items.value.length" role="status">
               {{
-                text(
-                  '请先为本次构建登记不可变 OCI 镜像。',
-                  'Register an immutable OCI image for this build first.',
-                )
+                external
+                  ? text(
+                      '暂无有效许可。请联系运维人员为当前 CD 版本登记已验证的镜像摘要。',
+                      'No active permits. Ask an operator to admit a verified digest for this CD revision.',
+                    )
+                  : text(
+                      '请先为本次构建登记不可变 OCI 镜像。',
+                      'Register an immutable OCI image for this build first.',
+                    )
               }}
             </p>
             <label v-else>
@@ -779,11 +862,19 @@ onBeforeUnmount(reset)
                 <option disabled value="">
                   {{ text('选择仓库与摘要', 'Select repository and digest') }}
                 </option>
-                <option v-for="i in images.items.value" :key="i.image" :value="i.image">
-                  {{ i.image }}
+                <option
+                  v-for="i in images.items.value"
+                  :key="i.id || i.image"
+                  :value="external ? i.id : i.image"
+                >
+                  {{ external ? '#' + i.id + ' · ' : '' }}{{ i.image }}
                 </option>
               </select>
-              <code v-if="image">{{ image }}</code>
+              <code v-if="chosenImage">{{ chosenImage.image }}</code>
+              <small v-if="external && chosenImage"
+                >{{ chosenImage.evidence }} · {{ text('许可到期', 'Permit expires') }}
+                {{ date(chosenImage.expires_at || '') }}</small
+              >
             </label>
             <ListPager
               cursor

@@ -11,9 +11,13 @@ export interface CDPipeline {
   ready: boolean
 }
 export interface DeliverySnapshot {
-  pipeline_id: string
-  pipeline_name: string
-  pipeline_version: string
+  source?: 'build' | 'external'
+  permit_id?: string
+  permit_evidence?: string
+  permit_expires_at?: string
+  pipeline_id?: string
+  pipeline_name?: string
+  pipeline_version?: string
   cd_id: string
   cd_name: string
   cd_version: string

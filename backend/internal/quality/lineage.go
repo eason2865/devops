@@ -8,9 +8,9 @@ import (
 // The run stores the immutable CI snapshot. Neither reports nor releases join
 // the mutable pipeline definition to display historical names and versions.
 type PipelineSnapshot struct {
-	PipelineID      string `json:"pipeline_id"`
-	PipelineName    string `json:"pipeline_name"`
-	PipelineVersion string `json:"pipeline_version"`
+	PipelineID      string `json:"pipeline_id,omitempty"`
+	PipelineName    string `json:"pipeline_name,omitempty"`
+	PipelineVersion string `json:"pipeline_version,omitempty"`
 }
 
 const PipelineSQL = `jsonb_build_object('pipeline_id',coalesce(b.pipeline_id::text,'default'),

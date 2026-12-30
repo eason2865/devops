@@ -15,6 +15,7 @@ export const liveTools = [
   'reports',
   'services',
   'repositories',
+  'variables',
   'clusters',
   'vms',
   'environments',
@@ -46,10 +47,10 @@ export function menuFor(user: User, project?: Project) {
     const links = Object.entries(items)
       .filter(([page]) => {
         if (!project && liveTools.includes(page)) return false
-        if (project && page === 'repositories')
+        if (project && ['repositories', 'variables'].includes(page))
           return (
             permits(project, 'project.manage') ||
-            (permits(project, 'pipeline.run') && permits(project, 'pipeline.view'))
+            permits(project, 'pipeline.view')
           )
         if (project && ['clusters', 'vms', 'environments'].includes(page))
           return ['project.manage', 'release.view', 'deployments.view'].some((k) =>

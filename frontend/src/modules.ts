@@ -7,6 +7,7 @@ export const groups: [string, string, Record<string, string>][] = [
       projects: '项目管理|Projects',
       home: '概览|Overview',
       services: '服务状态|Service health',
+      variables: '项目变量|Variables',
       repositories: '仓库管理|Repositories',
       members: '成员管理|Members',
     },

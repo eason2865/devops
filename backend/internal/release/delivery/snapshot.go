@@ -10,6 +10,10 @@ import (
 )
 
 type Snapshot struct {
+	Source             string `json:"source"`
+	PermitID           string `json:"permit_id,omitempty"`
+	Evidence           string `json:"permit_evidence,omitempty"`
+	Expires            string `json:"permit_expires_at,omitempty"`
 	CDID               string `json:"cd_id"`
 	CDName             string `json:"cd_name"`
 	CDVersion          string `json:"cd_version"`
@@ -18,7 +22,12 @@ type Snapshot struct {
 	EnvironmentVersion string `json:"environment_version"`
 }
 
-const SnapshotSQL = `jsonb_build_object('cd_id',coalesce(cd_id::text,'default'),'cd_name',cd_name,
+const SnapshotSQL = `jsonb_build_object(
+    'source',CASE WHEN permit_id IS NULL THEN 'build' ELSE 'external' END,
+    'permit_id',permit_id::text,
+    'permit_evidence',(SELECT i.evidence FROM external_image_permit i WHERE i.id=release_plan.permit_id),
+    'permit_expires_at',(SELECT i.expires_at FROM external_image_permit i WHERE i.id=release_plan.permit_id),
+    'cd_id',coalesce(cd_id::text,'default'),'cd_name',cd_name,
     'cd_version',cd_version::text,'environment_id',coalesce(environment_id::text,''),
     'environment_name',coalesce(nullif(environment_name,''),target),'environment_version',environment_version::text)`
 

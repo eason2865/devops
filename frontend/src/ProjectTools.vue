@@ -17,10 +17,18 @@ import { locale, t, translateError } from './i18n'
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ project: Project; tool: string }>()
 
+const revision = ref(0)
+function refresh() {
+  revision.value++
+  void load()
+}
 const path = computed(() => '/projects/' + props.project.id)
 const canDownload = computed(() => permits(props.project, 'artifact.download'))
 const { pipelineId, scoped } = usePipelineFilter()
 const options = ref<BuildOptions>()
+const additional = computed(
+  () => !!options.value?.sources.some((item) => item.extra_sources?.length),
+)
 const filters = [path, () => props.tool]
 const templates = useLocalPages(() => options.value?.templates ?? [], filters)
 const sources = useLocalPages(
@@ -131,7 +139,7 @@ onBeforeUnmount(() => {
   <div class="bar">
     <h2>{{ title }}</h2>
     <div class="actions">
-      <button :disabled="loading" :aria-label="text('刷新', 'Refresh')" @click="load">
+      <button :disabled="loading" :aria-label="text('刷新', 'Refresh')" @click="refresh">
         <RefreshCw />
       </button>
       <RouterLink
@@ -151,7 +159,13 @@ onBeforeUnmount(() => {
     v-model:search="query"
     :snapshots="artifacts"
   />
-  <GitSettings v-if="tool === 'repositories'" :project />
+  <GitSettings
+    v-if="tool === 'repositories'"
+    :project
+    :key="project.id + '-' + revision"
+    :extra-sources="additional"
+    @synced="load"
+  />
   <div v-if="error" class="bar error" role="alert">
     {{ translateError(error) }}
     <button @click="load">{{ t('shell.retry') }}</button>
@@ -249,6 +263,7 @@ onBeforeUnmount(() => {
       v-model="templates.pageNumber.value"
       :pages="templates.pageCount.value"
     />
+    <h3 v-if="tool === 'repositories'">{{ text('当前源码快照', 'Current source snapshot') }}</h3>
     <section v-if="tool === 'repositories'" class="card records-list sources">
       <div class="record labels">
         <span>{{ text('仓库', 'Repository') }}</span>
@@ -273,8 +288,8 @@ onBeforeUnmount(() => {
       v-model="sources.pageNumber.value"
       :pages="sources.pageCount.value"
     />
-    <section v-if="tool === 'repositories'" class="card source-help">
-      <h3>{{ text('绑定多个仓库', 'Bind multiple repositories') }}</h3>
+    <details v-if="tool === 'repositories'" class="card source-help">
+      <summary>{{ text('绑定多个仓库', 'Bind multiple repositories') }}</summary>
       <p>
         {{
           text(
@@ -296,7 +311,7 @@ onBeforeUnmount(() => {
           )
         }}
       </p>
-    </section>
+    </details>
   </template>
 
   <ListPager

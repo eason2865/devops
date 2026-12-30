@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DevOps Kubernetes API",
-    "version": "0.6.0",
+    "version": "0.7.0",
     "description": "通过 Kubernetes 的 web 服务访问控制台 API，默认使用 kubectl port-forward 转发至回环地址。独立集群使用 HTTPS 域名和 __Secure-devops 会话 Cookie。所有写请求使用 X-Requested-With，除会话登录和退出外，写请求都需提供幂等键。请求体最大 64 KiB。错误结构描述 Go API 响应，网关拦截请求时可能直接返回非 JSON 内容。"
   },
   "servers": [
@@ -6124,6 +6124,881 @@
         },
         "description": "只返回已批准生产计划的 JWE，要求 release.view、deployments.view 和 deployments.report。审计记录包含请求路径与状态。"
       }
+    },
+    "/api/projects/{id}/repositories": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "get": {
+        "operationId": "listRepositories",
+        "tags": [
+          "Builds"
+        ],
+        "summary": "项目仓库与同步状态",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "items": {
+                          "type": "array",
+                          "maxItems": 64,
+                          "items": {
+                            "$ref": "#/components/schemas/Repository"
+                          }
+                        }
+                      },
+                      "required": [
+                        "items"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createRepository",
+        "tags": [
+          "Builds"
+        ],
+        "summary": "登记受信 HTTPS 仓库",
+        "responses": {
+          "201": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "$ref": "#/components/schemas/Id"
+                        }
+                      },
+                      "required": [
+                        "id"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "url": {
+                    "type": "string",
+                    "format": "uri",
+                    "maxLength": 512,
+                    "pattern": "^https://"
+                  },
+                  "kind": {
+                    "enum": [
+                      "site",
+                      "stack"
+                    ]
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "name",
+                  "url",
+                  "kind",
+                  "enabled"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Fetch"
+          },
+          {
+            "$ref": "#/components/parameters/Key"
+          }
+        ]
+      }
+    },
+    "/api/projects/{id}/repositories/{repository_id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        },
+        {
+          "name": "repository_id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "in": "path"
+        }
+      ],
+      "patch": {
+        "operationId": "updateRepository",
+        "tags": [
+          "Builds"
+        ],
+        "summary": "编辑项目仓库",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "$ref": "#/components/schemas/Id"
+                        }
+                      },
+                      "required": [
+                        "id"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "url": {
+                    "type": "string",
+                    "format": "uri",
+                    "maxLength": 512,
+                    "pattern": "^https://"
+                  },
+                  "kind": {
+                    "enum": [
+                      "site",
+                      "stack"
+                    ]
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "version": {
+                    "$ref": "#/components/schemas/PipelineVersion"
+                  }
+                },
+                "required": [
+                  "name",
+                  "url",
+                  "kind",
+                  "enabled",
+                  "version"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Fetch"
+          },
+          {
+            "$ref": "#/components/parameters/Key"
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "removeRepository",
+        "tags": [
+          "Builds"
+        ],
+        "summary": "移除未绑定的仓库",
+        "responses": {
+          "204": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Fetch"
+          },
+          {
+            "$ref": "#/components/parameters/Key"
+          },
+          {
+            "name": "version",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/PipelineVersion"
+            },
+            "in": "query"
+          }
+        ]
+      }
+    },
+    "/api/projects/{id}/repositories/{repository_id}/probe": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        },
+        {
+          "name": "repository_id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "in": "path"
+        }
+      ],
+      "post": {
+        "operationId": "probeRepository",
+        "tags": [
+          "Builds"
+        ],
+        "summary": "异步测试连接并读取远程分支、标签",
+        "responses": {
+          "202": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "$ref": "#/components/schemas/Id"
+                        }
+                      },
+                      "required": [
+                        "id"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "version": {
+                    "$ref": "#/components/schemas/PipelineVersion"
+                  }
+                },
+                "required": [
+                  "version"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Fetch"
+          },
+          {
+            "$ref": "#/components/parameters/Key"
+          }
+        ]
+      }
+    },
+    "/api/projects/{id}/repositories/{repository_id}/sync": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        },
+        {
+          "name": "repository_id",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "in": "path"
+        }
+      ],
+      "post": {
+        "operationId": "syncRepository",
+        "tags": [
+          "Builds"
+        ],
+        "summary": "异步同步指定提交，分支漂移则拒绝",
+        "responses": {
+          "202": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "$ref": "#/components/schemas/Id"
+                        }
+                      },
+                      "required": [
+                        "id"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "ref": {
+                    "type": "string"
+                  },
+                  "commit": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{40}$"
+                  },
+                  "version": {
+                    "$ref": "#/components/schemas/PipelineVersion"
+                  }
+                },
+                "required": [
+                  "ref",
+                  "commit",
+                  "version"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Fetch"
+          },
+          {
+            "$ref": "#/components/parameters/Key"
+          }
+        ]
+      }
+    },
+    "/api/projects/{id}/variables": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "get": {
+        "operationId": "getProjectVariables",
+        "tags": [
+          "Builds"
+        ],
+        "summary": "读取非敏感项目变量",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ProjectVariables"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          }
+        }
+      },
+      "patch": {
+        "operationId": "updateProjectVariables",
+        "tags": [
+          "Builds"
+        ],
+        "summary": "按版本替换全部项目变量",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ProjectVariables"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectVariables"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Fetch"
+          },
+          {
+            "$ref": "#/components/parameters/Key"
+          }
+        ]
+      }
+    },
+    "/api/projects/{id}/cd_pipelines/{cd_id}/images": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        },
+        {
+          "name": "cd_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Id"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "listExternalImages",
+        "tags": [
+          "Releases"
+        ],
+        "summary": "查询当前 CD 可用的外部镜像许可",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "items": {
+                          "type": "array",
+                          "maxItems": 20,
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "id": {
+                                "$ref": "#/components/schemas/Id"
+                              },
+                              "image": {
+                                "type": "string"
+                              },
+                              "evidence": {
+                                "type": "string",
+                                "minLength": 1,
+                                "maxLength": 240
+                              },
+                              "expires_at": {
+                                "type": "string",
+                                "format": "date-time"
+                              }
+                            },
+                            "required": [
+                              "id",
+                              "image",
+                              "evidence",
+                              "expires_at"
+                            ],
+                            "additionalProperties": false
+                          }
+                        },
+                        "next_cursor": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "items",
+                        "next_cursor"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ]
+      }
     }
   },
   "components": {
@@ -6987,6 +7862,9 @@
           },
           "extra_sources": {
             "$ref": "#/components/schemas/ExtraSources"
+          },
+          "variables_version": {
+            "$ref": "#/components/schemas/PipelineVersion"
           }
         },
         "additionalProperties": false
@@ -7279,7 +8157,6 @@
       "NewRelease": {
         "type": "object",
         "required": [
-          "run_id",
           "target",
           "reason"
         ],
@@ -7297,7 +8174,7 @@
             "type": "string",
             "maxLength": 512,
             "pattern": "^[a-z0-9.-]+(:[0-9]+)?(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$",
-            "description": "完整 OCI 镜像引用。生产申请必须从同一项目和构建的已登记镜像选择，生产回执必须匹配批准的引用。预发布不传，历史未绑定记录省略。"
+            "description": "生产镜像完整引用，含不可变摘要。"
           },
           "cd_id": {
             "$ref": "#/components/schemas/PipelineId"
@@ -7307,6 +8184,15 @@
           },
           "environment_version": {
             "$ref": "#/components/schemas/PipelineVersion"
+          },
+          "source": {
+            "enum": [
+              "build",
+              "external"
+            ]
+          },
+          "permit_id": {
+            "$ref": "#/components/schemas/Id"
           }
         },
         "additionalProperties": false,
@@ -7329,7 +8215,53 @@
             ]
           }
         },
-        "description": "默认和命名发布均可选择本项目任意 CI 已通过最近复检的制品。指定命名发布流水线需提交 cd_id、cd_version、environment_version 以及绑定环境的 target，服务端核对构建来源、流水线和启用的环境与资源。命名 CD 按构建和具体环境防重，默认发布按构建和环境类型防重。"
+        "description": "默认使用已复检的项目构建。external 仅允许精确匹配许可的生产镜像、命名 CD 及当前环境版本，无需 CI。",
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "source"
+              ],
+              "properties": {
+                "source": {
+                  "const": "external"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "permit_id",
+                "cd_id",
+                "cd_version",
+                "environment_version",
+                "image"
+              ],
+              "properties": {
+                "target": {
+                  "const": "production"
+                },
+                "cd_id": {
+                  "$ref": "#/components/schemas/Id"
+                }
+              },
+              "not": {
+                "required": [
+                  "run_id"
+                ]
+              }
+            },
+            "else": {
+              "required": [
+                "run_id"
+              ],
+              "not": {
+                "required": [
+                  "permit_id"
+                ]
+              }
+            }
+          }
+        ]
       },
       "ReviewRelease": {
         "type": "object",
@@ -7355,7 +8287,6 @@
         "type": "object",
         "required": [
           "id",
-          "run_id",
           "artifact_digest",
           "check_status",
           "target",
@@ -7366,9 +8297,6 @@
           "reviewed_by",
           "reviewed_at",
           "review_note",
-          "pipeline_id",
-          "pipeline_name",
-          "pipeline_version",
           "cd_id",
           "cd_name",
           "cd_version",
@@ -7395,9 +8323,10 @@
               "passed",
               "failed",
               "unchecked",
-              "unavailable"
+              "unavailable",
+              "external"
             ],
-            "description": "制品最近一次复检通过、未通过、尚未复检或原构建与制品不可用。幂等重放返回原请求结果，查询最新状态请重新读取列表。"
+            "description": "构建制品复检结果或外部镜像许可状态。external 为有效的外部许可。"
           },
           "target": {
             "$ref": "#/components/schemas/ReleaseTarget"
@@ -7473,6 +8402,24 @@
           },
           "cd_ready": {
             "type": "boolean"
+          },
+          "source": {
+            "enum": [
+              "build",
+              "external"
+            ]
+          },
+          "permit_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "permit_evidence": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "permit_expires_at": {
+            "type": "string",
+            "format": "date-time"
           }
         },
         "additionalProperties": false,
@@ -7512,7 +8459,36 @@
               "$ref": "#/components/schemas/ReleaseText"
             }
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "source"
+              ],
+              "properties": {
+                "source": {
+                  "const": "external"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "permit_id",
+                "permit_evidence",
+                "permit_expires_at"
+              ]
+            },
+            "else": {
+              "required": [
+                "run_id",
+                "pipeline_id",
+                "pipeline_name",
+                "pipeline_version"
+              ]
+            }
+          }
+        ]
       },
       "ReleasePage": {
         "type": "object",
@@ -7709,13 +8685,9 @@
           "status",
           "target",
           "detail",
-          "run_id",
           "artifact_digest",
           "created_by",
           "created_at",
-          "pipeline_id",
-          "pipeline_name",
-          "pipeline_version",
           "cd_id",
           "cd_name",
           "cd_version",
@@ -7812,9 +8784,56 @@
           },
           "environment_version": {
             "$ref": "#/components/schemas/PipelineVersion"
+          },
+          "source": {
+            "enum": [
+              "build",
+              "external"
+            ]
+          },
+          "permit_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "permit_evidence": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "permit_expires_at": {
+            "type": "string",
+            "format": "date-time"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "required": [
+                "source"
+              ],
+              "properties": {
+                "source": {
+                  "const": "external"
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "permit_id",
+                "permit_evidence",
+                "permit_expires_at"
+              ]
+            },
+            "else": {
+              "required": [
+                "run_id",
+                "pipeline_id",
+                "pipeline_name",
+                "pipeline_version"
+              ]
+            }
+          }
+        ]
       },
       "DeploymentPage": {
         "type": "object",
@@ -9194,6 +10213,144 @@
             }
           }
         }
+      },
+      "Repository": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "maxLength": 512,
+            "pattern": "^https://"
+          },
+          "kind": {
+            "enum": [
+              "site",
+              "stack"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "version": {
+            "$ref": "#/components/schemas/PipelineVersion"
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "ref": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "refs": {
+            "type": "array",
+            "maxItems": 2000,
+            "items": {
+              "type": "object",
+              "properties": {
+                "ref": {
+                  "type": "string"
+                },
+                "commit": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{40}$"
+                }
+              },
+              "required": [
+                "ref",
+                "commit"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "state": {
+            "enum": [
+              "idle",
+              "pending",
+              "succeeded",
+              "failed"
+            ]
+          },
+          "operation": {
+            "enum": [
+              "",
+              "probe",
+              "sync"
+            ]
+          },
+          "error": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "url",
+          "kind",
+          "enabled",
+          "id",
+          "version",
+          "active",
+          "ref",
+          "commit",
+          "refs",
+          "state",
+          "operation",
+          "error"
+        ],
+        "additionalProperties": false
+      },
+      "ProjectVariables": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "$ref": "#/components/schemas/PipelineVersion"
+          },
+          "items": {
+            "type": "array",
+            "maxItems": 16,
+            "items": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "pattern": "^CI_[A-Z][A-Z0-9_]{0,31}$"
+                },
+                "value": {
+                  "type": "string",
+                  "maxLength": 256
+                },
+                "description": {
+                  "type": "string",
+                  "maxLength": 128
+                },
+                "enabled": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "name",
+                "value",
+                "enabled"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "version",
+          "items"
+        ],
+        "additionalProperties": false
       }
     }
   }

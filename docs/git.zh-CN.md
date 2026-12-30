@@ -2,6 +2,31 @@
 
 项目配置决定哪些推送可以构建。操作机运行 GitHub 接收器，验证签名、读取可信仓库并绑定源码。API 用操作机的个人访问令牌创建构建，Worker 继续按现有流程调度 Kubernetes Job。触发构建不自动发布，也不跳过复检和审批。
 
+## 在控制台同步远程仓库
+
+项目管理中的仓库页可登记最多 64 个 HTTPS 仓库。`pipeline.view` 或 `project.manage` 可查看，只有 `project.manage` 可变更、探测和同步。接口仅限控制台会话。主仓库一次选用一个，切换不会修改已入队任务。使用附加源码时继续按下节在操作机绑定，避免覆盖组合快照。
+
+先为受信仓库安装 Worker 的可选 Git 容器。将下列 JSON 保存在仓库外的权限为 0600 的文件中，把绝对路径赋给 `GIT_RULES`。项目编号和完整 URL 必须逐字匹配。私有仓库可在同一对象中加 `username` 和最小只读权限的 `token`。使用内部 CA 时在创建 Secret 的命令上加 `--from-file=ca.crt=/path/to/ca-bundle.pem`，证书包应覆盖所有获准主机。
+
+```json
+[{"project":1,"url":"https://github.com/eason2865/devops.git"}]
+```
+
+在本机安装后执行以下命令，已有 Secret 时由运维更新，避免覆盖其他项目。其他集群请将补丁中的镜像改为仓库中固定摘要的镜像并核对命名空间。
+
+```sh
+docker build -t devops-git:local deploy/git
+PYTHONPATH=scripts python3 -c 'import kube; kube.check_local(); kube.import_images(["devops-git:local"])'
+kubectl --context docker-desktop -n devops create secret generic devops-git --from-file=repositories.json="$GIT_RULES"
+kubectl --context docker-desktop -n devops patch deployment/worker --type=strategic --patch-file deploy/git/worker-patch.yaml
+kubectl --context docker-desktop -n devops rollout status deployment/worker
+```
+
+Git 容器仅监听 Pod 回环地址，Worker 的 Kubernetes 令牌单独挂载。重新创建 Worker 时请重新应用补丁。先在仓库页探测，再选择分支或标签同步。Worker 在写入前复核操作权限和源版本。引用已移动时重新探测，源码包上限为 32 MiB。停用仓库会阻止新的远程操作，已绑定的快照仍可使用。修改当前仓库地址、类型或删除前须先切换来源。
+
+远程同步与 GitHub 接收器均可更新主源码，请为同一项目选定一个写入方。手动切换前先暂停接收器。本机预发布另需在操作机审核相同仓库并检出对应提交，再按下节绑定相同来源，交付驱动会独立核对本地记录。不要给不可信仓库授予构建权限。
+
+
 ## 绑定主仓库和附加仓库
 
 先完成[数据库迁移](migrations.zh-CN.md)，再由可信操作机按确定的提交准备每个仓库。主仓库提供流水线执行入口。允许额外绑定最多 8 个 Git 仓库，单仓用法不变。以下命令将项目 12 的站点、共享代码和接口定义打成一份可追溯的源码包。

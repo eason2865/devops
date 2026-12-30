@@ -5,6 +5,7 @@ import { permits, ApiError, explain, mutation, request, type Project } from './a
 import { t, translateError } from './i18n'
 import { label } from './navigation'
 import Modal from './Modal.vue'
+import RemoteRepositories from './RemoteRepositories.vue'
 
 interface GitConfig {
   repository: string
@@ -16,7 +17,13 @@ interface GitConfig {
   last_run: string
 }
 
-const props = defineProps<{ project: Project }>()
+const props = defineProps<{ project: Project; extraSources?: boolean }>()
+const emit = defineEmits<{ synced: [] }>()
+const showPush = computed(
+  () =>
+    permits(props.project, 'project.manage') ||
+    (permits(props.project, 'pipeline.view') && permits(props.project, 'pipeline.run')),
+)
 const url = computed(() => '/projects/' + props.project.id + '/git')
 const config = ref<GitConfig>()
 const draft = ref<{ repository: string; branches: string; tags: string; enabled: boolean }>()
@@ -107,11 +114,23 @@ async function save() {
     if (!active?.signal.aborted) busy.value = false
   }
 }
-watch(url, load, { immediate: true })
+watch(
+  [url, showPush],
+  () => {
+    if (showPush.value) void load()
+    else {
+      controller?.abort()
+      close()
+      config.value = undefined
+    }
+  },
+  { immediate: true },
+)
 onBeforeUnmount(() => controller?.abort())
 </script>
 <template>
-  <section class="card git">
+  <RemoteRepositories :project :extra-sources @synced="emit('synced')" />
+  <section v-if="showPush" class="card git">
     <div class="bar">
       <h3><GitBranch /> GitHub</h3>
       <div class="actions">
@@ -123,7 +142,12 @@ onBeforeUnmount(() => controller?.abort())
         >
           <RefreshCw />
         </button>
-        <button v-if="config&&permits(project,'project.manage')" type="button" :disabled="busy" @click="edit">
+        <button
+          v-if="config && permits(project, 'project.manage')"
+          type="button"
+          :disabled="busy"
+          @click="edit"
+        >
           <Pencil />{{ label('配置推送触发|Configure pushes') }}
         </button>
       </div>
@@ -218,7 +242,7 @@ onBeforeUnmount(() => controller?.abort())
 </template>
 <style scoped>
 .git {
-  margin-top: 16px;
+  margin: 16px 0;
   overflow-wrap: anywhere;
 }
 .git .bar {

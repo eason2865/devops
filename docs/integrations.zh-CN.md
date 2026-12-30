@@ -30,6 +30,8 @@ kubectl -n devops rollout status deployment/api
 
 ## 构建
 
+可在 Worker 安装[远程 Git 容器](git.zh-CN.md)，按项目授权 HTTPS 源和只读凭据。在控制台手动选择分支或标签，不需要配置推送触发器。[项目变量](variables.zh-CN.md)在新建运行时固定。
+
 [GitHub 接收器](git.zh-CN.md)单独验证签名并使用操作机上的 Git 凭据和项目 PAT。接收器需要可达的回调入口。控制台只存仓库标识与触发规则。[步骤和非敏感参数](pipeline.zh-CN.md)随提交版本化。不要在参数或日志中放入密钥。只运行已审核的受信任仓库。
 
 ## 镜像仓库

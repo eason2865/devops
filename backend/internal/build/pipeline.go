@@ -59,13 +59,17 @@ type taskOptions map[string]taskOption
 var parameterName = regexp.MustCompile(`^CI_[A-Z][A-Z0-9_]{0,31}$`)
 var sensitiveName = regexp.MustCompile(`PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|PRIVATE_KEY|API_KEY`)
 
+func validParameter(key, value string) bool {
+	return parameterName.MatchString(key) && !sensitiveName.MatchString(key) && utf8.RuneCountInString(value) <= 256 && strings.IndexFunc(value, unicode.IsControl) < 0 && !strings.ContainsAny(value, "\u2028\u2029")
+}
+
 func (opts taskOptions) valid(stages []string) bool {
 	for id, opt := range opts {
 		if !slices.Contains(stages, id) || strings.TrimSpace(opt.Name) == "" || utf8.RuneCountInString(opt.Name) > 64 || strings.IndexFunc(opt.Name, unicode.IsControl) >= 0 || strings.ContainsAny(opt.Name, "\u2028\u2029") || opt.Timeout < 1 || opt.Timeout > 900 || opt.Parameters == nil || len(opt.Parameters) > 16 {
 			return false
 		}
 		for key, value := range opt.Parameters {
-			if !parameterName.MatchString(key) || sensitiveName.MatchString(key) || utf8.RuneCountInString(value) > 256 || strings.IndexFunc(value, unicode.IsControl) >= 0 || strings.ContainsAny(value, "\u2028\u2029") {
+			if !validParameter(key, value) {
 				return false
 			}
 		}

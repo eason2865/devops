@@ -50,8 +50,8 @@ INSERT INTO schema_migrations(version, filename, sha256)
 \endif
 SQL
 done
-if [ "$version" -lt 32 ] || [ "$version" -gt 999 ]; then
-    echo "Expected migrations 001 through at least 032, got $version files" >&2
+if [ "$version" -lt 35 ] || [ "$version" -gt 999 ]; then
+    echo "Expected migrations 001 through at least 035, got $version files" >&2
     exit 1
 fi
 # The old installer had no ledger. Pin its original sorted file checksums.
@@ -158,6 +158,12 @@ GRANT UPDATE(status,reason,lease_until,stage_status) ON build_run TO devops_api;
 GRANT SELECT,INSERT,UPDATE(status,reviewed_by,reviewed_at,review_note) ON release_plan TO devops_api;
 GRANT SELECT,INSERT ON artifact_check,deployment_record,notice_read TO devops_api;
 GRANT SELECT ON local_source TO devops_api;
+GRANT SELECT, UPDATE(lock_version) ON external_image_permit TO devops_api;
+GRANT SELECT,INSERT,UPDATE ON project_variables TO devops_api;
+GRANT SELECT,INSERT,UPDATE,DELETE ON project_repository TO devops_api;
+GRANT USAGE ON SEQUENCE project_repository_id_seq TO devops_api;
+GRANT SELECT,UPDATE(state,error,refs,lease_until,version) ON project_repository TO devops_worker;
+GRANT UPDATE(repository_id,source_ref) ON local_source TO devops_worker;
 GRANT SELECT,INSERT,UPDATE(kind,git_commit,archive_sha,extra_sources) ON local_source TO devops_worker;
 GRANT SELECT,INSERT,UPDATE(withdrawn_at) ON announcement TO devops_api;
 GRANT SELECT,INSERT,UPDATE(name,last_used_at,revoked_at) ON personal_token TO devops_api;

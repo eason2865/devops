@@ -1,0 +1,38 @@
+# Strategic merge patch. Replace the image with a registry digest off Docker Desktop.
+spec:
+  template:
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: worker
+          volumeMounts:
+            - {name: worker-access, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true}
+        - name: git
+          image: devops-git:local
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          resources:
+            requests: {cpu: 25m, memory: 32Mi}
+            limits: {cpu: "1", memory: 384Mi, ephemeral-storage: 512Mi}
+          volumeMounts:
+            - {name: git-config, mountPath: /run/git, readOnly: true}
+            - {name: git-tmp, mountPath: /tmp}
+      volumes:
+        - name: worker-access
+          projected:
+            sources:
+              - serviceAccountToken: {expirationSeconds: 3600, path: token}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items: [{key: ca.crt, path: ca.crt}]
+              - downwardAPI:
+                  items: [{path: namespace, fieldRef: {apiVersion: v1, fieldPath: metadata.namespace}}]
+        - name: git-config
+          secret:
+            secretName: devops-git
+            defaultMode: 0440
+        - name: git-tmp
+          emptyDir: {sizeLimit: 384Mi}

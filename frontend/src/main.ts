@@ -6,6 +6,7 @@ import Projects from './Projects.vue'
 import Builds from './Builds.vue'
 import Members from './Members.vue'
 import Dashboard from './Dashboard.vue'
+import ProjectVariables from './ProjectVariables.vue'
 import ProjectTools from './ProjectTools.vue'
 import { liveTools, releaseTools } from './navigation'
 const Releases = () => import('./Releases.vue')
@@ -74,6 +75,7 @@ const router = createRouter({
     { path: '/projects', component: Projects, meta: { tool: 'projects' } },
     { path: '/projects/:id', redirect: (to) => to.path + '/home' },
     { path: '/projects/:id/runs', component: Builds, meta: { tool: 'runs' } },
+    { path: '/projects/:id/variables', component: ProjectVariables, meta: { tool: 'variables' } },
     { path: '/projects/:id/members', component: Members, meta: { tool: 'members' } },
     {
       path: '/projects/:id/:tool(repositories|templates|artifacts)',

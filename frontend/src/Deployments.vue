@@ -15,7 +15,7 @@ import { usePages } from './usePages'
 interface Deployment extends DeliverySnapshot {
   id: string
   release_id: string
-  run_id: string
+  run_id?: string
   artifact_digest: string
   action: 'deploy' | 'rollback'
   status: 'succeeded' | 'failed'
@@ -100,7 +100,7 @@ onBeforeUnmount(() => {
   <section v-else class="card records-list deployments">
     <div class="record labels">
       <span>{{ label('状态|Status') }}</span><span>{{ label('操作|Action') }}</span
-      ><span>{{ label('发布 / 构建|Release / Build') }}</span>
+      ><span>{{ label('发布 / 来源|Release / Source') }}</span>
       <span>{{ label('部署信息|Deployment details') }}</span><span>{{
         label('上报时间|Reported')
       }}</span>
@@ -122,7 +122,10 @@ onBeforeUnmount(() => {
       >
       <span class="secondary"
         ><span class="mobile-label">{{ label('发布|Release') }} </span>#{{ item.release_id }} /
-        <span class="mobile-label">{{ label('构建|Build') }} </span>#{{ item.run_id }}
+        <template v-if="item.source === 'external'">{{ label('外部镜像|External OCI') }}</template>
+        <template v-else
+          ><span class="mobile-label">{{ label('构建|Build') }} </span>#{{ item.run_id }}</template
+        >
         <small><CellText :text="deliveryName(item)" /></small
       ></span>
       <CellText
@@ -139,10 +142,16 @@ onBeforeUnmount(() => {
               : item.target === 'devops'
                 ? 'DevOps'
                 : label('静态站点|Static site'),
-            'CI · ' +
-              pipelineName(item.pipeline_id, item.pipeline_name) +
-              ' · v' +
-              (item.pipeline_version || '0'),
+            item.source === 'external'
+              ? label('外部镜像许可|External permit') +
+                ' #' +
+                item.permit_id +
+                ' · ' +
+                item.permit_evidence
+              : 'CI · ' +
+                pipelineName(item.pipeline_id, item.pipeline_name) +
+                ' · v' +
+                (item.pipeline_version || '0'),
             'CD · ' + deliveryName(item) + ' · v' + (item.cd_version || '0'),
             item.environment_id && item.environment_name + ' · v' + item.environment_version,
             item.image && label('批准的镜像|Approved image') + ' ' + item.image,

@@ -1,0 +1,164 @@
+package build
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"devops/internal/api"
+	"github.com/jackc/pgx/v5"
+)
+
+type remoteWork struct {
+	ID, Project, Version, Actor    int64
+	URL, Operation, Kind, Expected string
+	remoteRef
+	Expired bool
+}
+type remoteResult struct {
+	refs         []remoteRef
+	sha, problem string
+}
+
+func (c *controller) syncRepositories(ctx context.Context) {
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		if err := c.processRepository(ctx, "http://127.0.0.1:8189/git"); err != nil && !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil {
+			slog.Warn("repository synchronization interrupted; will retry")
+		}
+	}
+}
+
+// A claim never holds a connection while Git is running. Incrementing the
+// revision on every lease fences delayed responses from a former Worker.
+func (c *controller) processRepository(ctx context.Context, connector string) error {
+	var work remoteWork
+	err := c.db.QueryRow(ctx, `WITH candidate AS (
+  SELECT id FROM project_repository WHERE state='pending' AND (lease_until IS NULL OR lease_until<now())
+  ORDER BY requested_at FOR UPDATE SKIP LOCKED LIMIT 1)
+  UPDATE project_repository r SET lease_until=now()+interval '100 seconds',version=version+1
+  FROM candidate WHERE r.id=candidate.id RETURNING r.id,project_id,version,requested_by,url,operation,kind,
+  expected_sha,requested_ref,requested_commit,requested_at < now()-interval '10 minutes'`).Scan(
+		&work.ID, &work.Project, &work.Version, &work.Actor, &work.URL, &work.Operation, &work.Kind, &work.Expected, &work.Ref, &work.Commit, &work.Expired)
+	if err != nil {
+		return err
+	}
+	result := remoteResult{problem: "operation_timeout"}
+	if !work.Expired {
+		result = c.fetchRepository(ctx, connector, work)
+	}
+	return pgx.BeginFunc(ctx, c.db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", -work.Project); err != nil {
+			return err
+		}
+		var reserved int64
+		if err := tx.QueryRow(ctx, `SELECT id FROM project_repository WHERE id=$1 AND version=$2 AND state='pending' AND enabled FOR UPDATE`, work.ID, work.Version).Scan(&reserved); err != nil {
+			return err
+		}
+		grants, err := api.ProjectGrants(ctx, tx, work.Project, work.Actor)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if !slices.Contains(grants, "project.manage") {
+			result.problem = "permission_revoked"
+		}
+		if result.problem == "" && work.Operation == "sync" {
+			result.problem, err = work.publish(ctx, tx, result.sha)
+			if err != nil {
+				return err
+			}
+		}
+		state := "succeeded"
+		if result.problem != "" {
+			state = "failed"
+		}
+		_, err = tx.Exec(ctx, `UPDATE project_repository SET state=$2,error=$3,lease_until=NULL,
+    refs=CASE WHEN operation='probe' AND $2='succeeded' THEN $4::jsonb ELSE refs END,version=version+1 WHERE id=$1`,
+			work.ID, state, result.problem, result.refs)
+		return err
+	})
+}
+
+func (work remoteWork) publish(ctx context.Context, tx pgx.Tx, sha string) (string, error) {
+	old, err := current(ctx, tx, work.Project)
+	if err != nil {
+		return "", err
+	}
+	if old.sha != work.Expected {
+		return "source_changed", nil
+	}
+	if len(old.extras) > 0 {
+		return "extra_sources", nil
+	}
+	var busy bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM build_run WHERE project_id=$1 AND status IN ('pending','running'))`, work.Project).Scan(&busy); err != nil {
+		return "", err
+	}
+	if busy {
+		return "source_busy", nil
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO local_source(project_id,kind,git_commit,archive_sha,repository_id,source_ref)
+ VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(project_id) DO UPDATE SET kind=EXCLUDED.kind,git_commit=EXCLUDED.git_commit,
+ archive_sha=EXCLUDED.archive_sha,repository_id=EXCLUDED.repository_id,source_ref=EXCLUDED.source_ref`,
+		work.Project, work.Kind, work.Commit, sha, work.ID, work.Ref)
+	return "", err
+}
+
+func (c *controller) fetchRepository(ctx context.Context, connector string, w remoteWork) remoteResult {
+	bad := remoteResult{problem: "connection_failed"}
+	ctx, cancel := context.WithTimeout(ctx, 85*time.Second)
+	defer cancel()
+	data, _ := json.Marshal(map[string]any{"project": w.Project, "url": w.URL, "operation": w.Operation, "ref": w.Ref, "commit": w.Commit})
+	req, err := http.NewRequestWithContext(ctx, "POST", connector, bytes.NewReader(data))
+	if err != nil {
+		return bad
+	}
+	req.Header.Set("Content-Type", "application/json")
+	client := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := client.Do(req)
+	if err != nil {
+		return remoteResult{problem: "connector_unavailable"}
+	}
+	defer res.Body.Close()
+	switch res.StatusCode {
+	case 403:
+		return remoteResult{problem: "repository_not_allowed"}
+	case 409:
+		return remoteResult{problem: "ref_changed"}
+	case 413:
+		return remoteResult{problem: "source_too_large"}
+	case 200:
+	default:
+		return bad
+	}
+	if w.Operation == "probe" {
+		var refs []remoteRef
+		if readCommand(io.LimitReader(res.Body, 1<<20), &refs) != nil || len(refs) == 0 || len(refs) > 2000 {
+			return bad
+		}
+		for _, v := range refs {
+			if !gitCommit.MatchString(v.Commit) || len(v.Ref) > 240 || strings.ContainsAny(v.Ref, "\r\n\x00") || (!strings.HasPrefix(v.Ref, "refs/heads/") && !strings.HasPrefix(v.Ref, "refs/tags/")) {
+				return bad
+			}
+		}
+		return remoteResult{refs: refs}
+	}
+	sha := res.Header.Get("X-Archive-Sha256")
+	if !sourceDigest.MatchString(sha) || res.Header.Get("X-Git-Commit") != w.Commit || store(c.source(sha), res.Body, 32<<20, sha) != nil {
+		return bad
+	}
+	return remoteResult{sha: sha}
+}

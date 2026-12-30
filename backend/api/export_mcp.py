@@ -25,6 +25,7 @@ ROUTES = {
     PROJECT + "/build_options": ("get",),
     PROJECT + "/cd_pipelines": ("get", "post"),
     PROJECT + "/cd_pipelines/{cd_id}": ("patch",),
+    PROJECT + "/cd_pipelines/{cd_id}/images": ("get",),
     PROJECT + "/environments": ("get",),
     PROJECT + "/git": ("get",),
     PROJECT + "/pipelines": ("get", "post"),

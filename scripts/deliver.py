@@ -51,7 +51,8 @@ class Client:
                             code = json.loads(res.read(8192))['error']['code']
                         except (ValueError, KeyError, TypeError):
                             code = None
-                        if code in ('check_required', 'check_failed', 'bundle_expired', 'delivery_changed'):
+                        if code in ('check_required', 'check_failed', 'bundle_expired', 'delivery_changed',
+                                    'external_image_unavailable'):
                             raise GateRejected(code)
                     raise RuntimeError(f'{prefix}{path} HTTP {res.status}, expected {expect}, request {res.getheader("X-Request-ID")}')
                 if path == '/auth/login':

@@ -4,21 +4,53 @@
 
 ## 上线准备
 
-1. 先完成[数据库迁移](migrations.zh-CN.md)。在同一项目内选择已通过最新复检的成功构建，登记其完整镜像引用，如 `registry.example.org/shop/web@sha256:<64位十六进制摘要>`。登记是发布人对来源的声明。审批人应核对仓库、摘要与构建来源，按组织策略验证镜像签名。
-2. 发起生产申请，选择该构建已登记的镜像，交由另一人审核。镜像和 ZIP 摘要分别固定。旧生产申请没有镜像绑定，需重新申请。生产驱动不下载 ZIP，也不接受额外传入的镜像。
+1. 先完成[数据库迁移](migrations.zh-CN.md)。使用内部构建时，在同一项目内选择已通过最新复检的成功构建，登记其完整镜像引用，如 `registry.example.org/shop/web@sha256:<64位十六进制摘要>`。登记是发布人对来源的声明。审批人应核对仓库、摘要与构建来源，按组织策略验证镜像签名。
+2. 发起生产申请，选择该构建已登记的镜像或[已获许可的外部镜像](#独立发布外部-oci-镜像)，交由另一人审核。若来源是内部构建，镜像和 ZIP 摘要分别固定。旧生产申请没有镜像绑定，需重新申请。生产驱动不下载 ZIP，也不接受额外传入的镜像。
 3. 在目标命名空间预建一个 Service 和两个采用 RollingUpdate 的 Deployment，使用相同的应用端口、依赖和容器名称。稳定组至少一个副本，金丝雀组初始为零副本。两个 Deployment 的 `spec.selector.matchLabels.track` 和 Pod 标签分别为 `stable` 和 `canary`。Service 只匹配公共应用标签，仅选择这两组 Pod，禁止发布未就绪地址。两个组的目标容器都要有 HTTP readinessProbe，原镜像也必须使用同一仓库且固定摘要，保证旧版本仍可拉取。
 4. 部署凭据只需对这两个 Deployment 的 get 和 patch、目标 Service 的 get，以及命名空间内 Pod 和 EndpointSlice 的 list。用独立操作账号和受控 kubeconfig，不要把集群凭据交给构建任务。操作期间暂停其他同步和扩缩容工具。为同一目标保留一个写入方。
 5. 通过服务端口转发连接本机控制台。发布 PAT 要有 `release.view`、`deployments.view`、`deployments.report`，外部接口规则需允许本人、项目、计划和部署记录接口。命名 CD 流水线还需允许 `GET /openapi/projects/{id}/environments`。默认连接 `127.0.0.1:18180`，可用 `DEVOPS_PORT` 指定本机转发端口。
 
 ## 绑定环境
 
-使用命名 CD 流水线时，请先登记 Kubernetes 集群并启用生产环境。集群地址填写操作机的 kubeconfig 上下文名称，命名空间填写实际工作负载所在的命名空间。CD 流水线只绑定目标环境。申请时可以选择本项目任意 CI 的合格制品。每张计划固定构建、制品摘要、生产镜像、CD 版本和环境版本。发布和部署记录保留构建发生时的 CI 名称和版本，支持同时按 `pipeline_id` 与 `cd_id` 筛选。
+使用命名 CD 流水线时，请先登记 Kubernetes 集群并启用生产环境。集群地址填写操作机的 kubeconfig 上下文名称，命名空间填写实际工作负载所在的命名空间。CD 流水线只绑定目标环境。申请时可以选择本项目任意 CI 的合格制品。每张计划固定制品来源、摘要、生产镜像、CD 版本和环境版本。使用内部构建的发布和部署记录保留构建发生时的 CI 名称和版本，支持同时按 `pipeline_id` 与 `cd_id` 筛选。按 CI 筛选时不包含外部镜像。
 
 同一次构建可以同时申请不同的目标环境。例如两个预发布环境可以各有一张待审批申请，各自独立审批、部署和回退。若多条 CD 指向同一环境，按环境 ID 共享一个待审批名额。默认发布没有环境 ID，按预发布、生产分别防重，与命名环境互不阻塞。重复提交会返回 `409 duplicate_plan`。已有申请批准或驳回后，可再次申请。若审批前 CD 或环境版本发生变化，请先驳回过期申请再重新提交。
 
 操作机的生产配置文件必须指定与审批记录一致的 `environment_id`。驱动逐项核对环境 ID、名称、版本、启用状态、生产类型、Kubernetes 上下文与命名空间。工作负载和服务由操作机的受信配置指定，驱动核对对象名称、命名空间、工作负载身份及 Service 选择器。环境记录不能替换本地目标文件。此灰度驱动只支持 Kubernetes。
 
 所有 CI 均可使用内置默认发布。默认发布没有命名环境，配置文件须省略 `environment_id`，由操作员核实目标文件和部署权限。命名 CD 计划不能使用默认发布配置。
+
+## 独立发布外部 OCI 镜像
+
+已有外部流水线的团队可直接把镜像交给命名 CD 发布到 Kubernetes 生产环境。先完成迁移 035 并升级全部 API 实例及操作机脚本。此入口不会创建 CI、构建记录、复检结果或 ZIP 文件，也不改变内部构建的门禁。
+
+1. 由独立操作员核实仓库、发布者、镜像签名及扫描结果，确认精确摘要与生产配置允许的仓库匹配。平台只记录核验凭据的引用，不会自动验签或扫描。不得在核验说明中填写密钥、带签名的链接或敏感信息。
+2. 通过[许可命令](../scripts/image_permit.py)登记一个镜像摘要。必填项目 ID、CD ID、完整镜像、CD 版本、环境版本和核验说明。限小写全限定域名、可选端口、精确仓库路径与 SHA-256 摘要，不接受标签或通配符。有效期 1 至 720 小时，默认 24 小时。示例中的摘要和 ID 需替换为真实值。
+
+```bash
+python3 scripts/image_permit.py grant 1 3 \
+  registry.example.org/shop/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa \
+  --cd-version 2 --environment-version 4 --evidence 'Verification ticket 302' --hours 24
+```
+
+命令输出许可 ID、CD ID、镜像及到期时间，并记录数据库账号和操作机用户名。默认使用 Docker Desktop 的 `devops/db-0`。外部数据库需安装 `psql`，在 `grant` 或 `revoke` 前加 `--host db.example.org --ca /secure/ca.crt --passfile /secure/pgpass --user operator`。连接使用 5432、devops 库和 `verify-full`。密码文件仅允许本人读写。使用独立管理账号，禁止把发放和撤销权限授予 API 或 Worker。
+
+3. 在发布申请中选择命名生产 CD、外部 OCI 镜像和对应许可。外部调用需具备 `release.create`，并允许 `GET /openapi/projects/{id}/cd_pipelines/{cd_id}/images` 和原有发布申请接口。申请示例为以下 JSON。
+
+```json
+{
+  "target": "production",
+  "source": "external",
+  "cd_id": "3",
+  "cd_version": "2",
+  "environment_version": "4",
+  "permit_id": "7",
+  "image": "registry.example.org/shop/web@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "reason": "上线已核验的外部版本"
+}
+```
+
+4. 由另一人复核许可及对应证据后审批，按下文执行生产部署。提交、审批及部署成功上报均会检查许可。环境或 CD 版本变化、许可过期或撤销后，旧申请无法继续发布。可驳回旧申请，登记新许可后重新申请。撤销示例为 `python3 scripts/image_permit.py revoke 1 7`，参数依次为项目 ID 和许可 ID。撤销不会自动更改运行中的工作负载，已发布版本仍可按部署记录回退。
 
 ## 使用加密导入的集群凭据
 

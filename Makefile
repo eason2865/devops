@@ -10,7 +10,7 @@ contract:
 	python3 backend/api/check.py
 	python3 backend/api/export_mcp.py >/dev/null
 guards:
-	python3 -m compileall -q scripts deploy/job
+	python3 -m compileall -q scripts deploy/job deploy/git
 	bash -n scripts/build.sh
 	sh -n deploy/k8s/init.sh
 manifests:

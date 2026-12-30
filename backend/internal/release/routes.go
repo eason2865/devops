@@ -17,6 +17,7 @@ import (
 
 func Register(m *http.ServeMux) {
 	api.Handle(m, "GET /api/projects/{id}/cd_pipelines", cdList)
+	api.Handle(m, "GET /api/projects/{id}/cd_pipelines/{cd_id}/images", images)
 	api.Handle(m, "POST /api/projects/{id}/cd_pipelines", cdSave)
 	api.Handle(m, "PATCH /api/projects/{id}/cd_pipelines/{cd_id}", cdSave)
 	api.Handle(m, "GET /api/projects/{id}/releases/{release_id}/download", download)
@@ -30,7 +31,7 @@ type plan struct {
 	delivery.Snapshot
 	Ready    bool   `json:"cd_ready"`
 	ID       string `json:"id"`
-	Run      string `json:"run_id"`
+	Run      string `json:"run_id,omitempty"`
 	Digest   string `json:"artifact_digest"`
 	Target   string `json:"target"`
 	Image    string `json:"image,omitempty"`
@@ -44,13 +45,16 @@ type plan struct {
 	Check    string `json:"check_status"`
 }
 
-const fields = `id::text,run_id::text,artifact_digest,target,coalesce(image,''),reason,created_by::text,
+const fields = `id::text,coalesce(run_id::text,''),artifact_digest,target,coalesce(image,''),reason,created_by::text,
  to_char(created_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),status,
  coalesce(reviewed_by::text,''),coalesce(to_char(reviewed_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),''),review_note,
- coalesce((SELECT ` + quality.BuildStatusSQL + ` FROM build_run
+ CASE WHEN permit_id IS NOT NULL THEN
+      CASE WHEN EXISTS(SELECT 1 FROM external_image_permit i WHERE i.id=release_plan.permit_id AND ` + delivery.PermitActive + `)
+           THEN 'external' ELSE 'unavailable' END
+ ELSE coalesce((SELECT ` + quality.BuildStatusSQL + ` FROM build_run
     WHERE build_run.project_id=release_plan.project_id AND build_run.id=release_plan.run_id
-      AND build_run.artifact_digest=release_plan.artifact_digest AND build_run.status='succeeded'), 'unavailable'),
-    (SELECT ` + quality.PipelineSQL + ` FROM build_run b WHERE b.project_id=release_plan.project_id AND b.id=release_plan.run_id),
+      AND build_run.artifact_digest=release_plan.artifact_digest AND build_run.status='succeeded'), 'unavailable') END,
+    coalesce((SELECT ` + quality.PipelineSQL + ` FROM build_run b WHERE b.project_id=release_plan.project_id AND b.id=release_plan.run_id),'{}'::jsonb),
     ` + delivery.SnapshotSQL + `,(cd_id IS NULL OR EXISTS(` + delivery.CurrentSQL + `))`
 
 func scan(row pgx.Row) (plan, error) {
@@ -131,7 +135,9 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 		return nil, err
 	}
 	var in struct {
-		Run                string  `json:"run_id"`
+		Run                *string `json:"run_id"`
+		Source             string  `json:"source"`
+		Permit             *string `json:"permit_id"`
 		CD                 string  `json:"cd_id"`
 		CDVersion          string  `json:"cd_version"`
 		EnvironmentVersion string  `json:"environment_version"`
@@ -143,13 +149,23 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 		return nil, err
 	}
 	in.Reason = strings.TrimSpace(in.Reason)
-	id, err := strconv.ParseInt(in.Run, 10, 64)
-	if err != nil || id < 1 || strconv.FormatInt(id, 10) != in.Run || !valid(in.Reason) || (in.Target != "staging" && in.Target != "production") {
-		return nil, api.Fail(422, "invalid_release", "请检查构建、目标环境和发布理由")
+	external := in.Source == "external"
+	if !valid(in.Reason) || (in.Target != "staging" && in.Target != "production") ||
+		(in.Source != "" && in.Source != "build" && !external) ||
+		(external && (in.Target != "production" || in.Run != nil || in.Permit == nil || !positiveID(*in.Permit) || !positiveID(in.CD) || in.Image == nil)) ||
+		(!external && (in.Permit != nil || in.Run == nil || !positiveID(*in.Run))) {
+		return nil, api.Fail(422, "invalid_release", "请检查制品来源、目标环境和发布理由")
 	}
-	digest, err := quality.RequirePassed(r.Context(), tx, r.PathValue("id"), id, "")
-	if err != nil {
-		return nil, err
+	var id *int64
+	var digest string
+	var err error
+	if !external {
+		run, _ := strconv.ParseInt(*in.Run, 10, 64)
+		id = &run
+		digest, err = quality.RequirePassed(r.Context(), tx, r.PathValue("id"), run, "")
+		if err != nil {
+			return nil, err
+		}
 	}
 	destination, err := resolveCD(r, tx, in.Target, in.CD, in.CDVersion, in.EnvironmentVersion)
 	if err != nil {
@@ -159,25 +175,32 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 		if in.Image == nil || len(*in.Image) > 512 || strings.ContainsRune(*in.Image, 0) {
 			return nil, api.Fail(422, "invalid_release", "请选择该构建已登记的生产镜像")
 		}
-		var registered bool
-		if err := tx.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM run_image
+		if external {
+			digest, err = externalDigest(r, tx, *in.Permit, *in.Image, destination)
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			var registered bool
+			if err := tx.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM run_image
 			WHERE project_id=$1 AND run_id=$2 AND image=$3)`, r.PathValue("id"), id, *in.Image).Scan(&registered); err != nil {
-			return nil, err
-		}
-		if !registered {
-			return nil, api.Fail(422, "invalid_release", "生产镜像与本项目构建不匹配")
+				return nil, err
+			}
+			if !registered {
+				return nil, api.Fail(422, "invalid_release", "生产镜像与本项目构建不匹配")
+			}
 		}
 	} else if in.Image != nil {
 		return nil, api.Fail(422, "invalid_release", "预发布只使用构建制品")
 	}
-	// Let the two partial unique indexes arbitrate concurrent submissions:
+	// Let the partial unique indexes arbitrate concurrent submissions:
 	// named destinations use the environment ID, default ones the target.
 	p, err := scan(tx.QueryRow(r.Context(), `INSERT INTO release_plan(project_id,run_id,artifact_digest,target,reason,created_by,image,
- cd_id,cd_name,cd_version,environment_id,environment_name,environment_version)
- VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'default')::bigint,$9,$10,NULLIF($11,'')::bigint,$12,$13) ON CONFLICT DO NOTHING RETURNING `+fields,
-		r.PathValue("id"), id, digest, in.Target, in.Reason, a.ID, in.Image, destination.CDID, destination.CDName, destination.CDVersion, destination.EnvironmentID, destination.EnvironmentName, destination.EnvironmentVersion))
+ cd_id,cd_name,cd_version,environment_id,environment_name,environment_version,permit_id)
+ VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'default')::bigint,$9,$10,NULLIF($11,'')::bigint,$12,$13,$14) ON CONFLICT DO NOTHING RETURNING `+fields,
+		r.PathValue("id"), id, digest, in.Target, in.Reason, a.ID, in.Image, destination.CDID, destination.CDName, destination.CDVersion, destination.EnvironmentID, destination.EnvironmentName, destination.EnvironmentVersion, in.Permit))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, api.Fail(409, "duplicate_plan", "该构建在此环境已有待审批计划")
+		return nil, api.Fail(409, "duplicate_plan", "该制品在此环境已有待审批计划")
 	}
 	return p, err
 }
@@ -199,11 +222,12 @@ func review(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	}
 	project, id := r.PathValue("id"), r.PathValue("release_id")
 	// Lock the pending decision first so concurrent reviewers cannot overwrite each other.
-	var creator, run int64
+	var creator int64
+	var run, permit *int64
 	var state, digest string
 	var unbound bool
-	err := tx.QueryRow(r.Context(), `SELECT created_by,status,run_id,artifact_digest,target='production' AND image IS NULL FROM release_plan
-		WHERE project_id=$1 AND id=$2 FOR UPDATE`, project, id).Scan(&creator, &state, &run, &digest, &unbound)
+	err := tx.QueryRow(r.Context(), `SELECT created_by,status,run_id,permit_id,artifact_digest,target='production' AND image IS NULL FROM release_plan
+		WHERE project_id=$1 AND id=$2 FOR UPDATE`, project, id).Scan(&creator, &state, &run, &permit, &digest, &unbound)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, api.Fail(404, "not_found", "发布计划不存在或不可见")
 	}
@@ -223,7 +247,11 @@ func review(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 		if unbound {
 			return nil, api.Fail(409, "invalid_release", "历史申请未绑定生产镜像，请驳回并重新申请")
 		}
-		if _, err := quality.RequirePassed(r.Context(), tx, project, run, digest); err != nil {
+		if permit != nil {
+			if err := delivery.RequirePermit(r.Context(), tx, project, *permit); err != nil {
+				return nil, err
+			}
+		} else if _, err := quality.RequirePassed(r.Context(), tx, project, *run, digest); err != nil {
 			return nil, err
 		}
 	}

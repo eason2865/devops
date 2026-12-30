@@ -233,6 +233,15 @@ class Target:
                     raise RuntimeError('Readiness lost during observation')
 
 
+def eligible(plan):
+    if plan.get('source', 'build') == 'build':
+        return plan['check_status'] == 'passed'
+    return (plan.get('source') == 'external' and plan['check_status'] == 'external'
+            and plan.get('permit_id') and not plan.get('run_id')
+            and plan.get('environment_id') and plan.get('cd_id') not in (None, '', 'default')
+            and plan['image'].partition('@')[2] == plan.get('artifact_digest'))
+
+
 def approved(client, target, release, *, recovery=False):
     plan = next((p for p in client.entries(target.base + '/releases') if p['id'] == release), None)
     require(plan and plan['target'] == 'production' and plan['status'] == 'approved',
@@ -273,7 +282,7 @@ def execute(client, target, release, rollback, actor, plan):
     if state.get('release') != release or state.get('project') != config['project']:
         require(not rollback and (not state or state['phase'] in TERMINAL), 'Another operation owns this target')
         plan = approved(client, target, release)
-        require(plan['check_status'] == 'passed', 'Latest artifact check must pass')
+        require(eligible(plan), 'An eligible build or active external image permit is required')
         require(not any(d['release_id'] == release and d['target'] == 'production'
                         for d in client.entries(target.base + '/deployments')), 'Plan already executed')
         canary = target.get('canary')
@@ -300,11 +309,11 @@ def execute(client, target, release, rollback, actor, plan):
         target.wait(state, False)
     if state['phase'] in ('canary', 'promoting'):
         try:
-            require(approved(client, target, release)['check_status'] == 'passed', 'Promotion gate revoked')
+            require(eligible(approved(client, target, release)), 'Promotion gate revoked')
             if state['phase'] == 'canary':
                 target.scale_canary(state, True)
                 target.wait(state, True, observe=True)
-                require(approved(client, target, release)['check_status'] == 'passed', 'Quality gate revoked')
+                require(eligible(approved(client, target, release)), 'Quality gate revoked')
                 state = target.advance(state, dict(state, phase='promoting'))
             # A restart after draining the canary must not wait for it to reappear.
             if target.get('canary')['spec']['replicas']:

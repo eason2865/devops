@@ -94,7 +94,7 @@ func Handle(m *http.ServeMux, pattern string, h Handler) {
 }
 func execute(r *http.Request, env requestEnv, h Handler) (any, int, error) {
 	ctx := r.Context()
-	for _, param := range []string{"id", "cd_id", "resource_id", "environment_id", "pipeline_id", "member_id", "artifact_id", "run_id", "release_id", "token_id", "user_id", "notice_id", "rule_id"} {
+	for _, param := range []string{"id", "cd_id", "resource_id", "repository_id", "environment_id", "pipeline_id", "member_id", "artifact_id", "run_id", "release_id", "token_id", "user_id", "notice_id", "rule_id"} {
 		if raw := r.PathValue(param); raw != "" {
 			n, e := strconv.ParseInt(raw, 10, 64)
 			if e != nil || n <= 0 || strconv.FormatInt(n, 10) != raw {
@@ -189,7 +189,11 @@ func write(r *http.Request, tx pgx.Tx, a Actor, op string, h Handler, body []byt
 		return nil, 0, Fail(422, "invalid_version", "成员版本格式无效")
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	sum := sha256.Sum256(append([]byte(r.Header.Get("If-Match")+"\x00"), body...))
+	precondition := r.Header.Get("If-Match")
+	if r.Pattern == "DELETE /api/projects/{id}/repositories/{repository_id}" {
+		precondition += "\x00" + r.URL.RawQuery
+	}
+	sum := sha256.Sum256(append([]byte(precondition+"\x00"), body...))
 	// Reserve the receipt before calling the handler. Concurrent duplicates wait for commit.
 	tag, err := tx.Exec(ctx, `insert into request_key(actor_id,operation,key,input_hash) values($1,$2,$3,$4)
  on conflict(actor_id,operation,key) do update set input_hash=excluded.input_hash,expires_at=excluded.expires_at,status=null,result=null
@@ -219,7 +223,7 @@ func write(r *http.Request, tx pgx.Tx, a Actor, op string, h Handler, body []byt
 	case "POST":
 		status = 201
 		switch r.Pattern {
-		case "POST /api/projects/{id}/runs", "POST /api/projects/{id}/runs/{run_id}/rerun":
+		case "POST /api/projects/{id}/repositories/{repository_id}/probe", "POST /api/projects/{id}/repositories/{repository_id}/sync", "POST /api/projects/{id}/runs", "POST /api/projects/{id}/runs/{run_id}/rerun":
 			status = 202
 		case "POST /api/projects/{id}/runs/{run_id}/cancel", "POST /api/projects/{id}/releases/{release_id}/review":
 			status = 200
@@ -267,7 +271,9 @@ func canReplay(r *http.Request, tx pgx.Tx, a Actor) error {
 			return err
 		}
 		permission = "pipeline.edit"
-	case "POST /api/projects/{id}/resources", "PATCH /api/projects/{id}/resources/{resource_id}", "POST /api/projects/{id}/environments", "PATCH /api/projects/{id}/environments/{environment_id}", "PATCH /api/projects/{id}", "PATCH /api/projects/{id}/git":
+	case "PATCH /api/projects/{id}/variables", "POST /api/projects/{id}/repositories", "PATCH /api/projects/{id}/repositories/{repository_id}",
+		"DELETE /api/projects/{id}/repositories/{repository_id}", "POST /api/projects/{id}/repositories/{repository_id}/probe", "POST /api/projects/{id}/repositories/{repository_id}/sync",
+		"POST /api/projects/{id}/resources", "PATCH /api/projects/{id}/resources/{resource_id}", "POST /api/projects/{id}/environments", "PATCH /api/projects/{id}/environments/{environment_id}", "PATCH /api/projects/{id}", "PATCH /api/projects/{id}/git":
 		permission = "project.manage"
 	case "PATCH /api/projects/{id}/pipeline", "POST /api/projects/{id}/pipelines", "PATCH /api/projects/{id}/pipelines/{pipeline_id}":
 		permission = "pipeline.edit"

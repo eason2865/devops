@@ -26,7 +26,13 @@ const choices = computed(() => {
 </script>
 
 <template>
-  <PipelineFilter :project :snapshots :disabled v-model="pipeline" class="delivery-ci" />
+  <PipelineFilter
+    :project
+    :snapshots="snapshots.filter((row) => row.source !== 'external')"
+    :disabled
+    v-model="pipeline"
+    class="delivery-ci"
+  />
   <select
     v-if="choices.length || cd"
     v-searchable

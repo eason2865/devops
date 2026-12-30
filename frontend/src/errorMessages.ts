@@ -23,6 +23,11 @@ export const errorMessages: Record<string, string> = {
   接口规则不存在: 'Rule not found.',
 
   缺少发布或审批权限: 'Publisher or approver access is required.',
+  外部镜像许可已失效或与发布目标不匹配:
+    'The image permit has expired, was revoked or does not match this destination.',
+  '请检查制品来源、目标环境和发布理由': 'Check the artifact source, destination and reason.',
+  该制品在此环境已有待审批计划:
+    'A pending request already exists for this artifact and destination.',
   发布视图无效: 'Invalid release view.',
   '请检查构建、目标环境和发布理由': 'Check the build, target and reason.',
   未找到可发布的成功构建: 'The successful build could not be found.',
