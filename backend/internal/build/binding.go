@@ -52,8 +52,9 @@ func (s sourceBinding) matchesManifest(path string) bool {
 
 type binding struct {
 	input
-	sha    string
-	extras []sourceRevision
+	sha       string
+	extras    []sourceRevision
+	overrides map[string]binding
 }
 
 func (b binding) bound() bool { return b.Template != "" }
@@ -70,7 +71,7 @@ func current(ctx context.Context, tx pgx.Tx, project int64) (binding, error) {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return binding{}, nil
 	}
-	return binding{input{"local-" + kind + "@1", "git@" + commit}, sha, extras}, err
+	return binding{input: input{"local-" + kind + "@1", "git@" + commit}, sha: sha, extras: extras}, err
 }
 
 func (b binding) names() (string, string) {

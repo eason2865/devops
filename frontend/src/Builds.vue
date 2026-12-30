@@ -196,7 +196,12 @@ async function choose(preferred = pipelineId.value || 'default') {
   selectedPipeline.value = preferred
   try {
     const [result, list] = await Promise.all([
-      request<BuildOptions>(path + '/build_options', { signal: controller.signal }),
+      request<BuildOptions>(
+        path +
+          '/build_options' +
+          (preferred === 'default' ? '' : '?pipeline_id=' + encodeURIComponent(preferred)),
+        { signal: controller.signal },
+      ),
       page<Pipeline>(path + '/pipelines', '', controller.signal),
     ])
     pipelines.value = list.items.filter((item) => !item.archived && item.kind !== 'unbound')
@@ -220,9 +225,7 @@ async function run() {
       pipeline_version: pipeline.version,
       template_ref: template.value,
       source_ref: source.value,
-      ...(selectedSource.value?.extra_sources?.length
-        ? { archive_sha: selectedSource.value.sha }
-        : {}),
+      ...(selectedSource.value?.sha ? { archive_sha: selectedSource.value.sha } : {}),
     })
     if (active !== scope) return
     receipt.value = { id: result.id, canceled: false }
@@ -515,10 +518,19 @@ onBeforeUnmount(() => {
       <p v-if="options && (!template || !source)" class="error" role="alert">
         {{ t('runs.noOptions') }}
       </p>
-      <fieldset v-if="options && template && source" :disabled="busy">
+      <fieldset
+        v-if="options && (pipelines.length > 1 || (pipelines.length && template && source))"
+        :disabled="busy"
+      >
         <label
           >{{ label('CI 流水线|CI pipeline')
-          }}<select v-searchable name="pipeline_id" v-model="selectedPipeline" required>
+          }}<select
+            v-searchable
+            name="pipeline_id"
+            v-model="selectedPipeline"
+            @change="choose(selectedPipeline)"
+            required
+          >
             <option v-if="!selected" :value="selectedPipeline" disabled>
               {{ label('当前流水线不可用，请重新选择|Unavailable. Select a pipeline') }}
             </option>
@@ -527,27 +539,29 @@ onBeforeUnmount(() => {
             </option>
           </select></label
         >
-        <label
-          >{{ t('runs.template')
-          }}<select v-searchable required v-model="template">
-            <option v-for="option in options.templates" :key="option.ref" :value="option.ref">
-              {{ option.name }}
-            </option>
-          </select></label
-        >
-        <label
-          >{{ t('runs.source')
-          }}<select v-searchable required v-model="source">
-            <option v-for="s in options.sources" :key="s.ref" :value="s.ref">
-              {{ s.name }}
-            </option>
-          </select></label
-        >
+        <div v-if="options && selectedSource" class="source-review">
+          <div class="bar">
+            <strong
+              >{{ label('源码快照|Source snapshot') }} ·
+              {{ 1 + (selectedSource.extra_sources?.length || 0) }}</strong
+            ><small
+              >{{ options.templates[0]?.name
+              }}<template v-if="options.independent">
+                · {{ label('独立绑定|Independent sources') }}</template
+              ></small
+            >
+          </div>
+          <div>
+            <span>{{ label('主仓库|Primary') }}</span><code>{{ selectedSource.ref }}</code>
+          </div>
+          <div v-for="extra in selectedSource.extra_sources" :key="extra.alias">
+            <span>.sources/{{ extra.alias }}/</span><code>{{ extra.commit }}</code>
+          </div>
+          <small
+            >{{ t('runs.sourceDigest') }} <code>{{ selectedSource.sha }}</code></small
+          >
+        </div>
         <small v-if="template === archiveRef">{{ label(archiveNotice) }}</small>
-        <small>{{ t('runs.sourceDigest') }} {{ selectedSource?.sha }}</small>
-        <small v-for="extra in selectedSource?.extra_sources" :key="extra.alias">
-          .sources/{{ extra.alias }}/ · {{ extra.commit }}
-        </small>
       </fieldset>
       <p v-else-if="busy" role="status">{{ t('runs.loadingOptions') }}</p>
       <div class="actions">
@@ -571,6 +585,25 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.source-review {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.source-review > div:not(.bar) {
+  display: grid;
+  grid-template-columns: minmax(70px, 25%) 1fr;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+.source-review code {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
 .bar > .actions {
   margin-left: auto;
 }

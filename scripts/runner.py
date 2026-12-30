@@ -84,11 +84,13 @@ def operator():
         proc.wait(timeout=10)
 
 
-def upload(source, data):
+def upload(source, data, *, inherited_by=None):
     if len(data) > 32*MIB or digest(data) != source['sha']:
         raise ValueError('Invalid source archive, maximum size is 32 MiB')
     with operator() as request:
         params = dict(source)
+        if inherited_by:
+            params['inherited_by'] = inherited_by
         if 'extra_sources' in params:
             params['extra_sources'] = json.dumps(params['extra_sources'], separators=(',', ':'))
         request('bind?'+urlencode(params), data)
@@ -178,7 +180,7 @@ def saved_archive(binding):
     return data
 
 
-def pin(project, kind, repository=None, *, commit=None, extra_sources=(), reuse=None):
+def pin(project, kind, repository=None, *, commit=None, extra_sources=(), reuse=None, inherited_by=None):
     if kind in ('site', 'archive') and not repository:
         raise ValueError('Provide the local Git repository with --repository')
     path = Path(repository).resolve() if repository else ROOT
@@ -210,7 +212,7 @@ def pin(project, kind, repository=None, *, commit=None, extra_sources=(), reuse=
     with tempfile.NamedTemporaryFile(dir=SOURCES, delete=False) as out:
         out.write(data)
     os.replace(out.name, SOURCES/(source['sha']+'.tar'))
-    return upload(source, data)
+    return upload(source, data, inherited_by=inherited_by)
 
 
 def sync(project):

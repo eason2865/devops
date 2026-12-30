@@ -2,14 +2,14 @@
 import { computed, ref, watch } from 'vue'
 import { Download, GitFork } from '@lucide/vue'
 import { label } from './navigation'
-import { stageName, taskType } from './stages'
+import { stageName } from './stages'
 
 const props = defineProps<{ kind: string; stages: string[] }>()
 const stage = ref(props.stages[0])
 const mode = ref('full')
 const file = ref('pipeline.json')
 const archive = computed(() => props.kind === 'archive')
-const owner = computed(() => (props.stages.includes('build') ? 'build' : 'test'))
+const owner = computed(() => ['build', 'test'].find((id) => props.stages.includes(id)))
 watch(
   () => props.stages,
   (stages) => {
@@ -27,7 +27,7 @@ const files = computed<Record<string, string>>(() => {
       scripts['test.sh'] = 'set -eu\nnode --test > "$DEVOPS_ARTIFACT"\n'
   }
   const required = archive.value
-    ? ['.devops/' + taskType(stage.value) + '.sh', '.devops/pipeline.json']
+    ? ['.devops/steps/syntax.sh', '.devops/pipeline.json']
     : site
       ? ['build.mjs', 'smoke.cjs']
       : ['scripts/build.sh', 'deploy/k8s/init.sh']
@@ -87,10 +87,10 @@ const url = computed(
       }}
     </summary>
     <div class="content">
-      <p v-if="archive">
+      <p v-if="archive && owner">
         {{
           label(
-            '在仓库 .devops/ 中为所选任务各提供一个同名脚本，扩展名可为 .sh、.py 或 .mjs。下方示例使用 Shell 脚本，pipeline.json 和 steps/ 为可选前置检查。|Provide one matching .sh, .py or .mjs script per selected task in .devops/. The example uses shell scripts. The pre-checks in pipeline.json and steps/ are optional.',
+            '主仓库的 .devops/ 中需为所选的 build 或 test 提供同名脚本，扩展名为 .sh、.py 或 .mjs。下方示例使用 Shell 脚本，pipeline.json 和 steps/ 为可选前置检查。|Provide one matching .sh, .py or .mjs script under .devops/ in the primary repository for each selected build or test task. The sample uses shell scripts. The pre-checks in pipeline.json and steps/ are optional.',
           )
         }}
         {{
@@ -101,6 +101,13 @@ const url = computed(
         <code>{{ owner }}</code>
       </p>
       <p v-else>
+        <template v-if="archive">
+          {{
+            label(
+              '仅使用通用任务时会自动归档摘要报告，无需提供 build 或 test 脚本。|When using only shared tasks, a summary report is archived automatically. No build or test script is needed.',
+            )
+          }}
+        </template>
         {{
           label(
             '在受信任的 Git 仓库中添加前置检查。将下面四个示例文件放入 .devops/，审核提交后同步源码。画布保存编排与任务配置，不会写入 Git。|Add checks in a trusted Git repository. Save all four sample files under .devops/, review the commit and sync the source. Saving the layout and task settings does not write to Git.',

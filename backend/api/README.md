@@ -32,14 +32,62 @@ For writes, send one unique `Idempotency-Key` per command. Retry a lost response
 
 Project settings writes are console-only. When `builds_paused` is true, new run and rerun requests return HTTP 409. Queued runs continue and cancellation remains available.
 
-Use `q` on the runs collection to search across pages by run ID, pipeline, source, template or digest. Use `view=artifacts` on the runs collection to page over successful builds with an artifact. Use `view=release` for builds whose latest check passed. Release rows include `check_status`. A failed or missing check blocks a new request, approval, staging download or successful deployment report. A rollback or failure report remains possible. Deployment keys are unique per project and persist beyond the general request cache. Retry with the original identity.
+Use `q` on the runs collection to search across pages by run ID, pipeline, source, template or digest. Use `view=artifacts` on the runs collection to page over successful builds with an artifact. Use `view=release` for release candidates whose latest check passed. Archive builds are excluded. Release rows include `check_status`. A failed or missing check blocks a new request, approval, staging download or successful deployment report. A rollback or failure report remains possible. Deployment keys are unique per project and persist beyond the general request cache. Retry with the original identity.
 
 Before mutating a production target, persist a random operation ID and reserve the approved release with `POST /projects/{id}/releases/{release_id}/claim`. The publisher needs `deployments.report` and an OpenAPI rule allowing this path. Send the approved image and a stable target fingerprint. Retrying the same claim rechecks eligibility, even with the original HTTP key. Use `{operation_id}-{action}-{status}` as the production receipt key. The [production driver](../../docs/production.zh-CN.md) implements recovery for interrupted upgrades.
 
 ## Pipelines and sources
 
-Use `/projects/{id}/pipelines` for named CI pipelines and `/projects/{id}/pipeline` for the default. A pipeline stores ordered groups of up to three parallel tasks. Additional instances have stable suffixes such as `unit.2`. Optional `task_options` are keyed by instance ID. Never supply secrets in task parameters. Pass the selected `pipeline_id` to create or filter runs. Multi-repository submissions must also send `archive_sha` from the selected build source. Run history preserves the exact task settings and source revisions.
+The examples below use the external API prefix for pipeline operations. Use the console prefix `/api/` with a browser session for repository administration.
 
-Archive CI reports include `format: binary`. Check `digest_ok` and `archive_ok` for those reports. The HTML check does not apply. The ZIP contains a single `artifact.bin` and is excluded from release candidates.
+### Select a pipeline and run it
+
+1. Read `GET /openapi/projects/{id}/pipelines`. The active directory includes the default and up to 96 named pipelines, with a limit of 32 per template type. The directory shows compatible pipelines, archive pipelines and pipelines with independent source bindings. Use `archived=true` to list archived pipelines across types in pages of 32, using `next_cursor` for the next request.
+2. Read `GET /openapi/projects/{id}/build_options?pipeline_id=7` for the selected pipeline. Use `default` or omit the parameter for the project's default. A named pipeline inherits the project source until it has its own binding. Check `data.independent` for an independent source. A missing or false value indicates that the project binding applies. An archive pipeline always uses `local-archive@1` even when it inherits a site or stack checkout.
+3. Send `POST /openapi/projects/{id}/runs` with that same `pipeline_id`, `pipeline_version` from the directory entry's `version`, `template_ref` from `templates[0].ref`, `source_ref` from `sources[0].ref` and `archive_sha` from `sources[0].sha`. The version precondition is optional. The digest is required for manual builds with multiple repositories. On `409 pipeline_changed` or `409 source_changed`, read and confirm the new configuration before resubmitting with a new idempotency key.
+4. Filter `GET /openapi/projects/{id}/runs?pipeline_id=7` by the same ID. A rerun keeps the original task settings, variables and source revisions. Check `can_rerun` before requesting it.
+
+### Configure tasks
+
+On a project with a bound source, use `POST /openapi/projects/{id}/pipelines` to create a named CI pipeline. Omit `kind` to follow the project template or set `kind` to `archive` for a standalone archive pipeline. For example, this payload runs a repository script and Go tests in parallel.
+
+```json
+{
+  "name": "Verify API",
+  "kind": "archive",
+  "stages": ["shell", "gotest"],
+  "groups": [["shell", "gotest"]],
+  "task_options": {
+    "shell": {
+      "name": "Verify inputs",
+      "path": "ci/check.sh",
+      "timeout_seconds": 60,
+      "parameters": {}
+    }
+  }
+}
+```
+
+Groups run in order with up to three tasks in parallel. A pipeline can have up to 24 task instances. Use suffixes such as `shell.2` for additional instances and retain the unsuffixed task. Key `task_options` by the complete instance ID. Keep credentials out of task parameters.
+
+| Task | Path relative to the selected checkout |
+| --- | --- |
+| `shell`, `python`, `node` | Required script ending in `.sh`, `.py` or `.mjs`, respectively |
+| `files` | Required path to a nonempty file |
+| `gotest`, `nodetest` | Optional directory, defaulting to the repository root |
+
+These six tasks accept `source_alias` to select a pinned auxiliary repository. Omit it for the primary repository. Use a relative path without `.`, `..` or `.sources` segments. The API rejects missing aliases with `409 source_alias_missing`. The built-in template tasks always use their predefined entry points.
+
+Archive CI reports include `format: binary`. Check `digest_ok` and `archive_ok` for those reports. The ZIP contains a single `artifact.bin` and is excluded from release candidates. With only the tasks listed above, the file contains a JSON task summary. Use the built-in `build` or `test` task for a repository-produced binary.
+
+### Manage source bindings in the console
+
+These operations require a browser session. The MCP export excludes repository management and source removal. Console writes require `X-Requested-With: fetch` and a unique `Idempotency-Key`.
+
+- Read `GET /api/projects/{id}/repositories?pipeline_id=7` to find the explicit remote `binding`. A null binding indicates there is no explicit remote binding for that target. The `active` flag on each row always refers to the default primary repository. Keep the top-level `data.binding_sha` from this lookup for the sync precondition. For the default target this includes an operator-managed snapshot. For an inheriting pipeline it is empty.
+- Probe each enabled repository, then submit `POST /api/projects/{id}/repositories/{repository_id}/sync` with the primary repository's `version`, `ref`, `commit`, the target `pipeline_id` and a complete `extra_sources` list. Send the original `binding_sha` in double quotes in `If-Match`, using `If-Match: ""` when no explicit binding exists. A concurrent replacement returns `409 source_changed`. Older clients may omit this header and will only detect target changes after enqueueing. Each of up to eight entries contains `repository_id`, `alias`, `ref` and `commit`. All repository IDs and aliases must be unique. Pass `[]` to remove all auxiliary repositories. An existing multi-repository binding requires an explicit list. A 202 response queues the request. Check the primary row's `state` and `error`. The old binding stays in effect until the new snapshot is published.
+- Restore inheritance with `DELETE /api/projects/{id}/pipelines/{pipeline_id}/source`. Send the current `binding.archive_sha` in a quoted header such as `If-Match: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"`. A successful request returns 204. On `409 source_busy`, wait for the affected build or sync to finish. On `409 source_changed`, refresh the binding before retrying. The default source must support the current pipeline type and its task aliases.
+
+### Delivery
 
 Named CD pipelines target environments. Release creation selects a checked build independently of its CI pipeline. For a named production CD pipeline, list eligible operator permits with `GET /openapi/projects/{id}/cd_pipelines/{cd_id}/images` and choose an authorized digest instead of a build. See [production releases](../../docs/production.zh-CN.md). Remote Git management and project variable editing require a console session. Cluster inventory and service telemetry are console-only. By default, Kubeconfig imports retain only the context name. The console can also use the project's `resources/kubeconfig_key` public key to encrypt selected credentials before upload. Only an authorized operator with an approved production release can fetch the encrypted payload from `GET /openapi/projects/{id}/releases/{release_id}/kubeconfig/download`. The private key stays on the deployment host. This download is excluded from the MCP export.

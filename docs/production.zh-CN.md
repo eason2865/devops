@@ -69,7 +69,7 @@ python3 -m venv .local/deploy-env
 
 ## 生产计划占用
 
-先迁移至 037 并升级全部 API 实例和操作机脚本。升级前暂停新发布，尽量让旧操作结束。PAT 白名单须允许 `POST /openapi/projects/{id}/releases/{release_id}/claim`，调用账号需有 `deployments.report`。内置驱动会在第一次改动工作负载前占用计划。每份生产审批仅允许一个发布账号、一个操作 ID 和一个目标指纹。同一账号在另一台机器发起新操作也会冲突。
+先按[迁移手册](migrations.zh-CN.md)升级到 038 并更新全部 API 实例和操作机脚本。升级前暂停新发布，尽量让旧操作结束。PAT 白名单须允许 `POST /openapi/projects/{id}/releases/{release_id}/claim`，调用账号需有 `deployments.report`。内置驱动会在第一次改动工作负载前占用计划。每份生产审批仅允许一个发布账号、一个操作 ID 和一个目标指纹。同一账号在另一台机器发起新操作也会冲突。
 
 操作机在 `.local/production/claims/` 持久保存随机操作 ID。将该目录与目标文件一同私密备份。中断后使用原账号、相同目标文件和原操作机重试。更换操作机时先停止旧进程，再还原备份，切勿让两台机器共用活动日志。占用不会按时间自动转给其他人。遇到 `409 deployment_claim_conflict` 先检查原操作机、目标及部署记录，不能用新的随机 ID 重试。
 

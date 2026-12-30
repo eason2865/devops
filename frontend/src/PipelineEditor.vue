@@ -16,7 +16,7 @@ import {
 import { explain, mutation, permits, type Project } from './api'
 import { t, translateError } from './i18n'
 import { label } from './navigation'
-import { pipelineName, type Pipeline } from './stages'
+import { pipelineName, templateNames, type Pipeline } from './stages'
 import { useLocalPages } from './useLocalPages'
 import ListPager from './ListPager.vue'
 import { usePages } from './usePages'
@@ -181,6 +181,9 @@ onBeforeUnmount(() => {
           >
             <span>{{ pipelineName(item.id, item.name) }}</span>
           </button>
+          <small v-if="item.kind !== 'unbound'" class="template">{{
+            templateNames[item.kind]
+          }}</small>
         </div>
         <span role="cell" class="shape"
           >{{ item.groups.length }} {{ label('阶段|stages') }} · {{ item.stages.length }}
@@ -336,6 +339,14 @@ onBeforeUnmount(() => {
 .line-name svg {
   color: var(--link);
 }
+.template {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
+  background: var(--subtle);
+  padding: 2px 5px;
+  border-radius: 4px;
+}
 .pipeline-name {
   min-width: 0;
   text-align: start;
@@ -372,6 +383,7 @@ article .actions {
 @container admin-list (max-width:660px) {
   .line-name {
     grid-area: identity;
+    flex-wrap: wrap;
   }
   .version {
     grid-area: version;

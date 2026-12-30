@@ -277,7 +277,7 @@ func canReplay(r *http.Request, tx pgx.Tx, a Actor) error {
 			return err
 		}
 		permission = "pipeline.edit"
-	case "PATCH /api/projects/{id}/variables", "POST /api/projects/{id}/repositories", "PATCH /api/projects/{id}/repositories/{repository_id}",
+	case "DELETE /api/projects/{id}/pipelines/{pipeline_id}/source", "PATCH /api/projects/{id}/variables", "POST /api/projects/{id}/repositories", "PATCH /api/projects/{id}/repositories/{repository_id}",
 		"DELETE /api/projects/{id}/repositories/{repository_id}", "POST /api/projects/{id}/repositories/{repository_id}/probe", "POST /api/projects/{id}/repositories/{repository_id}/sync",
 		"POST /api/projects/{id}/resources", "PATCH /api/projects/{id}/resources/{resource_id}", "POST /api/projects/{id}/environments", "PATCH /api/projects/{id}/environments/{environment_id}", "PATCH /api/projects/{id}", "PATCH /api/projects/{id}/git":
 		permission = "project.manage"

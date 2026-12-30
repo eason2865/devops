@@ -26,6 +26,7 @@ func Register(m *http.ServeMux) {
 	api.Handle(m, "GET /api/projects/{id}/pipelines", directory)
 	api.Handle(m, "POST /api/projects/{id}/pipelines", saveNamed)
 	api.Handle(m, "PATCH /api/projects/{id}/pipelines/{pipeline_id}", saveNamed)
+	api.Handle(m, "DELETE /api/projects/{id}/pipelines/{pipeline_id}/source", inheritSource)
 	api.Handle(m, "GET /api/projects/{id}/pipeline", configuration)
 	api.Handle(m, "PATCH /api/projects/{id}/pipeline", configuration)
 	api.Handle(m, "GET /api/projects/{id}/runs", list)
@@ -77,6 +78,7 @@ func (b binding) readRun(row pgx.Row, user int64, access grants) (run, error) {
 		x.Groups = serial(x.Stages)
 		x.GroupNames = make([]string, len(x.Groups))
 	}
+	b = b.forPipeline(x.PipelineID, x.Template)
 	x.CanCancel = access.canCancel() && user == x.author && (x.Status == "pending" || x.Status == "running")
 	x.CanRerun = access.canDispatch(true) && (x.Status == "succeeded" || x.Status == "failed" || x.Status == "canceled") &&
 		b.bound() && x.input == b.input && x.SHA == b.sha && slices.Equal(x.Extras, b.extras) && defaultPipeline(b.Template).validPlan(x.Stages, x.Groups)
@@ -85,37 +87,68 @@ func (b binding) readRun(row pgx.Row, user int64, access grants) (run, error) {
 }
 
 func authorize(r *http.Request, tx pgx.Tx, a api.Actor) (int64, grants, binding, error) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id < 1 {
-		return 0, nil, binding{}, api.Fail(400, "invalid_project", "项目编号无效")
-	}
-	access, err := membership(r.Context(), tx, id, a.ID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, nil, binding{}, api.Fail(404, "not_found", "项目不存在或不可见")
-	}
+	id, access, err := projectAccess(r, tx, a)
 	if err != nil {
 		return 0, nil, binding{}, err
-	}
-	if !access.canView() {
-		return 0, nil, binding{}, api.Fail(403, "forbidden", "当前账号没有操作权限。")
 	}
 	source, err := current(r.Context(), tx, id)
 	return id, access, source, err
 }
 
+func projectAccess(r *http.Request, tx pgx.Tx, a api.Actor) (int64, grants, error) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id < 1 {
+		return 0, nil, api.Fail(400, "invalid_project", "项目编号无效")
+	}
+	access, err := membership(r.Context(), tx, id, a.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil, api.Fail(404, "not_found", "项目不存在或不可见")
+	}
+	if err != nil {
+		return 0, nil, err
+	}
+	if !access.canView() {
+		return 0, nil, api.Fail(403, "forbidden", "当前账号没有操作权限。")
+	}
+	return id, access, nil
+}
+
 func options(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
-	_, _, src, err := authorize(r, tx, a)
+	id, _, src, err := authorize(r, tx, a)
 	if err != nil {
 		return nil, err
+	}
+	independent := false
+	if q := r.URL.Query(); q.Has("pipeline_id") {
+		pid := q.Get("pipeline_id")
+		if len(q["pipeline_id"]) != 1 || pid == "" {
+			return nil, invalidPipeline()
+		}
+		if pid != "default" {
+			p, err := selectPipeline(r, tx, id, src.Template, pid)
+			if err != nil {
+				return nil, err
+			}
+			src, err = src.withSources(r.Context(), tx, id, pid)
+			if err != nil {
+				return nil, err
+			}
+			_, independent = src.overrides[pid]
+			src = src.forPipeline(pid, "local-"+p.Kind+"@1")
+		}
 	}
 	if !src.bound() {
 		return map[string]any{"templates": []map[string]string{}, "sources": []map[string]string{}}, nil
 	}
 	templateName, sourceName := src.names()
-	return map[string]any{
+	result := map[string]any{
 		"templates": []map[string]string{{"ref": src.Template, "name": templateName}},
 		"sources":   []map[string]any{{"ref": src.Source, "name": sourceName, "sha": src.sha, "extra_sources": src.extras}},
-	}, nil
+	}
+	if independent {
+		result["independent"] = true
+	}
+	return result, nil
 }
 
 // Lock the project before membership, in the same order as settings edits.
@@ -161,16 +194,27 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	if err := api.Decode(r, &in); err != nil {
 		return nil, err
 	}
+	p, err := selectPipeline(r, tx, id, src.Template, in.Pipeline)
+	if err != nil {
+		return nil, err
+	}
+	src, err = src.withSources(r.Context(), tx, id, p.ID)
+	if err != nil {
+		return nil, err
+	}
+	if _, independent := src.overrides[p.ID]; independent && in.GitHub != nil {
+		return nil, api.Fail(409, "git_changed", "独立绑定的流水线不接受项目推送")
+	}
+	src = src.forPipeline(p.ID, "local-"+p.Kind+"@1")
+	if !p.TaskOptions.available(src.extras) {
+		return nil, missingAlias()
+	}
 	if !src.bound() || in.input != src.input {
 		return nil, api.Fail(400, "unsupported_build", "构建模板或来源与项目绑定不一致")
 	}
 	// The primary ref alone cannot distinguish two sets of auxiliary commits.
 	if (in.ArchiveSHA != "" || len(src.extras) > 0 && in.GitHub == nil) && in.ArchiveSHA != src.sha {
 		return nil, api.Fail(409, "source_changed", "源码版本已变更，请刷新后重新选择")
-	}
-	p, err := selectPipeline(r, tx, id, src.Template, in.Pipeline)
-	if err != nil {
-		return nil, err
 	}
 	// Compare the exact snapshot we are about to persist. Omission selects
 	// the current revision, while "0" pins the initial default pipeline.
@@ -206,6 +250,10 @@ func list(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	}
 	var paused bool
 	if access.canDispatch(true) {
+		src, err = src.withSources(r.Context(), tx, id, "")
+		if err != nil {
+			return nil, err
+		}
 		if err := tx.QueryRow(r.Context(), "SELECT builds_paused FROM project WHERE id=$1", id).Scan(&paused); err != nil {
 			return nil, err
 		}
@@ -330,6 +378,12 @@ func action(rerun bool) api.Handler {
 			return nil, api.Fail(422, "invalid_reason", "请填写 1 到 500 字的操作原因")
 		}
 		ctx := r.Context()
+		if rerun {
+			src, err = src.withSources(ctx, tx, id, "")
+			if err != nil {
+				return nil, err
+			}
+		}
 		old, err := src.readRun(tx.QueryRow(ctx, "SELECT "+columns+" FROM build_run WHERE project_id=$1 AND id=$2 FOR UPDATE", id, rid), a.ID, access)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, missing

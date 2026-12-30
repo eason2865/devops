@@ -5,11 +5,23 @@ import type { TaskOptions } from './api'
 import Modal from './Modal.vue'
 import { label } from './navigation'
 import { tasks } from './pipelineTasks'
-import { stageName, taskType } from './stages'
+import { atomicPaths, stageName, taskType, validTaskPath } from './stages'
 
-const props = defineProps<{ task: string; options?: TaskOptions; readonly: boolean }>()
+const props = defineProps<{
+  task: string
+  options?: TaskOptions
+  readonly: boolean
+  adding?: boolean
+  aliases: string[]
+}>()
 const emit = defineEmits<{ close: []; remove: []; apply: [options?: TaskOptions] }>()
 const type = taskType(props.task)
+const rule = atomicPaths[type]
+const directory = rule === 'directory'
+const source = ref(props.options?.source_alias ?? '')
+const unavailable = computed(() => source.value && !props.aliases.includes(source.value))
+const path = ref(props.options?.path ?? '')
+const pathValid = computed(() => !rule || validTaskPath(type, path.value))
 const name = ref(props.options?.name ?? stageName(type))
 const timeout = ref<number | ''>(props.options?.timeout_seconds ?? 900)
 let seq = 0
@@ -51,7 +63,12 @@ const issues = computed(() =>
 )
 const valid = computed(
   () =>
-    nameValid.value && timeValid.value && params.value.length <= 16 && !issues.value.some(Boolean),
+    nameValid.value &&
+    timeValid.value &&
+    pathValid.value &&
+    !unavailable.value &&
+    params.value.length <= 16 &&
+    !issues.value.some(Boolean),
 )
 async function add() {
   if (props.readonly || params.value.length >= 16) return
@@ -63,6 +80,8 @@ async function add() {
 function apply() {
   if (props.readonly || !valid.value) return
   emit('apply', {
+    ...(rule && source.value ? { source_alias: source.value } : {}),
+    ...(rule && path.value ? { path: path.value } : {}),
     name: name.value.trim(),
     timeout_seconds: Number(timeout.value),
     parameters: Object.fromEntries(params.value.map((row) => [row.key, row.value])),
@@ -73,7 +92,15 @@ function apply() {
 <template>
   <Modal
     class="task-editor"
-    :title="label(readonly ? '任务详情|Task details' : '编辑任务|Edit task')"
+    :title="
+      label(
+        readonly
+          ? '任务详情|Task details'
+          : adding
+            ? '配置任务|Configure task'
+            : '编辑任务|Edit task',
+      )
+    "
     :busy="false"
     error=""
     @close="$emit('close')"
@@ -99,6 +126,76 @@ function apply() {
           <small v-if="!nameValid" class="danger">{{
             label('请填写 1 至 64 个字符的任务名称。|Enter a name of 1 to 64 characters.')
           }}</small>
+          <template v-if="rule">
+            <label>
+              {{ label('源码仓库|Repository') }}
+              <select
+                name="source_alias"
+                v-searchable
+                v-model="source"
+                :disabled="readonly"
+                :aria-invalid="!!unavailable"
+              >
+                <option value="">{{ label('主仓库|Primary repository') }}</option>
+                <option v-if="unavailable" :value="source" disabled>
+                  {{ source }} · {{ label('不可用|Unavailable') }}
+                </option>
+                <option v-for="alias in aliases" :key="alias" :value="alias">{{ alias }}</option>
+              </select>
+            </label>
+            <small v-if="unavailable" role="alert" class="danger">
+              {{
+                label(
+                  '请核对附加仓库配置，或选择可用的仓库。|Check the additional repositories or select an available repository.',
+                )
+              }}
+            </small>
+            <label>
+              {{
+                label(
+                  directory
+                    ? '执行目录|Working directory'
+                    : rule === 'file'
+                      ? '文件路径|File path'
+                      : '脚本路径|Script path',
+                )
+              }}
+              <input
+                name="path"
+                v-model="path"
+                :readonly
+                :required="!directory"
+                :aria-invalid="!!path && !pathValid"
+                :placeholder="
+                  directory
+                    ? label('留空使用仓库根目录|Leave blank for repository root')
+                    : rule === 'file'
+                      ? 'README.md'
+                      : 'scripts/check' + rule
+                "
+                maxlength="200"
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </label>
+            <small v-if="path && !pathValid" class="danger" role="alert">
+              <template v-if="rule.startsWith('.') && !path.endsWith(rule)">
+                {{ label('脚本扩展名必须为 |Expected script extension ') }}<code>{{ rule }}</code>
+              </template>
+              <template v-else>
+                {{
+                  label(
+                    '使用相对路径。路径段只支持英文字母、数字、点、下划线和短横线，不能为 .、.. 或 .sources。|Use a relative path with ASCII letters, digits, dots, underscores and hyphens. Exclude the segments ., .. and .sources.',
+                  )
+                }}
+              </template>
+            </small>
+            <small>{{
+              label(
+                '路径相对于所选仓库根目录。各任务在独立副本中运行。|Paths are relative to the selected repository root. Each task runs in its own checkout.',
+              )
+            }}</small>
+          </template>
         </div>
         <div class="settings">
           <label
@@ -173,10 +270,15 @@ function apply() {
         </div>
       </div>
       <div class="commands" v-if="!readonly">
-        <button type="button" class="text danger remove-task" @click="$emit('remove')">
+        <button
+          type="button"
+          class="text danger remove-task"
+          v-if="!adding"
+          @click="$emit('remove')"
+        >
           <Trash2 />{{ label('删除任务|Delete task') }}
         </button>
-        <button type="button" class="text" v-if="options" @click="$emit('apply')">
+        <button type="button" class="text" v-if="options && !rule" @click="$emit('apply')">
           {{ label('恢复默认|Restore defaults') }}
         </button>
         <div class="actions">
@@ -222,6 +324,20 @@ code {
 .task-info p {
   font-size: 13px;
   margin: 8px 0 20px;
+}
+.task-info small code {
+  display: inline;
+  color: inherit;
+}
+.task-info label + label,
+.task-info small + label {
+  margin-top: 12px;
+}
+.task-info input,
+.task-info select {
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
 }
 .params-heading,
 .commands {
@@ -288,6 +404,9 @@ input[aria-invalid='true'] {
     margin-top: 10px;
   }
   .commands {
+    position: sticky;
+    bottom: 0;
+    background: var(--surface);
     font-size: 13px;
     padding-top: 10px;
   }

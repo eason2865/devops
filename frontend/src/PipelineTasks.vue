@@ -3,13 +3,13 @@ import { computed, ref } from 'vue'
 import { Search } from '@lucide/vue'
 import Modal from './Modal.vue'
 import { label } from './navigation'
-import { stageName, stageSets, maxTasks, type TemplateKind } from './stages'
+import { atomicPaths, stageName, stageSets, maxTasks, type TemplateKind } from './stages'
 import { categories, tasks, nextTask, placeTask, type Column, type Position } from './pipelineTasks'
 const props = defineProps<{ kind: TemplateKind; columns: Column[]; target: Position }>()
 defineEmits<{ choose: [key: string]; close: [] }>()
 const category = ref<keyof typeof categories>('all')
 const query = ref('')
-const supported = computed(() => stageSets[props.kind])
+const supported = computed(() => [...stageSets[props.kind], ...Object.keys(atomicPaths)])
 const tabs = computed(() =>
   Object.entries(categories).filter(
     ([key]) => key === 'all' || supported.value.some((task) => tasks[task].category === key),
@@ -31,7 +31,11 @@ const choices = computed(() =>
     .map((key) => {
       const id = nextTask(props.columns, key)
       const allowed = !!placeTask(props.kind, props.columns, id, props.target)
-      let note = id === key ? label('添加|Add') : label('添加副本 #|Add copy #') + id.split('.')[1]
+      let note = Object.hasOwn(atomicPaths, key)
+        ? label('配置任务|Configure task')
+        : id === key
+          ? label('添加|Add')
+          : label('添加副本 #|Add copy #') + id.split('.')[1]
       if (!allowed) {
         if (atCapacity.value) note = label('任务数已达上限|Task limit reached')
         else if (props.target.parallel && props.columns[props.target.index].tasks.length >= 3)
@@ -73,7 +77,7 @@ const choices = computed(() =>
     <p class="hint">
       {{
         label(
-          '再次选择任务会添加独立副本。每条流水线最多 24 个任务，每个阶段最多 3 个。|Select a task again to add a separate copy. Up to 24 tasks per pipeline and 3 per stage.',
+          '每个任务可重复添加。每条流水线最多 24 个任务，每个阶段最多 3 个。|Add any task more than once. Up to 24 tasks per pipeline and 3 per stage.',
         )
       }}
     </p>

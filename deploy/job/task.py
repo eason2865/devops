@@ -23,8 +23,8 @@ import tempfile
 import time
 import zipfile
 
-from pipeline import (InvalidPipeline, archive_commands, load_plan, isolated_command,
-                      run_group, stop_process, validate_tasks)
+from pipeline import (ATOMS, InvalidPipeline, archive_commands, atom_commands, load_plan,
+                      isolated_command, run_group, stop_process, validate_atom_sources, validate_tasks)
 
 MIB = 1 << 20
 PORT = 9091
@@ -142,10 +142,21 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def unpack(data, dest):
+def unpack(data, dest, *, source_alias=None):
     with tarfile.open(fileobj=io.BytesIO(data), mode='r:') as source:
         for item in source:
-            target = dest / item.name
+            path = Path(item.name)
+            if path.is_absolute() or '..' in path.parts:
+                raise ValueError('Source path outside workspace')
+            # Existing template tasks use the complete tree. Portable tasks get
+            # exactly one checkout, even for recursive discovery by node --test.
+            if source_alias:
+                if path.parts[:2] != ('.sources', source_alias):
+                    continue
+                path = path.relative_to(Path('.sources') / source_alias)
+            elif source_alias == '' and path.parts[:1] == ('.sources',):
+                continue
+            target = dest / path
             if not target.resolve().is_relative_to(dest.resolve()):
                 raise ValueError('Source path outside workspace')
             if item.isdir():
@@ -268,8 +279,11 @@ class Stage:
         if cmd is None:
             return False
         if self.workspace is not None:
-            # Archive scripts run with only the reviewed snapshot and declared
+            # Repository tasks run with only the reviewed snapshot and declared
             # task arguments. Deny access to sibling outputs and the relay.
+            if not self.repo.is_dir():
+                self.output.extend(b'Test directory not found in the selected repository.\n')
+                raise InvalidPipeline('Missing test directory')
             workspace = str(self.workspace)
             env = {'PATH': '/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin', 'CI': 'true',
                    'HOME': workspace, 'TMPDIR': workspace, 'GOPROXY': 'off',
@@ -352,6 +366,8 @@ def run_batch(batch, env, deadline, plan, source, elapsed):
                         continue
                     code = stage.child.returncode
                     if code:
+                        if stage.name.partition('.')[0] == 'files':
+                            stage.output.extend(b'Expected a nonempty file in the selected repository.\n')
                         raise subprocess.CalledProcessError(code, stage.child.args)
                     stage.stop()
                     if stage.launch(stream, env):
@@ -438,6 +454,7 @@ def execute(job, work):
     try:
         groups, options = validate_tasks(job)
         repo, source, plan = prepare(job, work)
+        validate_atom_sources(repo, options)
         scripts = archive_commands(repo, job['stages']) if job['kind'] == 'archive' else {}
     except Exception as exc:
         if phases:
@@ -461,6 +478,15 @@ def execute(job, work):
             batch = []
             for task in group:
                 kind = task.partition('.')[0]
+                if kind in ATOMS:
+                    item = options.get(task, {})
+                    workspace = Path(tmp) / task
+                    checkout = workspace / 'repo'
+                    checkout.mkdir(parents=True)
+                    unpack(source, checkout, source_alias=item.get('source_alias', ''))
+                    directory, cmds = atom_commands(kind, checkout, item)
+                    batch.append(Stage(task, cmds, directory, item, workspace))
+                    continue
                 if scripts:
                     directory = repo if task == primary else Path(tmp) / task / 'repo'
                     if task != primary:
@@ -497,7 +523,16 @@ def execute(job, work):
 def archive_outputs(job, elapsed, repo, binary, web):
     report = {**job, 'seconds': elapsed}
     if job['kind'] == 'archive':
-        artifact = package(archive_file(repo.parent / 'artifact.bin'), 'artifact.bin')
+        if 'build' in job['stages'] or 'test' in job['stages']:
+            data = archive_file(repo.parent / 'artifact.bin')
+        else:
+            # Publish a small allowlisted summary, never the assignment or
+            # task options, which can contain project and task parameters.
+            summary = {'commit': job['commit'], 'sha': job['sha'], 'status': 'succeeded',
+                       'tasks': [{'id': task, 'seconds': elapsed[task], 'status': 'succeeded'}
+                                 for task in job['stages']]}
+            data = json.dumps(summary, indent=2).encode()
+        artifact = package(data, 'artifact.bin')
     elif job['kind'] == 'site':
         artifact = package(site_page(repo))
     else:

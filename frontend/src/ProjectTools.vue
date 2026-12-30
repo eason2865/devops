@@ -309,7 +309,7 @@ onBeforeUnmount(() => {
       :pages="sources.pageCount.value"
     />
     <details v-if="tool === 'repositories'" class="card source-help">
-      <summary>{{ text('绑定多个仓库', 'Bind multiple repositories') }}</summary>
+      <summary>{{ text('通过操作机绑定本地仓库', 'Bind local repositories from the operator') }}</summary>
       <p>
         {{
           text(

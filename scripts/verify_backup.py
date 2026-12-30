@@ -151,7 +151,7 @@ def check_delivery(root, sql):
         data = subprocess.check_output([*sql, '-c', query], text=True, timeout=120)
         return [line.split('|') for line in data.splitlines()]
 
-    sources = rows('SELECT DISTINCT archive_sha FROM local_source')
+    sources = rows('SELECT archive_sha FROM local_source UNION SELECT archive_sha FROM pipeline_source')
     for digest, in sources:
         if (not re.fullmatch('[0-9a-f]{64}', digest)
                 or sha(root / 'delivery/sources' / (digest + '.tar')) != digest):

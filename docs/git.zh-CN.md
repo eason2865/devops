@@ -4,9 +4,11 @@
 
 ## 在控制台同步远程仓库
 
-项目管理中的仓库页可登记最多 64 个 HTTPS 仓库。`pipeline.view` 或 `project.manage` 可查看，只有 `project.manage` 可变更、探测和同步。接口仅限控制台会话。主仓库一次选用一个，切换不会修改已入队任务。使用附加源码时继续按下节在操作机绑定，避免覆盖组合快照。
+项目管理中的仓库页可登记最多 64 个 HTTPS 仓库。`pipeline.view` 或 `project.manage` 可查看，只有 `project.manage` 可变更、探测和同步。接口仅限控制台会话。一次选定一个主仓库和最多 8 个附加仓库。项目默认绑定供默认流水线和所有未设置独立来源的流水线使用。为命名流水线设置独立绑定后，切换项目默认绑定不会改变它的源码。
 
-先为受信仓库安装 Worker 的可选 Git 容器。将下列 JSON 保存在仓库外的权限为 0600 的文件中，把绝对路径赋给 `GIT_RULES`。项目编号和完整 URL 必须逐字匹配。私有仓库可在同一对象中加 `username` 和最小只读权限的 `token`。使用内部 CA 时在创建 Secret 的命令上加 `--from-file=ca.crt=/path/to/ca-bundle.pem`，证书包应覆盖所有获准主机。
+先完成[数据库迁移](migrations.zh-CN.md)并更新数据库授权。升级期间暂停仓库同步，先更新 Worker 和 Git 容器，再启用新版控制台和 API。
+
+为受信仓库安装 Worker 的可选 Git 容器。将下列 JSON 保存在仓库外的权限为 0600 的文件中，把绝对路径赋给 `GIT_RULES`。每个主仓库和附加仓库都需要单独授权，项目编号和完整 URL 必须逐字匹配。私有仓库可在同一对象中加 `username` 和最小只读权限的 `token`。使用内部 CA 时在创建 Secret 的命令上加 `--from-file=ca.crt=/path/to/ca-bundle.pem`，证书包应覆盖所有获准主机。
 
 ```json
 [{"project":1,"url":"https://github.com/eason2865/devops.git"}]
@@ -22,14 +24,43 @@ kubectl --context docker-desktop -n devops patch deployment/worker --type=strate
 kubectl --context docker-desktop -n devops rollout status deployment/worker
 ```
 
-控制台使用 `GET /api/projects/{id}/repositories?summary=true` 轮询仓库状态和引用数量。打开同步窗口时用 `?repository_id=仓库编号` 加载该仓库的分支和标签。版本与列表不一致时须刷新再确认。
+### 同步一条流水线的源码
 
-Git 容器仅监听 Pod 回环地址，Worker 的 Kubernetes 令牌单独挂载。重新创建 Worker 时请重新应用补丁。先在仓库页探测，再选择分支或标签同步。Worker 在写入前复核操作权限和源版本。探测最多接受 2000 条分支和标签，原始列表上限为 1 MiB。只列出完整名称不超过 240 字节的 UTF-8 引用。探测失败、引用已移动或权限撤销时清除旧列表，重新探测后再同步。源码包上限为 32 MiB。操作机更换绑定时，排队或拉取中的旧同步会失效，即使只更换了构建模板。停用仓库会阻止新的远程操作，已绑定的快照仍可使用。修改当前仓库地址、类型或删除前须先切换来源。
+先在仓库页逐一测试连接，再从已探测的分支和标签中选择引用。同一组合中的仓库必须在同一项目中启用，主仓库与各附加仓库编号不能重复。命名流水线的构建类型必须与主仓库一致，通用归档流水线可以使用任意类型的主仓库，仍然只产出归档。附加仓库没有模板类型限制。工作区目录和别名规则与下节操作机绑定一致。
+
+控制台使用 `GET /api/projects/{id}/repositories?summary=true` 轮询仓库状态和引用数量。用 `?repository_id=仓库编号` 加载单个仓库的分支和标签，版本与列表不一致时须刷新再确认。请求追加 `pipeline_id` 后，响应中的 `binding` 返回该流水线的独立绑定，含主仓库编号、引用、提交、附加仓库清单和 `archive_sha`。未独立绑定时返回 `null`。省略流水线编号或传 `default` 时读取项目默认远程绑定，操作机绑定不关联远程仓库编号。列表行的 `active`、`ref` 和 `commit` 始终表示项目默认主仓库。
+
+同步窗口打开时保存同一目标的 `data.binding_sha`，提交时用双引号包围后放入 `If-Match` 请求头。项目默认目标包含操作机绑定的摘要。命名流水线只检查自己的独立绑定，继承项目源码时发送 `If-Match: ""`。若其他人已切换绑定，服务返回 `409 source_changed`，请重新打开窗口确认。旧客户端可省略此请求头，此时只检查仓库版本及入队后的绑定变化。
+
+例如，向 `POST /api/projects/12/repositories/4/sync` 提交以下请求，可为流水线 7 固定主仓库 4 和附加仓库 9。请使用实际探测结果替换示例版本和提交号。
+
+```json
+{
+  "version": "4",
+  "pipeline_id": "7",
+  "ref": "refs/heads/main",
+  "commit": "1234567890abcdef1234567890abcdef12345678",
+  "extra_sources": [
+    {
+      "repository_id": "9",
+      "alias": "shared",
+      "ref": "refs/tags/release",
+      "commit": "abcdef1234567890abcdef1234567890abcdef12"
+    }
+  ]
+}
+```
+
+- 每次同步都提交需要保留的完整附加仓库列表，传 `[]` 可改回单仓。已有附加仓库时省略列表会返回 `409 extra_sources`。命名流水线的任务仍在引用某个别名时，请先修改任务。恢复继承项目默认绑定时，调用 `DELETE /api/projects/{id}/pipelines/{pipeline_id}/source`，请求头 `If-Match` 填当前独立绑定的 `archive_sha`。
+- `202` 表示已入队，请继续查询主仓库的 `state` 和 `error`。每个项目一次只能执行一个同步。使用目标绑定的构建正在排队或执行时无法切换该绑定。同步失败保留上一份绑定，已冻结的构建记录不变。
+- Worker 在同一个 75 秒拉取时限内逐仓核实提交，合并后校验归档摘要和附加仓库清单，再一次性更新绑定。任一引用移动时重新探测相关仓库。含软链接、特殊文件或主仓库占用保留路径 `.sources` 的多仓归档将返回 `invalid_archive`。
+
+Git 容器仅监听 Pod 回环地址，Worker 的 Kubernetes 令牌单独挂载。重新创建 Worker 时请重新应用补丁。Worker 在写入前复核操作权限和源版本。探测最多接受 2000 条分支和标签，原始列表上限为 1 MiB。只列出完整名称不超过 240 字节的 UTF-8 引用。探测失败、引用已移动或权限撤销时清除旧列表，重新探测后再同步。每份原始归档和合并后的源码包上限均为 32 MiB。操作机更换绑定时，排队或拉取中的旧同步会失效，即使只更换了构建模板。停用仓库会阻止新的远程操作，已绑定的快照仍可使用。修改当前仓库地址、类型或删除前须先切换来源。
 
 远程同步与 GitHub 接收器均可更新主源码，请为同一项目选定一个写入方。手动切换前先暂停接收器。本机预发布另需在操作机审核相同仓库并检出对应提交，再按下节绑定相同来源，交付驱动会独立核对本地记录。不要给不可信仓库授予构建权限。
 
 
-## 绑定主仓库和附加仓库
+## 在操作机绑定主仓库和附加仓库
 
 先完成[数据库迁移](migrations.zh-CN.md)，再由可信操作机按确定的提交准备每个仓库。主仓库提供流水线执行入口。允许额外绑定最多 8 个 Git 仓库，单仓用法不变。以下命令将项目 12 的站点、共享代码和接口定义打成一份可追溯的源码包。
 
@@ -48,7 +79,7 @@ python3 scripts/runner.py bind 12 site \
 
 - 操作机只归档已提交的文件。附加仓库参数应指向可信本地 Git 工作区根目录。别名由小写英文字母开头，可包含小写字母、数字、短横线和下划线，长度为 1 至 32，不能重名。主仓库根目录的 `.sources` 保留给多仓构建。合并后 tar 最多 32 MiB，只接受普通文件和目录，不递归检出子模块。
 - 对每个附加仓库按别名固定完整提交号。主仓库提交、附加仓库清单和源码一起计入归档 SHA-256。操作机不向平台上传本机路径、Git URL 或凭据。工作区内的构建代码可读取所有附加仓库内容，请仅绑定同一信任范围内的源码。
-- 在**仓库管理**查看绑定的别名、工作路径、提交和组合摘要。打开**运行记录**查看某次执行保存的版本。控制台发起多仓构建时自动带上摘要。API 客户端先读取 `GET /openapi/projects/{id}/build_options` 的 `sources[0]`，再向 `POST /openapi/projects/{id}/runs` 提交 `source_ref`、`template_ref` 和 `archive_sha`（取该条目的 `sha`）。若收到 `409 source_changed`，请重新读取并确认版本。
+- 在**仓库管理**查看绑定的别名、工作路径、提交和组合摘要。打开**运行记录**查看某次执行保存的版本。控制台发起多仓构建时自动带上摘要。API 客户端先读取 `GET /openapi/projects/{id}/build_options?pipeline_id=流水线编号` 的 `sources[0]`，再向 `POST /openapi/projects/{id}/runs` 提交同一 `pipeline_id` 以及 `source_ref`、`template_ref` 和 `archive_sha`（取该条目的 `sha`）。若收到 `409 source_changed`，请重新读取并确认版本。
 - 附加仓库的提交不会单独触发 GitHub 接收器。主仓库收到推送时，接收器复用上次成功绑定的附加源码和版本。请保管好操作机的 `.local/delivery/sources`。修改附加仓库版本前，暂停接收器，等待当前构建结束，再重新绑定并列出所有要保留的附加仓库。省略所有 `--extra-source` 会恢复单仓。重绑后原记录仍可查看，原源码摘要与当前绑定不一致时不能重跑。
 - `python3 scripts/runner.py sync 12` 从操作机已保存的归档重传原绑定，不读取新的 HEAD。
 
@@ -72,6 +103,7 @@ python3 scripts/runner.py bind 12 site \
 | GET | `/openapi/projects/{id}/git` |
 | GET、POST | `/openapi/projects/{id}/runs` |
 | GET | `/openapi/projects/{id}/pipelines`（指定命名 CI 时） |
+| GET | `/openapi/projects/{id}/build_options`（指定命名 CI 时） |
 
 以下命令以项目 1 构建当前项目为例。在项目根目录运行，首次安装时生成独立的 Webhook 密钥。将 PAT 通过密钥管理工具写入 `.local/github-1/pat`，文件仅包含令牌本身。请勿将密钥或 PAT 放入命令行、项目配置或 Git。
 
@@ -87,6 +119,8 @@ python3 scripts/github.py 1 --repository "$PWD" \
 ```
 
 首次绑定会将当前 HEAD 设为项目源码。已经正确绑定时可跳过 `bind`。对于站点项目，两条命令都要指定站点克隆的绝对路径，绑定类型改成 `site`。启动接收器时传入 `--pipeline-id 42` 可选择现有命名 CI，省略则使用默认 CI。每个项目只运行一个接收器，分别设置端口、凭据和项目编号。服务进程退出后用相同参数重新启动，生产环境应配置进程托管、磁盘监控和日志保留。PAT 文件可直接轮换，Webhook 密钥轮换需同步更新 GitHub 并重启接收器。
+
+项目级推送只更新继承项目仓库的 CI。命名 CI 可使用项目模板或自由编排。已单独绑定仓库的 CI 会跳过项目推送，操作机不会用该事件更新默认主仓。需要更新独立绑定时，在该 CI 的源码节点同步，再触发构建。
 
 ## 接入 GitHub
 

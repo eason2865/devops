@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DevOps Kubernetes API",
-    "version": "1.2.0",
+    "version": "1.3.0",
     "description": "通过 Kubernetes 的 web 服务访问控制台 API，默认使用 kubectl port-forward 转发至回环地址。独立集群使用 HTTPS 域名和 __Secure-devops 会话 Cookie。所有写请求使用 X-Requested-With，除会话登录和退出外，写请求都需提供幂等键。请求体最大 64 KiB。错误结构描述 Go API 响应，网关拦截请求时可能直接返回非 JSON 内容。"
   },
   "servers": [
@@ -974,7 +974,7 @@
           "Builds"
         ],
         "summary": "查询构建选项",
-        "description": "需要 pipeline.view 权限。已绑定项目返回模板、主仓库版本、附加仓库版本和组合归档摘要。未绑定项目返回两个空数组，不可发起构建。",
+        "description": "需要 pipeline.view。返回所选流水线的模板、主仓库版本、附加仓库版本和组合归档摘要。archive 流水线继承源码时仍使用 local-archive@1。项目未绑定时默认选项返回两个空数组。流水线不可用返回 404 pipeline_unavailable，参数重复或不合法返回 422 invalid_pipeline。",
         "responses": {
           "200": {
             "description": "成功",
@@ -1018,8 +1018,21 @@
           },
           "500": {
             "$ref": "#/components/responses/Error500"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "pipeline_id",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/PipelineId"
+            },
+            "description": "省略或传 default 读取项目默认选项。命名流水线优先使用独立绑定，没有独立绑定时继承项目源码。"
+          }
+        ]
       }
     },
     "/api/projects/{id}/runs": {
@@ -1034,7 +1047,7 @@
           "Builds"
         ],
         "summary": "查询构建记录",
-        "description": "需要 pipeline.view 权限。按创建时间和 ID 倒序，筛选发生在分页之前。省略 view 时列出全部构建，artifacts 仅列出成功构建的制品，release 还需要 release.create 权限，并且仅列出当前制品摘要最近一次复检通过的成功构建。服务端根据当前权限、发起人、构建状态和项目绑定计算操作标志。",
+        "description": "需要 pipeline.view 权限。按创建时间和 ID 倒序，筛选发生在分页之前。省略 view 时列出全部构建，artifacts 仅列出成功构建的制品，release 还需要 release.create 权限，排除 archive 流水线，仅列出当前制品摘要最近一次复检通过的成功构建。服务端根据当前权限、发起人、构建状态和对应流水线的有效源码绑定计算操作标志。",
         "parameters": [
           {
             "name": "view",
@@ -1122,7 +1135,7 @@
           "Builds"
         ],
         "summary": "提交构建",
-        "description": "需要 pipeline.run 权限。省略 pipeline_id 选用默认流水线。建议同时传入选定时的 pipeline_version，版本变化则返回 409 pipeline_changed，不创建任务。根据当前模板与来源固定源码 SHA-256、流水线 ID、名称、版本、任务分组、标题和实例配置。202 表示已入队。排队或执行超过 20 分钟会超时，不自动重试。",
+        "description": "需要 pipeline.run 权限。省略 pipeline_id 选用默认流水线。请按同一 pipeline_id 读取 build_options，再提交模板、来源和摘要。建议附带选定时的 pipeline_version。版本变化返回 409 pipeline_changed，归档摘要变化返回 409 source_changed，缺少任务引用的附仓返回 409 source_alias_missing。202 表示已入队。排队或执行超过 20 分钟会超时，不自动重试。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -1365,7 +1378,7 @@
           "Builds"
         ],
         "summary": "重新构建",
-        "description": "需要 pipeline.run 与 pipeline.rerun 权限。原构建须已结束且模板、来源和摘要与当前项目选项一致。保留原记录并新建一条关联运行。沿用原构建的流水线版本与任务快照，不接受 pipeline_version 覆盖。",
+        "description": "需要 pipeline.run 与 pipeline.rerun 权限。原构建须已结束，模板、来源、归档摘要和附加仓库清单须与该流水线当前有效绑定一致，任务分组仍须有效，否则返回 409 cannot_rerun。新记录沿用原构建的流水线版本、任务和变量快照，不接受 pipeline_version 覆盖。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -3997,7 +4010,7 @@
           "Builds"
         ],
         "summary": "更新默认流水线阶段与分组",
-        "description": "需要 pipeline.view 和 pipeline.edit。以当前版本作乐观锁，版本不符返回 409。仅绑定项目允许更新。stack 和 site 须保留所有步骤，archive 允许单独 build 或 test，site 的 bundle 必须先于 browser。不接受自定义命令。保存时若合并项目变量与任务参数后超过每个任务 16 项或任务配置总计 64 KiB，返回 409 variables_conflict。",
+        "description": "需要 pipeline.view 和 pipeline.edit。仅已绑定的项目允许更新。必须提交当前版本，版本不符返回 409 pipeline_changed。任务可指定仓库内文件或目录，不接受任意命令。任务引用的附加仓库不存在时返回 409 source_alias_missing。合并项目变量与任务参数后每个任务超过 16 项或任务配置合计超过 64 KiB 时返回 409 variables_conflict。",
         "responses": {
           "200": {
             "description": "成功",
@@ -4817,7 +4830,7 @@
           "Builds"
         ],
         "summary": "列出项目流水线",
-        "description": "需要 pipeline.view。按当前模板展示默认流水线及最多 32 条活跃命名流水线。未绑定时返回只读默认项。archived=true 仅列出已归档的命名流水线，以 cursor 取下一页。",
+        "description": "需要 pipeline.view。活跃目录包含默认项及最多 96 条命名流水线，展示模板与项目相同、类型为 archive 或具有独立源码绑定的流水线。未绑定项目的默认项只读。archived=true 时跨模板查询归档记录，按 ID 升序每页最多 32 条，此时才可传 cursor。",
         "responses": {
           "200": {
             "description": "成功",
@@ -4882,7 +4895,7 @@
           "Builds"
         ],
         "summary": "创建命名流水线",
-        "description": "需要 pipeline.edit。按项目和模板限定最多 32 条活跃命名流水线，名称不可重复或使用保留名称。保存时若合并项目变量与任务参数后超过每个任务 16 项或任务配置总计 64 KiB，返回 409 variables_conflict。",
+        "description": "需要 pipeline.view 和 pipeline.edit。已绑定项目可创建与项目同类型的流水线或 archive 流水线。每个项目的每种模板最多 32 条活跃命名流水线，超限返回 409 pipeline_limit。同类型活跃名称重复返回 409 pipeline_name_taken。任务引用的附加仓库不存在时返回 409 source_alias_missing。合并项目变量与任务参数后每个任务超过 16 项或任务配置合计超过 64 KiB 时返回 409 variables_conflict。",
         "responses": {
           "400": {
             "$ref": "#/components/responses/Error400"
@@ -4977,7 +4990,7 @@
           "Builds"
         ],
         "summary": "编辑或归档命名流水线",
-        "description": "需要 pipeline.edit，必须提交当前版本。归档后禁止新建运行，保留原始记录、正在执行的任务和按快照重跑能力。保存时若合并项目变量与任务参数后超过每个任务 16 项或任务配置总计 64 KiB，返回 409 variables_conflict。",
+        "description": "需要 pipeline.view 和 pipeline.edit，必须提交当前版本。归档后禁止新建运行，保留原记录，并移除独立绑定。若独立绑定仍有未结束的构建或同步，返回 409 source_busy。重跑须满足原快照仍然可用。任务引用的附加仓库不存在时返回 409 source_alias_missing。合并项目变量与任务参数后每个任务超过 16 项或任务配置合计超过 64 KiB 时返回 409 variables_conflict。",
         "responses": {
           "200": {
             "description": "成功",
@@ -5050,6 +5063,82 @@
             }
           }
         }
+      }
+    },
+    "/api/projects/{id}/pipelines/{pipeline_id}/source": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        },
+        {
+          "name": "pipeline_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Id"
+          }
+        }
+      ],
+      "delete": {
+        "operationId": "inheritPipelineSource",
+        "tags": [
+          "Builds"
+        ],
+        "summary": "解除命名流水线独立绑定，恢复继承项目源码",
+        "responses": {
+          "204": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Fetch"
+          },
+          {
+            "$ref": "#/components/parameters/Key"
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": true,
+            "description": "当前独立绑定的 SHA-256 摘要，含一对双引号。",
+            "schema": {
+              "type": "string",
+              "pattern": "^\"[0-9a-f]{64}\"$"
+            },
+            "example": "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\""
+          }
+        ],
+        "description": "仅控制台会话可用，需要 project.manage。请先按目标 pipeline_id 读取仓库目录的 binding.archive_sha。请求头 If-Match 须带双引号。成功返回 204。流水线正在构建或同步返回 409 source_busy，绑定不存在或摘要变化返回 409 source_changed，默认绑定不可用或模板不兼容返回 409 pipeline_changed，缺少任务所需附加仓库返回 409 source_alias_missing。缺少摘要或格式错误返回 422 invalid_input。"
       }
     },
     "/api/projects/{id}/cd_pipelines": {
@@ -6256,10 +6345,27 @@
                           "items": {
                             "$ref": "#/components/schemas/Repository"
                           }
+                        },
+                        "binding": {
+                          "oneOf": [
+                            {
+                              "$ref": "#/components/schemas/RepositoryBinding"
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        },
+                        "binding_sha": {
+                          "type": "string",
+                          "pattern": "^([0-9a-f]{64})?$",
+                          "description": "同步目标的当前摘要。项目默认目标包括操作机绑定。命名流水线只返回独立绑定摘要，未独立绑定时为空字符串。"
                         }
                       },
                       "required": [
-                        "items"
+                        "items",
+                        "binding",
+                        "binding_sha"
                       ],
                       "additionalProperties": false
                     }
@@ -6305,8 +6411,17 @@
               "$ref": "#/components/schemas/Id"
             },
             "in": "query"
+          },
+          {
+            "name": "pipeline_id",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/PipelineId"
+            },
+            "description": "指定要读取的同步目标，省略或传 default 表示项目默认绑定。仅影响 binding 和 binding_sha。"
           }
-        ]
+        ],
+        "description": "需要 project.manage 或 pipeline.view。items 返回仓库目录，binding 返回所选目标已发布的远程绑定。项目由操作机绑定、没有远程绑定或命名流水线继承默认源码时，binding 为 null。读取有效构建输入请使用 build_options。重复或非法查询参数返回 400 invalid_query。"
       },
       "post": {
         "operationId": "createRepository",
@@ -6424,7 +6539,8 @@
           {
             "$ref": "#/components/parameters/Key"
           }
-        ]
+        ],
+        "description": "需要 project.manage。每个项目最多登记 64 个 HTTPS 仓库。名称或 URL 重复返回 409 repository_conflict，超限返回 409 repository_limit。"
       }
     },
     "/api/projects/{id}/repositories/{repository_id}": {
@@ -6561,7 +6677,8 @@
           {
             "$ref": "#/components/parameters/Key"
           }
-        ]
+        ],
+        "description": "需要 project.manage。正在同步的主仓或附加仓库不可编辑。已绑定仓库修改 URL 或构建类型返回 409 repository_active。停用不影响已固定的源码。"
       },
       "delete": {
         "operationId": "removeRepository",
@@ -6618,7 +6735,8 @@
             },
             "in": "query"
           }
-        ]
+        ],
+        "description": "需要 project.manage。项目或命名流水线已绑定的主仓库、附加仓库不可删除，返回 409 repository_active。版本已变化或仍在同步时返回 409 repository_changed。"
       }
     },
     "/api/projects/{id}/repositories/{repository_id}/probe": {
@@ -6730,7 +6848,8 @@
           {
             "$ref": "#/components/parameters/Key"
           }
-        ]
+        ],
+        "description": "需要 project.manage。异步探测已启用仓库的分支和标签，最多 2000 个引用，原始列表不超过 1 MiB。查询仓库目录的 state 和 error 获取结果。"
       }
     },
     "/api/projects/{id}/repositories/{repository_id}/sync": {
@@ -6752,7 +6871,7 @@
         "tags": [
           "Builds"
         ],
-        "summary": "异步同步指定提交，分支漂移则拒绝",
+        "summary": "异步同步主仓库和附加仓库的固定提交",
         "responses": {
           "202": {
             "description": "成功",
@@ -6824,7 +6943,10 @@
                 "type": "object",
                 "properties": {
                   "ref": {
-                    "type": "string"
+                    "type": "string",
+                    "pattern": "^refs/(heads|tags)/.+$",
+                    "maxLength": 240,
+                    "description": "已探测的完整分支或标签引用，UTF-8 编码最多 240 字节。"
                   },
                   "commit": {
                     "type": "string",
@@ -6832,6 +6954,14 @@
                   },
                   "version": {
                     "$ref": "#/components/schemas/PipelineVersion"
+                  },
+                  "pipeline_id": {
+                    "$ref": "#/components/schemas/PipelineId",
+                    "description": "省略或传 default 时更新项目默认绑定。指定命名流水线编号只更新该流水线的独立绑定。"
+                  },
+                  "extra_sources": {
+                    "$ref": "#/components/schemas/RepositorySources",
+                    "description": "提交完整附加仓库清单，传 [] 改回单仓。目标已绑定附加仓库时省略该字段返回 409 extra_sources。"
                   }
                 },
                 "required": [
@@ -6839,7 +6969,23 @@
                   "commit",
                   "version"
                 ],
-                "additionalProperties": false
+                "additionalProperties": false,
+                "examples": [
+                  {
+                    "version": "4",
+                    "pipeline_id": "7",
+                    "ref": "refs/heads/main",
+                    "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "extra_sources": [
+                      {
+                        "repository_id": "9",
+                        "alias": "shared",
+                        "ref": "refs/tags/release",
+                        "commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                      }
+                    ]
+                  }
+                ]
               }
             }
           }
@@ -6850,8 +6996,20 @@
           },
           {
             "$ref": "#/components/parameters/Key"
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "description": "推荐提交打开同步表单时同一目标的 binding_sha，须带双引号。空摘要传 \"\"，表示确认目标尚无绑定。省略时仅检查仓库版本和入队后的绑定变更。",
+            "schema": {
+              "type": "string",
+              "pattern": "^\"([0-9a-f]{64})?\"$"
+            },
+            "example": "\"\""
           }
-        ]
+        ],
+        "description": "需要 project.manage。主仓库由路径指定。命名流水线的模板须与主仓库类型相同，archive 可使用任意主仓库。每项目只能有一个同步任务，每份归档和合并归档均不得超过 32 MiB。202 表示已排队，查询主仓库的 state 和 error 确认结果。任何仓库同步失败均保留先前绑定。版本变化、引用漂移、流水线不兼容、任务引用了缺失的别名、目标构建未结束分别返回 409 repository_changed、ref_changed、pipeline_unavailable、source_alias_missing、source_busy。非法仓库组合返回 422 invalid_input。提交的绑定摘要已过时返回 409 source_changed，格式错误返回 422 invalid_input。"
       }
     },
     "/api/projects/{id}/variables": {
@@ -7347,7 +7505,7 @@
         }
       },
       "Error409": {
-        "description": "唯一约束、运行状态、发布审批状态或幂等请求内容冲突。",
+        "description": "唯一约束、运行状态、源码绑定、流水线版本、发布审批状态或幂等请求内容冲突。",
         "headers": {
           "X-Request-ID": {
             "$ref": "#/components/headers/RequestId"
@@ -7690,7 +7848,8 @@
               "required": [
                 "ref",
                 "name",
-                "sha"
+                "sha",
+                "extra_sources"
               ],
               "properties": {
                 "ref": {
@@ -7712,6 +7871,10 @@
               "additionalProperties": false
             },
             "maxItems": 1
+          },
+          "independent": {
+            "type": "boolean",
+            "description": "仅命名流水线使用独立源码绑定时为 true。省略或为 false 时按项目默认绑定处理。"
           }
         },
         "additionalProperties": false
@@ -7748,11 +7911,11 @@
           "archive_sha": {
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
-            "description": "多仓手动构建必填，取自 build_options 的 sources[].sha。"
+            "description": "取自同一流水线 build_options 的 sources[0].sha。手动多仓构建必填，单仓也可提供以校验快照。"
           }
         },
         "additionalProperties": false,
-        "description": "须原样提交当前项目 build_options 返回的模板与 Git 提交。项目未绑定或参数不一致时返回 400。操作机可附带 github 推送元数据。服务端核对已绑定提交、归档摘要、项目版本、仓库、分支或标签规则，重复事件或配置变更返回 409。该字段不是身份凭据，GitHub 签名由受信任的操作机验证。"
+        "description": "须原样提交所选流水线 build_options 返回的模板与 Git 提交。项目未绑定或参数不一致时返回 400。操作机可附带 github 推送元数据。服务端核对已绑定提交、归档摘要、项目版本、仓库、分支或标签规则，重复事件或配置变更返回 409。该字段不是身份凭据，GitHub 签名由受信任的操作机验证。"
       },
       "Action": {
         "type": "object",
@@ -7847,7 +8010,10 @@
           "pipeline_id",
           "pipeline_name",
           "groups",
-          "group_names"
+          "group_names",
+          "task_options",
+          "variables_version",
+          "extra_sources"
         ],
         "properties": {
           "id": {
@@ -7901,7 +8067,8 @@
             "type": "boolean"
           },
           "can_rerun": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "综合原构建状态、当前权限、对应流水线的有效源码快照和执行计划计算。"
           },
           "stages": {
             "$ref": "#/components/schemas/RunStages"
@@ -7915,7 +8082,7 @@
               "anyOf": [
                 {
                   "type": "string",
-                  "pattern": "^(verify|contract|guards|backend|frontend|unit|bundle|browser|build|test)(\\.(?:[2-9]|[1-9][0-9]))?$"
+                  "pattern": "^(verify|contract|guards|backend|frontend|unit|bundle|browser|build|test|shell|python|node|files|gotest|nodetest)(\\.(?:[2-9]|[1-9][0-9]))?$"
                 },
                 {
                   "enum": [
@@ -9406,11 +9573,11 @@
         "type": "array",
         "items": {
           "type": "string",
-          "pattern": "^(verify|contract|guards|backend|frontend|unit|bundle|browser|build|test)(\\.(?:[2-9]|[1-9][0-9]))?$"
+          "pattern": "^(verify|contract|guards|backend|frontend|unit|bundle|browser|build|test|shell|python|node|files|gotest|nodetest)(\\.(?:[2-9]|[1-9][0-9]))?$"
         },
         "uniqueItems": true,
         "maxItems": 24,
-        "description": "stack 和 site 模板内每个任务必须存在。archive 可使用 build、test 或两者，副本须有同名主任务。允许以 .2 至 .99 后缀添加独立副本，总计最多 24 个实例。所有 bundle 必须在首个 browser 阶段之前。"
+        "description": "每条可执行流水线含 1 至 24 个任务实例，未绑定的默认项为空。stack 必须保留 verify、contract、guards、backend、frontend，site 必须保留 unit、bundle、browser 且所有 bundle 先于首个 browser。archive 的 build 和 test 均可选。所有模板均可添加 shell、python、node、files、gotest、nodetest。副本使用 .2 至 .99 后缀且必须保留同名主实例。"
       },
       "PipelineOrder": {
         "type": "object",
@@ -9419,7 +9586,8 @@
             "$ref": "#/components/schemas/PipelineVersion"
           },
           "stages": {
-            "$ref": "#/components/schemas/PipelineStages"
+            "$ref": "#/components/schemas/PipelineStages",
+            "minItems": 1
           },
           "groups": {
             "$ref": "#/components/schemas/PipelineGroups"
@@ -9484,7 +9652,8 @@
           "name",
           "archived",
           "groups",
-          "group_names"
+          "group_names",
+          "task_options"
         ],
         "additionalProperties": false
       },
@@ -9753,7 +9922,7 @@
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^(verify|contract|guards|backend|frontend|unit|bundle|browser|build|test)(\\.(?:[2-9]|[1-9][0-9]))?$"
+            "pattern": "^(verify|contract|guards|backend|frontend|unit|bundle|browser|build|test|shell|python|node|files|gotest|nodetest)(\\.(?:[2-9]|[1-9][0-9]))?$"
           },
           "minItems": 1,
           "maxItems": 3,
@@ -9784,7 +9953,8 @@
             "maxLength": 64
           },
           "stages": {
-            "$ref": "#/components/schemas/PipelineStages"
+            "$ref": "#/components/schemas/PipelineStages",
+            "minItems": 1
           },
           "groups": {
             "$ref": "#/components/schemas/PipelineGroups"
@@ -9794,9 +9964,42 @@
           },
           "task_options": {
             "$ref": "#/components/schemas/TaskOptions"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "stack",
+              "site",
+              "archive"
+            ],
+            "description": "省略时采用当前项目的模板类型。可显式选择 archive，其他值须与项目模板类型相同。"
           }
         },
-        "additionalProperties": false
+        "additionalProperties": false,
+        "examples": [
+          {
+            "name": "Verify API",
+            "kind": "archive",
+            "stages": [
+              "shell",
+              "gotest"
+            ],
+            "groups": [
+              [
+                "shell",
+                "gotest"
+              ]
+            ],
+            "task_options": {
+              "shell": {
+                "name": "Verify inputs",
+                "path": "ci/check.sh",
+                "timeout_seconds": 60,
+                "parameters": {}
+              }
+            }
+          }
+        ]
       },
       "ChangePipeline": {
         "oneOf": [
@@ -9817,7 +10020,8 @@
                 "maxLength": 64
               },
               "stages": {
-                "$ref": "#/components/schemas/PipelineStages"
+                "$ref": "#/components/schemas/PipelineStages",
+                "minItems": 1
               },
               "groups": {
                 "$ref": "#/components/schemas/PipelineGroups"
@@ -9827,6 +10031,15 @@
               },
               "task_options": {
                 "$ref": "#/components/schemas/TaskOptions"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "stack",
+                  "site",
+                  "archive"
+                ],
+                "description": "提供时必须与已有类型一致，不能通过编辑切换模板。"
               }
             },
             "additionalProperties": false
@@ -9843,6 +10056,15 @@
               },
               "archived": {
                 "const": true
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "stack",
+                  "site",
+                  "archive"
+                ],
+                "description": "提供时必须与已有类型一致，不能通过编辑切换模板。"
               }
             },
             "additionalProperties": false
@@ -9860,7 +10082,9 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/Pipeline"
-            }
+            },
+            "maxItems": 97,
+            "description": "活跃目录最多 97 条。归档记录每页最多 32 条。"
           },
           "next_cursor": {
             "type": "string",
@@ -10273,9 +10497,9 @@
         "maxProperties": 24,
         "propertyNames": {
           "type": "string",
-          "pattern": "^(verify|contract|guards|backend|frontend|unit|bundle|browser|build|test)(\\.(?:[2-9]|[1-9][0-9]))?$"
+          "pattern": "^(verify|contract|guards|backend|frontend|unit|bundle|browser|build|test|shell|python|node|files|gotest|nodetest)(\\.(?:[2-9]|[1-9][0-9]))?$"
         },
-        "description": "按任务实例 ID 保存名称、超时和非敏感参数。不可包含凭据。未设置的任务使用模板默认值。",
+        "description": "按 stages 中的任务实例 ID 配置名称、超时和非敏感参数。禁止填写凭据和任意命令。shell、python、node、files 必须配置 path。gotest、nodetest 可省略配置，默认在主仓库根目录执行。模板内置任务不接受非空 path 或 source_alias。",
         "additionalProperties": {
           "type": "object",
           "additionalProperties": false,
@@ -10288,7 +10512,8 @@
             "name": {
               "type": "string",
               "minLength": 1,
-              "maxLength": 64
+              "maxLength": 64,
+              "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]+$"
             },
             "timeout_seconds": {
               "type": "integer",
@@ -10309,9 +10534,79 @@
                 "maxLength": 256,
                 "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F\\u2028\\u2029]*$"
               }
+            },
+            "source_alias": {
+              "type": "string",
+              "pattern": "^([a-z][a-z0-9_-]{0,31})?$",
+              "description": "留空或省略时使用主仓库。否则必须匹配所选源码快照中附加仓库的别名。"
+            },
+            "path": {
+              "type": "string",
+              "maxLength": 200,
+              "pattern": "^(?:[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*)?$",
+              "description": "相对所选仓库的路径。shell、python、node 分别要求 .sh、.py、.mjs 脚本。files 检查指定文件存在且非空。gotest 和 nodetest 接受目录，省略时使用仓库根目录。",
+              "not": {
+                "pattern": "(^|/)(\\.|\\.\\.|\\.sources)(/|$)"
+              }
             }
           }
-        }
+        },
+        "allOf": [
+          {
+            "patternProperties": {
+              "^shell(?:\\.|$)": {
+                "required": [
+                  "path"
+                ],
+                "properties": {
+                  "path": {
+                    "pattern": "\\.sh$"
+                  }
+                }
+              },
+              "^python(?:\\.|$)": {
+                "required": [
+                  "path"
+                ],
+                "properties": {
+                  "path": {
+                    "pattern": "\\.py$"
+                  }
+                }
+              },
+              "^node(?:\\.|$)": {
+                "required": [
+                  "path"
+                ],
+                "properties": {
+                  "path": {
+                    "pattern": "\\.mjs$"
+                  }
+                }
+              },
+              "^files(?:\\.|$)": {
+                "required": [
+                  "path"
+                ],
+                "properties": {
+                  "path": {
+                    "minLength": 1
+                  }
+                }
+              },
+              "^(verify|contract|guards|backend|frontend|unit|bundle|browser|build|test)(?:\\.|$)": {
+                "properties": {
+                  "path": {
+                    "const": ""
+                  },
+                  "source_alias": {
+                    "const": ""
+                  }
+                }
+              }
+            }
+          }
+        ]
       },
       "ExtraSources": {
         "type": "array",
@@ -10366,7 +10661,8 @@
             "$ref": "#/components/schemas/PipelineVersion"
           },
           "active": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "仅表示是否为项目默认绑定的主仓库。ref 与 commit 也只描述该默认主仓库。"
           },
           "ref": {
             "type": "string"
@@ -10381,7 +10677,10 @@
               "type": "object",
               "properties": {
                 "ref": {
-                  "type": "string"
+                  "type": "string",
+                  "pattern": "^refs/(heads|tags)/.+$",
+                  "maxLength": 240,
+                  "description": "已探测的完整分支或标签引用，UTF-8 编码最多 240 字节。"
                 },
                 "commit": {
                   "type": "string",
@@ -10411,7 +10710,24 @@
             ]
           },
           "error": {
-            "type": "string"
+            "type": "string",
+            "description": "异步任务失败原因，未发生错误时为空。invalid_archive 表示组合归档含不支持的文件或保留路径。",
+            "enum": [
+              "",
+              "connection_failed",
+              "connector_unavailable",
+              "repository_not_allowed",
+              "too_many_refs",
+              "ref_changed",
+              "source_too_large",
+              "invalid_archive",
+              "operation_timeout",
+              "permission_revoked",
+              "source_changed",
+              "source_busy",
+              "source_alias_missing",
+              "extra_sources"
+            ]
           },
           "ref_count": {
             "type": "integer",
@@ -10432,7 +10748,8 @@
           "refs",
           "state",
           "operation",
-          "error"
+          "error",
+          "ref_count"
         ],
         "additionalProperties": false
       },
@@ -10530,6 +10847,78 @@
           }
         },
         "additionalProperties": false
+      },
+      "RepositorySources": {
+        "type": "array",
+        "maxItems": 8,
+        "description": "同项目中已启用并已探测的附加仓库。别名不可重复，仓库编号互不重复且不能与主仓相同。",
+        "items": {
+          "type": "object",
+          "required": [
+            "repository_id",
+            "alias",
+            "ref",
+            "commit"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "repository_id": {
+              "$ref": "#/components/schemas/Id"
+            },
+            "alias": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+            },
+            "ref": {
+              "type": "string",
+              "pattern": "^refs/(heads|tags)/.+$",
+              "maxLength": 240,
+              "description": "已探测的完整分支或标签引用，UTF-8 编码最多 240 字节。"
+            },
+            "commit": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{40}$"
+            }
+          }
+        }
+      },
+      "RepositoryBinding": {
+        "type": "object",
+        "required": [
+          "pipeline_id",
+          "repository_id",
+          "ref",
+          "commit",
+          "archive_sha",
+          "extra_sources"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "pipeline_id": {
+            "$ref": "#/components/schemas/PipelineId"
+          },
+          "repository_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "ref": {
+            "type": "string",
+            "pattern": "^refs/(heads|tags)/.+$",
+            "maxLength": 240,
+            "description": "已探测的完整分支或标签引用，UTF-8 编码最多 240 字节。"
+          },
+          "commit": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}$"
+          },
+          "archive_sha": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "当前生效的组合归档摘要。解除独立绑定时用双引号包围后传入 If-Match。"
+          },
+          "extra_sources": {
+            "$ref": "#/components/schemas/RepositorySources"
+          }
+        }
       }
     }
   }

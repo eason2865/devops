@@ -40,7 +40,14 @@ SELECT EXISTS(SELECT FROM build_run WHERE status IN ('pending','running') OR bun
 
 
 def quiet_state(sql):
-    value = subprocess.check_output([*sql, '-c', DELIVERY_STATE], text=True, timeout=30)
+    query = DELIVERY_STATE
+    # Operators also run this prior to installing migration 038.
+    exists = subprocess.check_output([*sql, '-c', "SELECT to_regclass('public.pipeline_source') IS NOT NULL"],
+                                     text=True, timeout=30)
+    if exists.strip() == 't':
+        query += """, (SELECT encode(sha256(convert_to(coalesce(string_agg(s::text, ',' ORDER BY project_id,pipeline_id),''),'UTF8')),'hex')
+                         FROM pipeline_source s)"""
+    value = subprocess.check_output([*sql, '-c', query], text=True, timeout=30)
     if not value.startswith('f|'):
         raise RuntimeError('Drain builds, Git synchronization and bundle cleanup before backing up delivery')
     return value

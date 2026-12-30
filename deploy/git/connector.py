@@ -1,13 +1,15 @@
 """Loopback-only Worker companion. No checkout, commands or paths from projects."""
 import base64
 import hashlib
+import io
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import signal
 import subprocess
+import tarfile
 import tempfile
 import time
 
@@ -58,10 +60,9 @@ def references(raw):
     return json.dumps(data, ensure_ascii=False).encode()
 
 
-def resolve(job):
+def fetch(job, deadline):
     url = job['url']
     env = environment(job['project'], url)
-    deadline = time.monotonic() + 75
     with tempfile.TemporaryDirectory() as directory:
         def git(*args, cap=1 << 20):
             with subprocess.Popen(['git', '-c', 'http.followRedirects=false', '-c', 'core.hooksPath=/dev/null',
@@ -102,6 +103,57 @@ def resolve(job):
         return data, {'X-Archive-Sha256': hashlib.sha256(data).hexdigest(), 'X-Git-Commit': commit}
 
 
+def resolve(job):
+    deadline = time.monotonic() + 75
+    extras = job.get('extra_sources') or []
+    if not extras:
+        return fetch(job, deadline)
+    if job['operation'] != 'sync' or not isinstance(extras, list) or len(extras) > 8:
+        raise Reject(400)
+    extras = sorted(extras, key=lambda s: s['alias'])
+    urls = {job['url']}
+    manifest = []
+    for source in extras:
+        alias = source['alias']
+        if (not re.fullmatch('[a-z][a-z0-9_-]{0,31}', alias) or source['url'] in urls
+                or manifest and manifest[-1]['alias'] == alias):
+            raise Reject(400)
+        urls.add(source['url'])
+        manifest.append({'alias': alias, 'commit': source['commit']})
+
+    # Use the same deterministic PAX format as scripts/runner.py. Only keep
+    # one input archive at a time, and share a single deadline across all Git calls.
+    headers = {'comment': job['commit'], 'devops.sources': json.dumps(manifest, separators=(',', ':'))}
+    merged = io.BytesIO()
+    with tarfile.open(fileobj=merged, mode='w:', pax_headers=headers) as target:
+        for source in [job, *extras]:
+            prefix = '' if source is job else '.sources/' + source['alias'] + '/'
+            data, _ = fetch(dict(project=job['project'], operation='sync', url=source['url'],
+                                 ref=source['ref'], commit=source['commit']), deadline)
+            with tarfile.open(fileobj=io.BytesIO(data), mode='r:') as archive:
+                for item in archive:
+                    if time.monotonic() >= deadline:
+                        raise Reject(504)
+                    path = PurePosixPath(item.name)
+                    if (not path.parts or path.is_absolute() or '..' in path.parts
+                            or not (item.isfile() or item.isdir())
+                            or not prefix and path.parts[0] == '.sources'):
+                        raise Reject(422)
+                    if merged.tell() + item.size > LIMIT:
+                        raise Reject(413)
+                    dest = tarfile.TarInfo(prefix + str(path))
+                    dest.type, dest.size, dest.mtime = item.type, item.size, item.mtime
+                    dest.mode = 0o755 if item.isdir() or item.mode & 0o111 else 0o644
+                    target.addfile(dest, archive.extractfile(item) if item.isfile() else None)
+                    if merged.tell() > LIMIT:
+                        raise Reject(413)
+            del data
+    data = merged.getvalue()
+    if len(data) > LIMIT:
+        raise Reject(413)
+    return data, {'X-Archive-Sha256': hashlib.sha256(data).hexdigest(), 'X-Git-Commit': job['commit']}
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 10
 
@@ -111,13 +163,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         try:
             size = int(self.headers.get('Content-Length', 0))
-            if self.path != '/git' or not 0 < size < 4096:
+            if self.path != '/git' or not 0 < size <= 32 << 10:
                 raise Reject(400)
             data, headers = resolve(json.loads(self.rfile.read(size)))
         except Reject as err:
             self.send_error(err.args[0])
             return
-        except (ValueError, OSError, KeyError, TypeError):
+        except (ValueError, OSError, KeyError, TypeError, tarfile.TarError):
             self.send_error(502)
             return
         self.send_response(200)

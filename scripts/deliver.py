@@ -299,15 +299,38 @@ def submit_receipt(client, base, path):
     return result
 
 
-def promote(client, project, release, *, rollback=False, site_handler=None, site_target=None):
+def verify_source(client, base, project, report, expected_sha):
+    """Keep local pins for inherited builds and require explicit trust for other sources."""
+    pipeline = report.get('pipeline_id', 'default')
+    if pipeline != 'default':
+        if not re.fullmatch('[1-9][0-9]{0,18}', pipeline):
+            raise ValueError('Invalid build pipeline')
+        options = client.call(base + '/build_options?pipeline_id=' + pipeline)
+        if options.get('independent'):
+            if not expected_sha or not re.fullmatch('[a-f0-9]{64}', expected_sha):
+                raise Refused('Review the independent source and supply its approved --source-sha')
+            if (expected_sha != report['sha'] or len(options['sources']) != 1
+                    or options['sources'][0]['sha'] != expected_sha
+                    or options['sources'][0]['ref'] != 'git@' + report['commit']
+                    or options['templates'][0]['ref'] != 'local-' + report['kind'] + '@1'):
+                raise Refused('Independent source or template no longer matches the reviewed build')
+            return
+    if expected_sha is not None:
+        raise Refused('Only an independently bound CI accepts --source-sha')
+    pin = json.loads((runner.SOURCES/(project+'.json')).read_text())
+    if any(report.get(k) != v for k,v in pin.items()):
+        raise ValueError('Project source no longer matches build')
+
+
+def promote(client, project, release, *, rollback=False, site_handler=None, site_target=None, source_sha=None):
     if runner.CLUSTER:
         raise Refused('The local staging driver cannot deploy a remote installation')
     with (stack.STATE/'promote.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return promote_locked(client, project, release, rollback, site_handler, site_target)
+        return promote_locked(client, project, release, rollback, site_handler, site_target, source_sha)
 
 
-def promote_locked(client, project, release, rollback, site_handler, site_target=None):
+def promote_locked(client, project, release, rollback, site_handler, site_target=None, source_sha=None):
     base = '/projects/'+project
     plan = next((x for x in client.entries(base+'/releases') if x['id']==release),None)
     if not plan or plan['status']!='approved' or plan['target']!='staging':
@@ -338,9 +361,7 @@ def promote_locked(client, project, release, rollback, site_handler, site_target
         raise Refused('Site releases require a separate target adapter')
     check_environment(client, base, plan, destination, recovery=rollback)
     if not rollback:
-        pin = json.loads((runner.SOURCES/(project+'.json')).read_text())
-        if any(report.get(k) != v for k,v in pin.items()):
-            raise ValueError('Project source no longer matches build')
+        verify_source(client, base, project, report, source_sha)
         if plan.get('check_status') != 'passed':
             raise Refused('The latest artifact check must pass')
         data = client.call(base+'/releases/'+release+'/download')
@@ -404,8 +425,11 @@ if __name__ == '__main__':
     parser.add_argument('project',type=int)
     parser.add_argument('release',type=int)
     parser.add_argument('--rollback',action='store_true')
+    parser.add_argument('--source-sha', help='Reviewed source archive SHA-256 for an independently bound CI')
     args = parser.parse_args()
+    if args.rollback and args.source_sha:
+        parser.error('Rollback uses the original verified build')
     token = sys.stdin.readline().strip()
     if not token.startswith('pat_'):
         parser.error('Pass a publisher PAT on stdin')
-    promote(Client(token),str(args.project),str(args.release),rollback=args.rollback)
+    promote(Client(token),str(args.project),str(args.release),rollback=args.rollback,source_sha=args.source_sha)

@@ -154,6 +154,11 @@ func (c *controller) bind(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	inheritedBy := q.Get("inherited_by")
+	if q.Has("inherited_by") && (len(q["inherited_by"]) != 1 || !validNumber(inheritedBy, 1)) {
+		http.Error(w, "invalid pipeline", 400)
+		return
+	}
 	if err != nil || id <= 0 || !sourceDigest.MatchString(source.SHA) || !gitCommit.MatchString(source.Commit) ||
 		!validSourceKind(source.Kind) {
 		http.Error(w, "invalid binding", 400)
@@ -167,7 +172,7 @@ func (c *controller) bind(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "source manifest mismatch", 422)
 		return
 	}
-	if err = source.bind(r.Context(), c.db); err != nil {
+	if err = source.bindFor(r.Context(), c.db, inheritedBy); err != nil {
 		http.Error(w, "cannot bind project; check project ID and pending builds", 409)
 		return
 	}

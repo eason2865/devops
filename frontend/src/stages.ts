@@ -7,6 +7,28 @@ export const stageSets = {
   archive: ['build', 'test'],
 }
 
+// Template gates and user-configurable tasks share the same instance IDs.
+export const atomicPaths: Record<string, string> = {
+  shell: '.sh',
+  python: '.py',
+  node: '.mjs',
+  gotest: 'directory',
+  nodetest: 'directory',
+  files: 'file',
+}
+
+export function validTaskPath(type: string, path: string) {
+  const rule = atomicPaths[type]
+  if (!path) return rule === 'directory'
+  return (
+    path.length <= 200 &&
+    path
+      .split('/')
+      .every((part) => /^[a-zA-Z0-9_.-]+$/.test(part) && !['.', '..', '.sources'].includes(part)) &&
+    (rule === 'directory' || rule === 'file' || path.endsWith(rule))
+  )
+}
+
 export type TemplateKind = keyof typeof stageSets
 export const templateNames: Record<TemplateKind, string> = {
   site: 'Site',
@@ -18,6 +40,12 @@ export const archiveNotice =
   '仅用于 CI。可下载包含 artifact.bin 的 ZIP，不支持直接发布。|CI only. Download the ZIP containing artifact.bin. Direct releases are unavailable.'
 
 const names: Record<string, string> = {
+  shell: 'Shell 脚本|Shell script',
+  python: 'Python 脚本|Python script',
+  node: 'Node.js 脚本|Node.js script',
+  gotest: 'Go 测试|Go tests',
+  nodetest: 'Node.js 测试|Node.js tests',
+  files: '文件检查|File check',
   prepare: '准备源码|Prepare source',
   archive: '归档制品|Archive artifact',
   verify: 'Go 校验与前端类型检查|Go checks and frontend types',
@@ -78,11 +106,15 @@ function validTasks(kind: Pipeline['kind'], tasks: string[], draft: boolean) {
   if (kind === 'unbound' || !Object.hasOwn(stageSets, kind)) return false
   if (tasks.length > maxTasks || new Set(tasks).size !== tasks.length) return false
   const expected = stageSets[kind]
-  if (!tasks.every((task) => expected.includes(taskType(task)))) return false
+  if (
+    !tasks.every(
+      (task) => expected.includes(taskType(task)) || Object.hasOwn(atomicPaths, taskType(task)),
+    )
+  )
+    return false
   if (draft) return true
-  if (kind === 'archive')
-    return tasks.length > 0 && tasks.every((task) => tasks.includes(taskType(task)))
-  return expected.every((task) => tasks.includes(task))
+  if (!tasks.length || !tasks.every((task) => tasks.includes(taskType(task)))) return false
+  return kind === 'archive' || expected.every((task) => tasks.includes(task))
 }
 
 export function validGroups(kind: Pipeline['kind'], groups: string[][], draft = false) {

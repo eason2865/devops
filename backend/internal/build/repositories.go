@@ -1,6 +1,7 @@
 package build
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"regexp"
@@ -55,6 +56,9 @@ const repositoryFields = repositoryColumns + "r.refs" + repositoryJoin
 
 var remoteURL = regexp.MustCompile(`^https://[a-z0-9][a-z0-9.-]*[a-z0-9](/[a-zA-Z0-9_-][a-zA-Z0-9._-]*){2,}$`)
 
+// A quoted empty digest matches the absence of an explicit binding.
+var bindingETag = regexp.MustCompile(`^"([a-f0-9]{64})?"$`)
+
 func repositories(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	ctx := r.Context()
 	project, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
@@ -73,6 +77,17 @@ func repositories(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 		if len(q["summary"]) > 1 || q.Has("summary") && q.Get("summary") != "true" && q.Get("summary") != "false" || len(q["repository_id"]) > 1 || q.Has("repository_id") && !validNumber(q.Get("repository_id"), 1) {
 			return nil, api.Fail(400, "invalid_query", "请检查仓库筛选条件")
 		}
+		var pipeline int64
+		if q.Has("pipeline_id") {
+			var ok bool
+			pipeline, ok = repositoryPipeline(q.Get("pipeline_id"))
+			if len(q["pipeline_id"]) != 1 || !ok {
+				return nil, api.Fail(400, "invalid_query", "请检查流水线标识")
+			}
+		}
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock_shared($1)", -project); err != nil {
+			return nil, err
+		}
 		query := repositoryFields
 		if q.Get("summary") == "true" {
 			query = repositoryColumns + "'[]'::jsonb" + repositoryJoin
@@ -87,7 +102,21 @@ func repositories(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 			return nil, err
 		}
 		items, err := pgx.CollectRows(rows, pgx.RowToStructByPos[repository])
-		return map[string]any{"items": items}, err
+		if err != nil {
+			return nil, err
+		}
+		binding, err := readRepositoryBinding(ctx, tx, project, pipeline)
+		if err != nil {
+			return nil, err
+		}
+		var sha string
+		if binding != nil {
+			sha = binding.SHA
+		} else if pipeline == 0 {
+			// An operator-supplied snapshot has no remote repository record.
+			err = tx.QueryRow(ctx, `SELECT coalesce((SELECT archive_sha FROM local_source WHERE project_id=$1),'')`, project).Scan(&sha)
+		}
+		return map[string]any{"items": items, "binding": binding, "binding_sha": sha}, err
 	}
 	if err := api.Require(r, tx, actor, "project.manage"); err != nil {
 		return nil, err
@@ -105,6 +134,9 @@ func repositories(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 
 func changeRepository(r *http.Request, tx pgx.Tx, actor api.Actor, project int64) (any, error) {
 	ctx := r.Context()
+	if rid := r.PathValue("repository_id"); rid != "" && !validNumber(rid, 1) {
+		return nil, api.Fail(404, "not_found", "仓库不存在")
+	}
 	id, _ := strconv.ParseInt(r.PathValue("repository_id"), 10, 64)
 	var old repository
 	conflict := api.Fail(409, "repository_changed", "仓库正在同步或已变更，请刷新")
@@ -120,7 +152,12 @@ func changeRepository(r *http.Request, tx pgx.Tx, actor api.Actor, project int64
 		if err != nil {
 			return nil, err
 		}
-		if old.State == "pending" {
+		pending, active, err := repositoryUsage(ctx, tx, project, id)
+		if err != nil {
+			return nil, err
+		}
+		old.Active = old.Active || active
+		if old.State == "pending" || pending {
 			return nil, conflict
 		}
 	}
@@ -136,7 +173,9 @@ func changeRepository(r *http.Request, tx pgx.Tx, actor api.Actor, project int64
 	}
 	if id != 0 && r.Method == "POST" {
 		var in struct {
-			Version int64 `json:"version,string"`
+			Version  int64              `json:"version,string"`
+			Pipeline json.RawMessage    `json:"pipeline_id"`
+			Sources  []repositorySource `json:"extra_sources"`
 			remoteRef
 		}
 		if err := api.Decode(r, &in); err != nil {
@@ -146,23 +185,66 @@ func changeRepository(r *http.Request, tx pgx.Tx, actor api.Actor, project int64
 			return nil, conflict
 		}
 		op := "probe"
+		var pipeline int64
+		pins := []queuedSource{}
+		var expected string
 		if strings.HasSuffix(r.Pattern, "/sync") {
+			op = "sync"
 			if !slices.Contains(old.Refs, in.remoteRef) {
 				return nil, api.Fail(409, "ref_changed", "请先测试连接并重新选择分支或标签")
 			}
-			op = "sync"
-		} else if in.Ref != "" || in.Commit != "" {
-			return nil, api.Fail(422, "invalid_input", "测试连接无需指定提交")
+			if in.Pipeline != nil {
+				var pid string
+				if err := json.Unmarshal(in.Pipeline, &pid); err != nil {
+					return nil, api.Fail(422, "invalid_input", "请检查流水线标识")
+				}
+				var ok bool
+				pipeline, ok = repositoryPipeline(pid)
+				if !ok {
+					return nil, api.Fail(422, "invalid_input", "请检查流水线标识")
+				}
+			}
+			target, err := syncTarget(ctx, tx, project, pipeline, old.Kind)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return nil, api.Fail(409, "pipeline_unavailable", "流水线不可用或构建类型不匹配")
+			}
+			if err != nil {
+				return nil, err
+			}
+			// The primary repository revision alone cannot protect against a
+			// different repository replacing this target while the form is open.
+			if tags := r.Header.Values("If-Match"); len(tags) > 0 {
+				if len(tags) != 1 || !bindingETag.MatchString(tags[0]) {
+					return nil, api.Fail(422, "invalid_input", "请提供带双引号的源码摘要")
+				}
+				if tags[0] != `"`+target.sha+`"` {
+					return nil, api.Fail(409, "source_changed", "源码版本已变更，请刷新后重新选择")
+				}
+			}
+			if target.hasExtras && in.Sources == nil {
+				return nil, api.Fail(409, "extra_sources", "请明确选择附加仓库或提交空列表解除绑定")
+			}
+			pins, err = pinSources(ctx, tx, project, id, in.Sources)
+			if err != nil {
+				return nil, err
+			}
+			if !target.options.available(revisionsOf(pins)) {
+				return nil, missingAlias()
+			}
+			busy, err := sourceBusy(ctx, tx, project, pipeline)
+			if err != nil {
+				return nil, err
+			}
+			if busy {
+				return nil, api.Fail(409, "source_busy", "请等待使用此源码的构建完成")
+			}
+			expected = target.precondition(pipeline, pins)
+		} else if in.Ref != "" || in.Commit != "" || in.Pipeline != nil || in.Sources != nil {
+			return nil, api.Fail(422, "invalid_input", "测试连接无需指定提交或流水线")
 		}
-		src, err := current(ctx, tx, project)
-		if err != nil {
-			return nil, err
-		}
-		if op == "sync" && len(src.extras) > 0 {
-			return nil, api.Fail(409, "extra_sources", "请先在操作机解除多仓绑定")
-		}
-		_, err = tx.Exec(ctx, `UPDATE project_repository SET operation=$2,state='pending',error='',requested_by=$3,requested_at=now(),
-    requested_ref=$4,requested_commit=$5,expected_sha=$6,lease_until=NULL,version=version+1 WHERE id=$1`, id, op, actor.ID, in.Ref, in.Commit, src.sha)
+		_, err := tx.Exec(ctx, `UPDATE project_repository SET operation=$2,state='pending',error='',requested_by=$3,requested_at=now(),
+    requested_ref=$4,requested_commit=$5,expected_sha=$6,lease_until=NULL,version=version+1,
+    requested_pipeline_id=NULLIF($7::bigint,0),requested_sources=$8 WHERE id=$1`, id, op, actor.ID, in.Ref, in.Commit, expected, pipeline, pins)
 		return map[string]string{"id": strconv.FormatInt(id, 10)}, err
 	}
 	var in struct {

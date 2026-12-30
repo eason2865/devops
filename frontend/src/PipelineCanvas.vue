@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, onBeforeUnmount } from 'vue'
+import { computed, nextTick, ref, onBeforeUnmount } from 'vue'
 import {
   ArrowLeft,
   ArrowRight,
-  GitBranch,
+  Copy,
   GripVertical,
   Package,
   Plus,
@@ -18,6 +18,7 @@ import { label } from './navigation'
 import { translateError } from './i18n'
 import {
   stageName,
+  atomicPaths,
   taskType,
   taskName,
   maxTasks,
@@ -27,11 +28,13 @@ import {
   stageTitle,
   pipelineName,
   validGroups,
+  validTaskPath,
   type Pipeline,
 } from './stages'
 import {
   tasks,
   moveColumn,
+  nextTask,
   placeTask,
   removeTask,
   type Position,
@@ -40,20 +43,26 @@ import {
 import PipelineTaskEditor from './PipelineTaskEditor.vue'
 import PipelineTasks from './PipelineTasks.vue'
 import PipelineSteps from './PipelineSteps.vue'
+import PipelineSources from './PipelineSources.vue'
 import Modal from './Modal.vue'
 
 const props = defineProps<{ project: Project; pipeline: Pipeline }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
-const kind = props.pipeline.kind
+const kind = ref(props.pipeline.kind)
+const aliases = ref<string[]>([])
+const sourcePipeline = computed(() => ({ ...props.pipeline, kind: kind.value }))
 const editing = computed(() => !props.pipeline.archived && permits(props.project, 'pipeline.edit'))
 const creating = !props.pipeline.id
 const fixed = props.pipeline.id === 'default'
 const name = ref('')
 const columns = ref<Column[]>([])
 const activeTask = ref('')
+const pending = ref<Column[]>()
+const switching = ref<Pipeline['kind']>()
 const options = ref<Record<string, TaskOptions>>({})
 const dirty = computed(
   () =>
+    kind.value !== props.pipeline.kind ||
     JSON.stringify(options.value) !== JSON.stringify(props.pipeline.task_options || {}) ||
     name.value.trim() !== (props.pipeline.name || '') ||
     columns.value.length !== props.pipeline.groups.length ||
@@ -66,14 +75,26 @@ const dirty = computed(
 const count = computed(() => columns.value.reduce((n, c) => n + c.tasks.length, 0))
 const instances = computed(() => columns.value.flatMap((c) => c.tasks))
 const missing = computed(() =>
-  kind === 'unbound' || kind === 'archive'
+  kind.value === 'unbound' || kind.value === 'archive'
     ? []
-    : stageSets[kind].filter((key) => !columns.value.some((c) => c.tasks.includes(key))),
+    : stageSets[kind.value].filter((key) => !instances.value.includes(key)),
+)
+const invalid = computed(() =>
+  instances.value.filter((key) => {
+    const type = taskType(key)
+    if (!Object.hasOwn(atomicPaths, type)) return false
+    const option = options.value[key]
+    return (
+      !validTaskPath(type, option?.path || '') ||
+      (option?.source_alias && !aliases.value.includes(option.source_alias))
+    )
+  }),
 )
 const valid = computed(
   () =>
+    !invalid.value.length &&
     validGroups(
-      kind,
+      kind.value,
       columns.value.map((c) => c.tasks),
     ) &&
     (fixed ||
@@ -91,10 +112,17 @@ const target = ref<Position>()
 const dragging = ref<{ column: number; task?: string }>()
 const hovered = ref('')
 const scroll = ref<HTMLElement>()
+const smallScreen = window.matchMedia?.('(max-width: 600px)')
+const vertical = ref(!!smallScreen?.matches)
+function orient(event: MediaQueryListEvent) {
+  vertical.value = event.matches
+}
+smallScreen?.addEventListener('change', orient)
 const submit = mutation()
 let disposed = false
 function reset() {
-  activeTask.value = ''
+  closeTask()
+  kind.value = props.pipeline.kind
   options.value = { ...props.pipeline.task_options }
   name.value = props.pipeline.name
   columns.value = props.pipeline.groups.map((tasks, i) => ({
@@ -105,9 +133,31 @@ function reset() {
   target.value = undefined
 }
 reset()
+function requestKind(event: Event) {
+  const select = event.target as HTMLSelectElement
+  const next = select.value === 'archive' ? 'archive' : props.pipeline.kind
+  select.value = kind.value
+  if (next === kind.value) return
+  switching.value = next
+  if (instances.value.every((id) => Object.hasOwn(atomicPaths, taskType(id)))) changeKind()
+}
+function changeKind() {
+  if (!creating || !switching.value || busy.value) return
+  kind.value = switching.value
+  switching.value = undefined
+  columns.value = columns.value
+    .map((column) => ({
+      ...column,
+      tasks: column.tasks.filter((id) => Object.hasOwn(atomicPaths, taskType(id))),
+    }))
+    .filter((column) => column.tasks.length)
+  for (const id of Object.keys(options.value))
+    if (!instances.value.includes(id)) delete options.value[id]
+  error.value = feedback.value = ''
+}
 function addTemplate() {
-  if (kind !== 'unbound' && !columns.value.length)
-    columns.value = (kind === 'archive' ? ['build'] : stageSets[kind]).map((task) => ({
+  if (kind.value !== 'unbound' && !columns.value.length)
+    columns.value = (kind.value === 'archive' ? ['build'] : stageSets[kind.value]).map((task) => ({
       name: '',
       tasks: [task],
     }))
@@ -119,12 +169,44 @@ function close() {
 function configure(key: string) {
   if (!busy.value) activeTask.value = key
 }
+function closeTask() {
+  pending.value = undefined
+  activeTask.value = ''
+}
+function reveal(key: string) {
+  void nextTick(() =>
+    scroll.value?.querySelector<HTMLElement>('[data-stage="' + key + '"]')?.focus(),
+  )
+}
+function copyTask(key: string, index: number) {
+  if (!editing.value || busy.value || count.value >= maxTasks) return
+  const id = nextTask(columns.value, taskType(key))
+  const parallel = columns.value[index].tasks.length < 3
+  const next = placeTask(kind.value, columns.value, id, {
+    index: parallel ? index : index + 1,
+    parallel,
+  })
+  update(next)
+  if (!next) return
+  const original = options.value[key]
+  if (original) options.value[id] = { ...original, parameters: { ...original.parameters } }
+  reveal(id)
+}
+function taskSource(id: string) {
+  const task = options.value[id]
+  return (
+    (task?.source_alias || label('主仓库|Primary')) + ' · ' + (task?.path || label('根目录|Root'))
+  )
+}
 function applyTask(option?: TaskOptions) {
   const key = activeTask.value
   if (!editing.value || !key || busy.value) return
+  if (pending.value) update(pending.value)
   if (option) options.value[key] = option
   else delete options.value[key]
-  feedback.value = error.value = activeTask.value = ''
+  feedback.value = error.value = ''
+  closeTask()
+  reveal(key)
 }
 function remove(task: string) {
   if (!editing.value || busy.value) return
@@ -140,7 +222,7 @@ function remove(task: string) {
 function update(next?: Column[]) {
   if (!next) {
     feedback.value =
-      kind === 'site'
+      kind.value === 'site'
         ? '站点打包必须在浏览器测试之前，且每个阶段最多 3 个任务。|Bundle before browser tests. A stage supports up to 3 tasks.'
         : '请移动到不同位置，每个阶段最多 3 个任务。|Choose another position. A stage supports up to 3 tasks.'
     return
@@ -149,15 +231,23 @@ function update(next?: Column[]) {
   feedback.value = error.value = ''
 }
 function choose(key: string) {
-  if (target.value) update(placeTask(kind, columns.value, key, target.value))
+  if (!target.value) return
+  const next = placeTask(kind.value, columns.value, key, target.value)
   target.value = undefined
+  if (next && Object.hasOwn(atomicPaths, taskType(key))) {
+    pending.value = next
+    configure(key)
+  } else {
+    update(next)
+    if (next) reveal(key)
+  }
 }
 function candidate(index: number, parallel: boolean) {
   const from = dragging.value
   if (!from) return
-  if (from.task) return placeTask(kind, columns.value, from.task, { index, parallel })
+  if (from.task) return placeTask(kind.value, columns.value, from.task, { index, parallel })
   return moveColumn(
-    kind,
+    kind.value,
     columns.value,
     from.column,
     parallel || index <= from.column ? index : index - 1,
@@ -197,6 +287,7 @@ async function save() {
     : base + '/pipelines' + (creating ? '' : '/' + props.pipeline.id)
   const groups = columns.value.map((c) => c.tasks)
   const body = {
+    ...(creating && kind.value !== props.pipeline.kind ? { kind: kind.value } : {}),
     ...(creating ? {} : { version: props.pipeline.version }),
     ...(fixed ? {} : { name: name.value.trim() }),
     ...(Object.keys(options.value).length || props.pipeline.task_options
@@ -227,12 +318,16 @@ async function save() {
       feedback.value = '流水线名称已存在。|That pipeline name is already in use.'
     else if (e instanceof ApiError && e.code === 'pipeline_limit')
       feedback.value = '每个模板最多 32 条命名流水线。|Up to 32 named pipelines per template.'
+    else if (e instanceof ApiError && e.code === 'source_alias_missing')
+      feedback.value =
+        '任务引用的附加仓库不可用，请检查源码配置并重新选择仓库。|A referenced repository is unavailable. Check the sources and update the affected tasks.'
     else error.value = explain(e)
   } finally {
     busy.value = false
   }
 }
 onBeforeUnmount(() => {
+  smallScreen?.removeEventListener('change', orient)
   disposed = true
 })
 </script>
@@ -280,20 +375,29 @@ onBeforeUnmount(() => {
             maxlength="64"
             :placeholder="label('例如：主分支 CI|Example: Main branch CI')"
         /></label>
-        <span v-if="kind !== 'unbound'" class="badge">{{ templateNames[kind] }}</span>
+        <label v-if="creating && pipeline.kind !== 'archive' && pipeline.kind !== 'unbound'">
+          {{ label('模板|Template') }}
+          <select v-searchable name="kind" :value="kind" :disabled="busy" @change="requestKind">
+            <option :value="pipeline.kind">
+              {{ templateNames[pipeline.kind] }} · {{ label('可发布|Deployable') }}
+            </option>
+            <option value="archive">{{ label('自由编排|Custom') }} · Archive CI</option>
+          </select>
+        </label>
+        <span v-else-if="kind !== 'unbound'" class="badge">{{ templateNames[kind] }}</span>
         <small v-if="!creating">{{ label('版本 |Version ') }}{{ pipeline.version }}</small>
-        <div class="actions">
+        <div class="actions" v-if="!vertical">
           <button
             class="icon"
             :aria-label="label('向左滚动|Scroll left')"
-            @click="scroll?.scrollBy({ left: -245, behavior: 'smooth' })"
+            @click="scroll?.scrollBy({ left: -310, behavior: 'smooth' })"
           >
             <ChevronLeft />
           </button>
           <button
             class="icon"
             :aria-label="label('向右滚动|Scroll right')"
-            @click="scroll?.scrollBy({ left: 245, behavior: 'smooth' })"
+            @click="scroll?.scrollBy({ left: 310, behavior: 'smooth' })"
           >
             <ChevronRight />
           </button>
@@ -302,8 +406,8 @@ onBeforeUnmount(() => {
       <div class="hint">
         <span>{{
           label(
-            editing
-              ? '拖动标题调整顺序，拖动任务到同一阶段并行执行。双击编辑任务，再次添加会创建副本。|Drag headers to reorder stages and tasks to group them in parallel. Double-click to edit or add a task again to create a copy.'
+            editing && !vertical
+              ? '拖动阶段调整顺序，拖入同一阶段可并行执行。双击任务编辑配置。|Drag stages to reorder. Drop tasks in the same stage to run in parallel. Double-click a task to edit it.'
               : '阶段依次执行，同阶段的任务并行执行。|Stages run in sequence. Tasks in a stage run in parallel.',
           )
         }}</span>
@@ -318,14 +422,11 @@ onBeforeUnmount(() => {
         :aria-label="label('流水线画布|Pipeline canvas')"
       >
         <div class="flow" @dragend="stop">
-          <div class="fixed">
-            <GitBranch /><strong>{{ stageName('prepare') }}</strong
-            ><small>{{ label('固定|Fixed') }}</small>
-          </div>
+          <PipelineSources :project :pipeline="sourcePipeline" @aliases="aliases = $event" />
           <template v-for="i in columns.length + 1" :key="i">
             <div
               class="slot"
-              :class="{ over: hovered === 'slot' + (i - 1) }"
+              :class="{ over: hovered === 'slot' + (i - 1), first: !columns.length && editing }"
               @dragover="hover($event, i - 1, false)"
               @drop.prevent="drop(i - 1, false)"
             >
@@ -337,7 +438,7 @@ onBeforeUnmount(() => {
                 :aria-label="label('插入阶段 |Insert stage ') + i"
                 @click="target = { index: i - 1, parallel: false }"
               >
-                <Plus />
+                <Plus /><span v-if="!columns.length">{{ label('添加任务|Add task') }}</span>
               </button>
             </div>
             <div
@@ -368,6 +469,7 @@ onBeforeUnmount(() => {
               <div class="branching">
                 <div
                   class="task"
+                  :class="{ invalid: invalid.includes(key) }"
                   v-for="key in columns[i - 1].tasks"
                   :key="key"
                   :data-stage="key"
@@ -381,14 +483,17 @@ onBeforeUnmount(() => {
                   @dragstart.stop="start($event, i - 1, key)"
                 >
                   <component :is="tasks[taskType(key)]?.icon" />
-                  <span class="task-label" :title="taskName(key, options)"
-                    >{{ taskName(key, options)
-                    }}<small v-if="options[key]"
+                  <span class="task-label" :title="taskName(key, options)">
+                    {{ taskName(key, options) }}
+                    <small v-if="atomicPaths[taskType(key)]" :title="taskSource(key)">{{
+                      taskSource(key)
+                    }}</small>
+                    <small v-else-if="options[key]"
                       >{{ options[key].timeout_seconds }} s ·
                       {{ Object.keys(options[key].parameters || {}).length }}
                       {{ label('参数|params') }}</small
-                    ></span
-                  >
+                    >
+                  </span>
                   <button
                     class="icon edit-task"
                     type="button"
@@ -405,10 +510,23 @@ onBeforeUnmount(() => {
                   </button>
                   <button
                     v-if="editing"
+                    class="icon copy-task"
+                    type="button"
+                    :title="label('复制任务配置|Duplicate task with settings')"
+                    :aria-label="label('复制 |Duplicate ') + taskName(key, options)"
+                    :disabled="busy || count >= maxTasks"
+                    @click.stop="copyTask(key, i - 1)"
+                    @dblclick.stop
+                  >
+                    <Copy />
+                  </button>
+                  <button
+                    v-if="editing"
                     class="icon remove"
                     :aria-label="label('移除 |Remove ') + taskName(key, options)"
                     :disabled="busy"
-                    @click="remove(key)"
+                    @click.stop="remove(key)"
+                    @dblclick.stop
                   >
                     <Trash2 />
                   </button>
@@ -417,7 +535,10 @@ onBeforeUnmount(() => {
               <div v-if="editing" class="column-actions">
                 <button
                   class="icon"
-                  :aria-label="label('左移 |Move left ') + stageTitle(i - 1, columns[i - 1].name)"
+                  :aria-label="
+                    label(vertical ? '上移 |Move up ' : '左移 |Move left ') +
+                    stageTitle(i - 1, columns[i - 1].name)
+                  "
                   :disabled="busy || !moveColumn(kind, columns, i - 1, i - 2)"
                   @click="update(moveColumn(kind, columns, i - 1, i - 2))"
                 >
@@ -432,7 +553,10 @@ onBeforeUnmount(() => {
                 </button>
                 <button
                   class="icon"
-                  :aria-label="label('右移 |Move right ') + stageTitle(i - 1, columns[i - 1].name)"
+                  :aria-label="
+                    label(vertical ? '下移 |Move down ' : '右移 |Move right ') +
+                    stageTitle(i - 1, columns[i - 1].name)
+                  "
                   :disabled="busy || !moveColumn(kind, columns, i - 1, i)"
                   @click="update(moveColumn(kind, columns, i - 1, i))"
                 >
@@ -442,14 +566,18 @@ onBeforeUnmount(() => {
             </div>
           </template>
           <div class="fixed">
-            <Package /><strong>{{ stageName('archive') }}</strong
-            ><small>{{ label('固定|Fixed') }}</small>
+            <Package /><strong>{{ stageName('archive') }}</strong>
+            <small>{{
+              kind === 'archive' && !instances.includes('build') && !instances.includes('test')
+                ? label('摘要报告|Summary report')
+                : label('固定|Fixed')
+            }}</small>
           </div>
         </div>
       </div>
       <div class="summary">
         <span v-if="kind === 'archive' && !count">{{
-          label('请至少添加一个构建或测试任务。|Add at least one build or test task.')
+          label('自由编排，至少添加一个任务。|Add any task to get started.')
         }}</span>
         <span v-else-if="missing.length"
           >{{ label('必须添加 |Required tasks: ') }}{{ missing.map(stageName).join(' · ') }}</span
@@ -464,6 +592,10 @@ onBeforeUnmount(() => {
         }}</span>
       </div>
     </div>
+    <p v-if="invalid.length" class="error" role="alert">
+      {{ label('请检查以下任务的仓库和路径|Check the repository and path for these tasks') }} ·
+      {{ invalid.map((id) => taskName(id, options)).join(' · ') }}
+    </p>
     <p v-if="feedback" class="error" role="alert">{{ label(feedback) }}</p>
     <p v-if="error" class="error" role="alert">{{ translateError(error) }}</p>
     <button v-if="conflict" @click="$emit('close')">{{ label('重新加载列表|Reload list') }}</button>
@@ -472,10 +604,12 @@ onBeforeUnmount(() => {
       v-if="activeTask"
       :task="activeTask"
       :options="options[activeTask]"
+      :aliases
+      :adding="!!pending"
       :readonly="!editing"
       @remove="remove(activeTask)"
       @apply="applyTask"
-      @close="activeTask = ''"
+      @close="closeTask"
     />
     <PipelineTasks
       v-if="target && kind !== 'unbound'"
@@ -485,6 +619,25 @@ onBeforeUnmount(() => {
       @close="target = undefined"
       @choose="choose"
     />
+    <Modal
+      v-if="switching"
+      :title="label('切换流水线模板？|Switch pipeline template?')"
+      :busy="false"
+      error=""
+      @close="switching = undefined"
+    >
+      <p>
+        {{
+          label(
+            '将保留通用任务和参数，并移除当前模板专属任务。|Shared tasks and their settings will be kept. Tasks specific to the current template will be removed.',
+          )
+        }}
+      </p>
+      <div class="actions">
+        <button @click="switching = undefined">{{ label('取消|Cancel') }}</button>
+        <button class="primary" @click="changeKind">{{ label('确认切换|Switch template') }}</button>
+      </div>
+    </Modal>
     <Modal
       v-if="discarding"
       :title="label('放弃未保存的编排？|Discard unsaved changes?')"
@@ -518,7 +671,6 @@ onBeforeUnmount(() => {
   padding-left: 0;
 }
 .config,
-.config label,
 .hint,
 .summary {
   display: flex;
@@ -531,13 +683,18 @@ onBeforeUnmount(() => {
   border-bottom: 1px solid var(--line);
 }
 .config label {
+  display: grid;
+  gap: 4px;
   font-weight: 550;
   font-size: 13px;
   min-width: 0;
 }
-.config input {
+.config label:has(input) {
   width: min(290px, 100%);
-  min-width: 0;
+}
+.config select {
+  width: auto;
+  min-height: 37px;
 }
 .hint,
 .summary {
@@ -587,7 +744,7 @@ onBeforeUnmount(() => {
   color: var(--link);
 }
 .stage-column {
-  width: 213px;
+  width: 264px;
 }
 .stage-column.over {
   border-color: var(--accent);
@@ -644,6 +801,7 @@ onBeforeUnmount(() => {
 }
 .branching {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   padding: 14px;
   position: relative;
@@ -656,6 +814,7 @@ onBeforeUnmount(() => {
 }
 .task {
   position: relative;
+  min-width: 0;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -690,11 +849,19 @@ onBeforeUnmount(() => {
   display: block;
   font-size: 11px;
   font-weight: 400;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
+.task.invalid {
+  border-color: light-dark(#b62639, #ff8896);
+}
+.copy-task,
 .remove,
 .edit-task {
   color: var(--muted);
 }
+.copy-task:hover,
 .edit-task:hover {
   color: var(--link);
 }
@@ -745,6 +912,15 @@ onBeforeUnmount(() => {
   width: 100%;
   border-top: 2px solid var(--line);
 }
+.slot.first {
+  width: 180px;
+}
+.slot.first .add-stage {
+  width: auto;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 8px;
+}
 .add-stage {
   position: relative;
   border-radius: 50%;
@@ -780,6 +956,10 @@ onBeforeUnmount(() => {
   .config input {
     width: 100%;
   }
+  .config select {
+    width: 100%;
+    min-width: 0;
+  }
   .hint,
   .summary {
     padding: 10px;
@@ -787,6 +967,28 @@ onBeforeUnmount(() => {
   }
   .flow {
     padding: 20px 10px;
+    width: 100%;
+    flex-direction: column;
+  }
+  .stage-column {
+    width: min(100%, 390px);
+  }
+  .slot {
+    height: 52px;
+    width: 100%;
+  }
+  .slot::before {
+    height: 100%;
+    width: 0;
+    border-top: none;
+    border-left: 2px solid var(--line);
+  }
+  .column-actions .icon svg {
+    transform: rotate(90deg);
+  }
+  .task button {
+    min-width: 30px;
+    min-height: 36px;
   }
   .add-stage {
     width: 33px;

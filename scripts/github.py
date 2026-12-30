@@ -140,10 +140,17 @@ class Receiver:
         kind = binding['kind']
         if binding['project_id'] != self.project or kind not in ('stack', 'site'):
             raise ValueError('Invalid local binding')
-        if pipeline_id != 'default' and not any(
-                p['id'] == pipeline_id and p['kind'] == kind
-                for p in client.call(self.base+'/pipelines')['items']):
-            return 'skipped: pipeline archived or unavailable'
+        template = 'local-'+kind+'@1'
+        inherited_by = None
+        if pipeline_id != 'default':
+            if not any(p['id'] == pipeline_id and p['kind'] in (kind, 'archive')
+                       for p in client.call(self.base+'/pipelines')['items']):
+                return 'skipped: pipeline archived or unavailable'
+            options = client.call(self.base+'/build_options?pipeline_id='+pipeline_id)
+            if options.get('independent'):
+                return 'skipped: independent pipeline source'
+            template = options['templates'][0]['ref']
+            inherited_by = pipeline_id
         if any(r['status'] in ('pending', 'running') for r in
                client.call(self.base+'/runs?limit=100')['items']):
             return None
@@ -156,10 +163,10 @@ class Receiver:
             return 'run '+config['received_run']
         if config['version'] != push['version'] or config['paused']:
             return 'skipped: configuration changed or builds paused'
-        source = runner.pin(self.project, kind, self.repo, commit=commit, reuse=binding)
+        source = runner.pin(self.project, kind, self.repo, commit=commit, reuse=binding, inherited_by=inherited_by)
         push['archive_sha'] = source['sha']
         run = client.call(self.base+'/runs',
-                          {'template_ref':'local-'+kind+'@1','source_ref':'git@'+commit,
+                          {'template_ref':template,'source_ref':'git@'+commit,
                            'pipeline_id': pipeline_id, 'github':push},
                           key='github-'+push['delivery'], expect=202)
         return 'run '+run['id']

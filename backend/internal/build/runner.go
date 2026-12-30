@@ -129,6 +129,12 @@ var gitCommit = regexp.MustCompile("^[0-9a-f]{40}$")
 var sourceDigest = regexp.MustCompile("^[0-9a-f]{64}$")
 
 func (s sourceBinding) bind(ctx context.Context, db *pgxpool.Pool) error {
+	return s.bindFor(ctx, db, "")
+}
+
+// A webhook targeting a named CI may update the project snapshot only
+// while that CI is active and still inherits the project binding.
+func (s sourceBinding) bindFor(ctx context.Context, db *pgxpool.Pool, inheritedBy string) error {
 	if s.Project <= 0 || !validSourceKind(s.Kind) || !gitCommit.MatchString(s.Commit) || !sourceDigest.MatchString(s.SHA) || !validRevisions(s.Extras) {
 		return errors.New("invalid project or Git snapshot")
 	}
@@ -143,11 +149,31 @@ func (s sourceBinding) bind(ctx context.Context, db *pgxpool.Pool) error {
 		if err != nil {
 			return err
 		}
+		if inheritedBy != "" {
+			var allowed bool
+			err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM named_pipeline n WHERE n.project_id=$1 AND n.id=$2
+                AND n.kind IN ($3,'archive') AND NOT n.archived
+                AND NOT EXISTS(SELECT FROM pipeline_source s WHERE s.project_id=$1 AND s.pipeline_id=n.id))`,
+				s.Project, inheritedBy, s.Kind).Scan(&allowed)
+			if err != nil {
+				return err
+			}
+			if !allowed || old.Template != "local-"+s.Kind+"@1" {
+				return errors.New("pipeline no longer inherits this project source")
+			}
+		}
 		if old.Template == "local-"+s.Kind+"@1" && old.Source == "git@"+s.Commit && old.sha == s.SHA && slices.Equal(old.extras, s.Extras) {
 			return nil
 		}
-		var busy bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM build_run WHERE project_id=$1 AND status IN ('pending','running'))`, s.Project).Scan(&busy); err != nil {
+		required, err := inheritedOptions(ctx, tx, s.Project, s.Kind)
+		if err != nil {
+			return err
+		}
+		if !required.available(s.Extras) {
+			return errors.New("a pipeline still uses a removed repository alias")
+		}
+		busy, err := sourceBusy(ctx, tx, s.Project, 0)
+		if err != nil {
 			return err
 		}
 		if busy {
@@ -156,12 +182,12 @@ func (s sourceBinding) bind(ctx context.Context, db *pgxpool.Pool) error {
 		// A template or extra-source change can keep the same archive digest.
 		// Fence both queued syncs and leased responses under the binding lock.
 		if _, err = tx.Exec(ctx, `UPDATE project_repository SET state='failed', error='source_changed',
-            lease_until=NULL,version=version+1 WHERE project_id=$1 AND operation='sync' AND state='pending'`, s.Project); err != nil {
+            lease_until=NULL,version=version+1 WHERE project_id=$1 AND operation='sync' AND state='pending' AND requested_pipeline_id IS NULL`, s.Project); err != nil {
 			return err
 		}
 		_, err = tx.Exec(ctx, `INSERT INTO local_source(project_id,kind,git_commit,archive_sha,extra_sources)
             VALUES ($1,$2,$3,$4,$5) ON CONFLICT(project_id) DO UPDATE
-            SET kind=EXCLUDED.kind,git_commit=EXCLUDED.git_commit,archive_sha=EXCLUDED.archive_sha,extra_sources=EXCLUDED.extra_sources,repository_id=NULL,source_ref=''`, s.Project, s.Kind, s.Commit, s.SHA, s.Extras)
+            SET kind=EXCLUDED.kind,git_commit=EXCLUDED.git_commit,archive_sha=EXCLUDED.archive_sha,extra_sources=EXCLUDED.extra_sources,repository_id=NULL,source_ref='',source_repositories='[]'`, s.Project, s.Kind, s.Commit, s.SHA, s.Extras)
 		return err
 	})
 }
@@ -272,6 +298,11 @@ func transitionRun(ctx context.Context, db *pgxpool.Pool, requested *jobKey, r *
 		if err != nil {
 			return err
 		}
+		src, err = src.withSources(ctx, tx, key.Project, pid)
+		if err != nil {
+			return err
+		}
+		src = src.forPipeline(pid, actual.Template)
 		if (r == nil && state != "pending") || (r != nil && (state != "running" || attempt != r.Attempt)) ||
 			defaultPipeline(actual.Template).Kind == "unbound" {
 			return errors.New("job is unavailable or attempt changed")
@@ -291,7 +322,7 @@ func transitionRun(ctx context.Context, db *pgxpool.Pool, requested *jobKey, r *
 			if len(groups) == 0 {
 				groups = serial(stages)
 			}
-			if !opts.valid(stages) || !defaultPipeline(src.Template).validPlan(stages, groups) {
+			if !opts.valid(stages) || !opts.available(src.extras) || !defaultPipeline(src.Template).validPlan(stages, groups) {
 				// A stored plan may no longer be valid after an upgrade. Leaving
 				// it pending would block every subsequent claim until queue expiry.
 				rejected = errors.New("invalid pipeline snapshot")

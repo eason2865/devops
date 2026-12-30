@@ -2,17 +2,21 @@ import {
   BookCheck,
   Boxes,
   Braces,
+  CodeXml,
+  FileCode2,
   FileCheck2,
   FlaskConical,
   MonitorCheck,
   Package,
   PanelsTopLeft,
+  Terminal,
   type LucideIcon,
 } from '@lucide/vue'
 import { taskType, validGroups, type Pipeline } from './stages'
 
 export const categories = {
   all: '全部|All',
+  script: '脚本|Scripts',
   build: '构建|Build',
   test: '测试|Test',
   check: '检查|Checks',
@@ -23,6 +27,37 @@ type Task = {
   description: string
 }
 export const tasks: Record<string, Task> = {
+  shell: {
+    category: 'script',
+    icon: Terminal,
+    description: '执行所选仓库中的 .sh 脚本。|Run a .sh script from the selected repository.',
+  },
+  python: {
+    category: 'script',
+    icon: FileCode2,
+    description: '执行所选仓库中的 .py 脚本。|Run a .py script from the selected repository.',
+  },
+  node: {
+    category: 'script',
+    icon: CodeXml,
+    description: '执行所选仓库中的 .mjs 脚本。|Run a .mjs script from the selected repository.',
+  },
+  gotest: {
+    category: 'test',
+    icon: FlaskConical,
+    description: '在指定目录执行 go test ./...。|Run go test ./... in a repository directory.',
+  },
+  nodetest: {
+    category: 'test',
+    icon: FlaskConical,
+    description: '在指定目录执行 node --test。|Run node --test in a repository directory.',
+  },
+  files: {
+    category: 'check',
+    icon: FileCheck2,
+    description:
+      '确认仓库中的指定文件存在且非空。|Check that a repository file exists and is not empty.',
+  },
   verify: {
     category: 'check',
     icon: FileCheck2,

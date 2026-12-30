@@ -24,7 +24,7 @@
 ## 受信任的构建与发布
 
 1. 管理员创建项目，维护者按职责分配角色。内置角色只读，自定义角色可以组合菜单与按钮权限。项目至少保留一位已启用的维护者。
-2. 运行 `python3 scripts/runner.py bind 1 stack`，将项目 1 绑定到当前 Git HEAD。绑定会保存 Git 归档和 SHA-256。未提交的工作区修改不会进入流水线。有未结束构建时禁止切换来源。
+2. 运行 `python3 scripts/runner.py bind 1 stack`，将项目 1 绑定到当前 Git HEAD。绑定会保存 Git 归档和 SHA-256。未提交的工作区修改不会进入流水线。使用该来源的构建尚未结束时禁止切换。也可通过[仓库管理](git.zh-CN.md)同步一个主仓及最多八个附仓，或在 CI 编排页为命名流水线单独绑定。
 3. API 与 Worker 分别以 `/devops server` 和 `/devops worker` 运行，独立配置数据库凭据和资源限制。Worker 创建临时 Job 执行构建。集群无需宿主机常驻代理。只绑定经过审核的代码。详见[流水线执行与排查](jobs.zh-CN.md)。
 4. 维护者拖动调整阶段顺序，开发者触发执行。每次运行固定来源、模板及阶段顺序。Job 生成后端程序和前端静态资源，保留 ZIP 清单和构建日志。用 `python3 scripts/runner.py logs 1 1` 查看项目 1、构建 1 的日志。发布命令在操作机验证产物并封装应用镜像。
 5. 检查人员在流水线的质量报告中校验摘要、归档结构和 HTML。发布人申请预发布，另一名审批人独立审核。申请、通过审批、领取预发布制品及新部署的成功上报都要求同一构建和制品摘要的最近一次复检通过。旧申请缺复检时需补检原制品。驳回、失败上报与回退不受新复检失败影响。生产目标需先[发布并登记镜像](integrations.zh-CN.md)，再按[生产灰度发布](production.zh-CN.md)执行。
@@ -34,6 +34,8 @@
 python3 scripts/deliver.py 1 1 < "$PUBLISHER_TOKEN_FILE"
 python3 scripts/deliver.py 1 1 --rollback < "$PUBLISHER_TOKEN_FILE"
 ```
+
+使用命名 CI 时，发布账号还需允许 `GET /openapi/projects/{id}/build_options`。单独绑定仓库的 CI 不复用默认项目的本机源码记录。独立复核主仓、附仓提交和组合归档摘要后，使用 `python3 scripts/deliver.py 1 1 --source-sha "$APPROVED_SOURCE_SHA" < "$PUBLISHER_TOKEN_FILE"`。站点适配器调用 `promote` 时传入 `source_sha`。驱动要求该 64 位十六进制摘要、构建记录和当前流水线绑定一致。继承项目源码的 CI 仍核对本机绑定。回退不传该参数。
 
 发布驱动从集群读取旧版本并保存回退点。新镜像导入本机节点后，驱动逐一核对 Deployment 滚动结果、运行镜像、网关及项目访问。验证失败会尝试恢复原工作负载模板。回退需要仍保留的原镜像及相应的本地回执。回退仅影响工作负载，数据库变更要保持向后兼容。变更数据库结构时先备份，再执行 `make init`，确认旧版仍可用后再发布。不要在仍需回退时清理本地镜像或交付目录。
 

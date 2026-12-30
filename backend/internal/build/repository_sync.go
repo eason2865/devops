@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -20,7 +21,9 @@ type remoteWork struct {
 	ID, Project, Version, Actor    int64
 	URL, Operation, Kind, Expected string
 	remoteRef
-	Expired bool
+	Expired  bool
+	Pipeline int64
+	Sources  []queuedSource
 }
 type remoteResult struct {
 	refs         []remoteRef
@@ -51,8 +54,8 @@ func (c *controller) processRepository(ctx context.Context, connector string) er
   ORDER BY requested_at FOR UPDATE SKIP LOCKED LIMIT 1)
   UPDATE project_repository r SET lease_until=now()+interval '100 seconds',version=version+1
   FROM candidate WHERE r.id=candidate.id RETURNING r.id,project_id,version,requested_by,url,operation,kind,
-  expected_sha,requested_ref,requested_commit,requested_at < now()-interval '10 minutes'`).Scan(
-		&work.ID, &work.Project, &work.Version, &work.Actor, &work.URL, &work.Operation, &work.Kind, &work.Expected, &work.Ref, &work.Commit, &work.Expired)
+  expected_sha,requested_ref,requested_commit,requested_at < now()-interval '10 minutes',coalesce(requested_pipeline_id,0),requested_sources`).Scan(
+		&work.ID, &work.Project, &work.Version, &work.Actor, &work.URL, &work.Operation, &work.Kind, &work.Expected, &work.Ref, &work.Commit, &work.Expired, &work.Pipeline, &work.Sources)
 	if err != nil {
 		return err
 	}
@@ -65,7 +68,7 @@ func (c *controller) processRepository(ctx context.Context, connector string) er
 			return err
 		}
 		var reserved int64
-		if err := tx.QueryRow(ctx, `SELECT id FROM project_repository WHERE id=$1 AND version=$2 AND state='pending' AND enabled FOR UPDATE`, work.ID, work.Version).Scan(&reserved); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT id FROM project_repository WHERE id=$1 AND version=$2 AND state='pending' AND enabled AND lease_until>clock_timestamp() FOR UPDATE`, work.ID, work.Version).Scan(&reserved); err != nil {
 			return err
 		}
 		grants, err := api.ProjectGrants(ctx, tx, work.Project, work.Actor)
@@ -95,27 +98,50 @@ func (c *controller) processRepository(ctx context.Context, connector string) er
 }
 
 func (work remoteWork) publish(ctx context.Context, tx pgx.Tx, sha string) (string, error) {
-	old, err := current(ctx, tx, work.Project)
+	target, err := syncTarget(ctx, tx, work.Project, work.Pipeline, work.Kind)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && target.precondition(work.Pipeline, work.Sources) != work.Expected {
+		return "source_changed", nil
+	}
 	if err != nil {
 		return "", err
 	}
-	if old.sha != work.Expected {
-		return "source_changed", nil
-	}
-	if len(old.extras) > 0 {
-		return "extra_sources", nil
-	}
-	var busy bool
-	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM build_run WHERE project_id=$1 AND status IN ('pending','running'))`, work.Project).Scan(&busy); err != nil {
+	busy, err := sourceBusy(ctx, tx, work.Project, work.Pipeline)
+	if err != nil {
 		return "", err
 	}
 	if busy {
 		return "source_busy", nil
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO local_source(project_id,kind,git_commit,archive_sha,repository_id,source_ref)
- VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(project_id) DO UPDATE SET kind=EXCLUDED.kind,git_commit=EXCLUDED.git_commit,
- archive_sha=EXCLUDED.archive_sha,repository_id=EXCLUDED.repository_id,source_ref=EXCLUDED.source_ref`,
-		work.Project, work.Kind, work.Commit, sha, work.ID, work.Ref)
+	selections := make([]repositorySource, len(work.Sources))
+	for i, source := range work.Sources {
+		selections[i] = source.repositorySource
+	}
+	pins, err := pinSources(ctx, tx, work.Project, work.ID, selections)
+	if err != nil {
+		if err.Error() == "ref_changed" {
+			return "ref_changed", nil
+		}
+		return "", err
+	}
+	if !slices.Equal(pins, work.Sources) {
+		return "source_changed", nil
+	}
+	revisions := revisionsOf(pins)
+	if !target.options.available(revisions) {
+		return "source_alias_missing", nil
+	}
+	args := []any{work.Project, target.kind, work.Commit, sha, work.ID, work.Ref, revisions, selections}
+	const update = ` DO UPDATE SET kind=EXCLUDED.kind,git_commit=EXCLUDED.git_commit,archive_sha=EXCLUDED.archive_sha,
+        repository_id=EXCLUDED.repository_id,source_ref=EXCLUDED.source_ref,extra_sources=EXCLUDED.extra_sources,
+        source_repositories=EXCLUDED.source_repositories`
+	query := `INSERT INTO local_source(project_id,kind,git_commit,archive_sha,repository_id,source_ref,extra_sources,source_repositories)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(project_id)` + update
+	if work.Pipeline != 0 {
+		query = `INSERT INTO pipeline_source(project_id,kind,git_commit,archive_sha,repository_id,source_ref,extra_sources,source_repositories,pipeline_id)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT(project_id,pipeline_id)` + update
+		args = append(args, work.Pipeline)
+	}
+	_, err = tx.Exec(ctx, query, args...)
 	return "", err
 }
 
@@ -123,7 +149,7 @@ func (c *controller) fetchRepository(ctx context.Context, connector string, w re
 	bad := remoteResult{problem: "connection_failed"}
 	ctx, cancel := context.WithTimeout(ctx, 85*time.Second)
 	defer cancel()
-	data, _ := json.Marshal(map[string]any{"project": w.Project, "url": w.URL, "operation": w.Operation, "ref": w.Ref, "commit": w.Commit})
+	data, _ := json.Marshal(map[string]any{"project": w.Project, "url": w.URL, "operation": w.Operation, "ref": w.Ref, "commit": w.Commit, "extra_sources": w.Sources})
 	req, err := http.NewRequestWithContext(ctx, "POST", connector, bytes.NewReader(data))
 	if err != nil {
 		return bad
@@ -140,6 +166,8 @@ func (c *controller) fetchRepository(ctx context.Context, connector string, w re
 		return remoteResult{problem: "repository_not_allowed"}
 	case 409:
 		return remoteResult{problem: "ref_changed"}
+	case 422:
+		return remoteResult{problem: "invalid_archive"}
 	case 413:
 		if w.Operation == "probe" {
 			return remoteResult{problem: "too_many_refs"}
@@ -162,7 +190,17 @@ func (c *controller) fetchRepository(ctx context.Context, connector string, w re
 		return remoteResult{refs: refs}
 	}
 	sha := res.Header.Get("X-Archive-Sha256")
-	if !sourceDigest.MatchString(sha) || res.Header.Get("X-Git-Commit") != w.Commit || store(c.source(sha), res.Body, 32<<20, sha) != nil {
+	if !sourceDigest.MatchString(sha) || res.Header.Get("X-Git-Commit") != w.Commit {
+		return bad
+	}
+	path := c.source(sha)
+	manifest := sourceBinding{Commit: w.Commit, Extras: revisionsOf(w.Sources)}
+	if err := stageFile(path, res.Body, 32<<20, sha, func(tmp string) error {
+		if !manifest.matchesManifest(tmp) {
+			return errors.New("repository manifest mismatch")
+		}
+		return os.Rename(tmp, path)
+	}); err != nil {
 		return bad
 	}
 	return remoteResult{sha: sha}

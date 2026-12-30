@@ -58,9 +58,11 @@ func defaultPipeline(template string) pipeline {
 }
 
 type taskOption struct {
-	Name       string            `json:"name"`
-	Timeout    int               `json:"timeout_seconds"`
-	Parameters map[string]string `json:"parameters"`
+	Name        string            `json:"name"`
+	Timeout     int               `json:"timeout_seconds"`
+	Parameters  map[string]string `json:"parameters"`
+	SourceAlias string            `json:"source_alias,omitempty"`
+	Path        string            `json:"path,omitempty"`
 }
 type taskOptions map[string]taskOption
 
@@ -71,7 +73,42 @@ func validParameter(key, value string) bool {
 	return parameterName.MatchString(key) && !sensitiveName.MatchString(key) && utf8.RuneCountInString(value) <= 256 && strings.IndexFunc(value, unicode.IsControl) < 0 && !strings.ContainsAny(value, "\u2028\u2029")
 }
 
+// Portable tasks resolve paths inside a pinned Git checkout. The API accepts
+// a file or directory, never a shell command or an operator path.
+var taskPath = regexp.MustCompile(`^[a-zA-Z0-9_.-]+(/[a-zA-Z0-9_.-]+)*$`)
+var atoms = map[string]string{
+	"shell": ".sh", "python": ".py", "node": ".mjs", "files": "", "gotest": "", "nodetest": "",
+}
+
+func (opt taskOption) validTarget(id string) bool {
+	kind, _, _ := strings.Cut(id, ".")
+	ext, portable := atoms[kind]
+	if !portable {
+		return opt.SourceAlias == "" && opt.Path == ""
+	}
+	if opt.SourceAlias != "" && !sourceAlias.MatchString(opt.SourceAlias) {
+		return false
+	}
+	if opt.Path == "" {
+		return kind == "gotest" || kind == "nodetest"
+	}
+	if len(opt.Path) > 200 || !taskPath.MatchString(opt.Path) || !strings.HasSuffix(opt.Path, ext) {
+		return false
+	}
+	for _, part := range strings.Split(opt.Path, "/") {
+		if part == "." || part == ".." || part == ".sources" {
+			return false
+		}
+	}
+	return true
+}
+
 func (opts taskOptions) valid(stages []string) bool {
+	for _, id := range stages {
+		if !opts[id].validTarget(id) {
+			return false
+		}
+	}
 	for id, opt := range opts {
 		if !slices.Contains(stages, id) || strings.TrimSpace(opt.Name) == "" || utf8.RuneCountInString(opt.Name) > 64 || strings.IndexFunc(opt.Name, unicode.IsControl) >= 0 || strings.ContainsAny(opt.Name, "\u2028\u2029") || opt.Timeout < 1 || opt.Timeout > 900 || opt.Parameters == nil || len(opt.Parameters) > 16 {
 			return false
@@ -101,10 +138,11 @@ func (p pipeline) accepts(stages []string) bool {
 	browser := false
 	for _, id := range stages {
 		base, n, copy := strings.Cut(id, ".")
-		if seen[id] || !slices.Contains(allowed, base) || copy && (len(n) > 2 || !validNumber(n, 2)) || browser && base == "bundle" {
+		_, portable := atoms[base]
+		if seen[id] || (!portable && !slices.Contains(allowed, base)) || copy && (len(n) > 2 || !validNumber(n, 2)) || browser && base == "bundle" {
 			return false
 		}
-		if copy && p.Kind == "archive" {
+		if copy {
 			required = append(required, base)
 		}
 		seen[id] = true
@@ -173,9 +211,9 @@ func selectPipeline(r *http.Request, tx pgx.Tx, id int64, template, selected str
 	}
 	p := defaultPipeline(template)
 	p.ID = selected
-	err := tx.QueryRow(r.Context(), `SELECT name,version,stages,stage_groups,group_names,task_options FROM named_pipeline
-        WHERE project_id=$1 AND kind=$2 AND id=$3 AND NOT archived FOR SHARE`, id, p.Kind, selected).
-		Scan(&p.Name, &p.Version, &p.Stages, &p.Groups, &p.GroupNames, &p.TaskOptions)
+	err := tx.QueryRow(r.Context(), `SELECT name,kind,version,stages,stage_groups,group_names,task_options FROM named_pipeline
+        WHERE project_id=$1 AND (kind IN ($2,'archive') OR EXISTS (SELECT FROM pipeline_source s WHERE s.project_id=$1 AND s.pipeline_id=$3)) AND id=$3 AND NOT archived FOR SHARE`, id, p.Kind, selected).
+		Scan(&p.Name, &p.Kind, &p.Version, &p.Stages, &p.Groups, &p.GroupNames, &p.TaskOptions)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return pipeline{}, api.Fail(404, "pipeline_unavailable", "流水线不存在或已归档")
 	}
@@ -255,6 +293,9 @@ func configuration(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	if !validNumber(in.Version, 0) || !in.valid(p) {
 		return nil, invalidPipeline()
 	}
+	if !in.TaskOptions.available(source.extras) {
+		return nil, missingAlias()
+	}
 	if err = in.checkVariables(r.Context(), tx, id); err != nil {
 		return nil, err
 	}
@@ -298,8 +339,9 @@ func directory(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	if !archived {
 		items = append(items, p)
 	}
-	rows, err := tx.Query(r.Context(), "SELECT "+directoryColumns+` FROM named_pipeline WHERE project_id=$1 AND kind=$2
-        AND archived=$3 AND id>$4 ORDER BY id LIMIT 33`, id, p.Kind, archived, cursor)
+	rows, err := tx.Query(r.Context(), "SELECT "+directoryColumns+` FROM named_pipeline n WHERE project_id=$1
+        AND (kind IN ($2,'archive') OR $3 OR EXISTS (SELECT FROM pipeline_source s WHERE s.project_id=$1 AND s.pipeline_id=n.id))
+        AND archived=$3 AND id>$4 ORDER BY id LIMIT CASE WHEN $3 THEN 33 ELSE 96 END`, id, p.Kind, archived, cursor)
 	if err != nil {
 		return nil, err
 	}
@@ -308,7 +350,7 @@ func directory(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 		return nil, err
 	}
 	next := ""
-	if len(names) > 32 {
+	if archived && len(names) > 32 {
 		next = names[31].ID
 		names = names[:32]
 	}
@@ -316,15 +358,15 @@ func directory(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 }
 
 func saveNamed(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
-	id, access, source, err := authorize(r, tx, actor)
+	id, access, err := projectAccess(r, tx, actor)
 	if err != nil {
 		return nil, err
 	}
 	if !slices.Contains(access, "pipeline.edit") {
 		return nil, api.Fail(403, "forbidden", "当前账号没有操作权限。")
 	}
-	p := defaultPipeline(source.Template)
 	var in struct {
+		Kind     string `json:"kind"`
 		Version  string `json:"version"`
 		Name     string `json:"name"`
 		Archived bool   `json:"archived"`
@@ -334,10 +376,42 @@ func saveNamed(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 		return nil, err
 	}
 	ctx := r.Context()
+	// Archiving can drop a source override. Serialize with admission and reruns
+	// before reading any binding, without upgrading a shared advisory lock.
+	if in.Archived {
+		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock($1)", -id); err != nil {
+			return nil, err
+		}
+	}
+	source, err := current(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	p := defaultPipeline(source.Template)
 	pid := r.PathValue("pipeline_id")
 	create := r.Method == http.MethodPost
 	if p.Kind == "unbound" || create && (in.Version != "" || in.Archived) ||
 		!create && (!validNumber(pid, 1) || !validNumber(in.Version, 1)) {
+		return nil, invalidPipeline()
+	}
+	if create {
+		if in.Kind == "archive" {
+			p = defaultPipeline("local-archive@1")
+		}
+	} else {
+		if err = lockConfiguration(ctx, tx, id); err != nil {
+			return nil, err
+		}
+		p, err = selectPipeline(r, tx, id, source.Template, pid)
+		if err != nil {
+			return nil, err
+		}
+		source, err = source.withSources(ctx, tx, id, pid)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if in.Kind != "" && in.Kind != p.Kind {
 		return nil, invalidPipeline()
 	}
 	var row pgx.Row
@@ -345,14 +419,23 @@ func saveNamed(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 		if in.Name != "" || in.Stages != nil || in.Groups != nil || in.GroupNames != nil || in.TaskOptions != nil {
 			return nil, invalidPipeline()
 		}
+		if _, bound := source.overrides[pid]; bound {
+			if err = checkSourceIdle(ctx, tx, id, pid); err != nil {
+				return nil, err
+			}
+		}
 		row = tx.QueryRow(ctx, `UPDATE named_pipeline SET archived=true,version=version+1
             WHERE project_id=$1 AND kind=$2 AND id=$3 AND version=$4 AND NOT archived
             RETURNING `+directoryColumns, id, p.Kind, pid, in.Version)
 	} else {
+		source = source.forPipeline(pid, "local-"+p.Kind+"@1")
 		name := strings.TrimSpace(in.Name)
 		if name == "" || strings.EqualFold(name, "Default") || name == "默认流水线" || utf8.RuneCountInString(name) > 64 ||
 			strings.IndexFunc(name, unicode.IsControl) >= 0 || !in.valid(p) {
 			return nil, invalidPipeline()
+		}
+		if !in.TaskOptions.available(source.extras) {
+			return nil, missingAlias()
 		}
 		if err = in.checkVariables(ctx, tx, id); err != nil {
 			return nil, err
@@ -375,5 +458,8 @@ func saveNamed(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 		}
 	}
 	err = row.Scan(&p.ID, &p.Name, &p.Kind, &p.Version, &p.Stages, &p.Groups, &p.GroupNames, &p.TaskOptions, &p.Archived)
+	if err == nil && p.Archived {
+		_, err = tx.Exec(ctx, "DELETE FROM pipeline_source WHERE project_id=$1 AND pipeline_id=$2", id, pid)
+	}
 	return p, pipelineConflict(err)
 }

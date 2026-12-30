@@ -55,6 +55,8 @@ export interface Member {
   version: string
 }
 export interface TaskOptions {
+  source_alias?: string
+  path?: string
   name: string
   timeout_seconds: number
   parameters: Record<string, string>
@@ -64,6 +66,7 @@ export interface SourceRevision {
   commit: string
 }
 export interface BuildOptions {
+  independent?: boolean
   templates: { name: string; ref: string }[]
   sources: { name: string; ref: string; sha: string; extra_sources?: SourceRevision[] }[]
 }

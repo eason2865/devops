@@ -45,12 +45,33 @@ TASKS = {
     'site': {'unit', 'bundle', 'browser'},
     'archive': {'build', 'test'},
 }
+SCRIPTS = {'shell': '.sh', 'python': '.py', 'node': '.mjs'}
+TESTS = {'gotest': ['go', 'test', './...'], 'nodetest': ['/usr/bin/node', '--test']}
+ATOMS = set(SCRIPTS) | set(TESTS) | {'files'}
 SENSITIVE_TASK_KEY = re.compile('PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|PRIVATE_KEY|API_KEY')
 
 
 def single_line(value, limit):
     return (isinstance(value, str) and len(value) <= limit
             and not re.search(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]', value))
+
+
+def validate_target(task, item, extras):
+    kind = task.partition('.')[0]
+    alias, path = item.get('source_alias', ''), item.get('path', '')
+    if kind not in ATOMS:
+        require(alias == path == '', 'Unexpected target for built-in task')
+        return
+    require(isinstance(alias, str) and (not alias or (
+        re.fullmatch('[a-z][a-z0-9_-]{0,31}', alias) and isinstance(extras, list) and
+        any(isinstance(extra, dict) and extra.get('alias') == alias for extra in extras))),
+        'Expected an assigned source alias')
+    if path == '' and kind in TESTS:
+        return
+    require(isinstance(path, str) and len(path) <= 200
+            and re.fullmatch(r'[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*', path)
+            and not {'.', '..', '.sources'}.intersection(path.split('/'))
+            and path.endswith(SCRIPTS.get(kind, '')), 'Invalid repository task path or file extension')
 
 
 def validate_tasks(job):
@@ -60,11 +81,12 @@ def validate_tasks(job):
     stages = job.get('stages')
     require(required and isinstance(stages, list) and 1 <= len(stages) <= 24,
             'Expected up to 24 tasks from a known template')
+    allowed = required | ATOMS
     for task in stages:
         require(isinstance(task, str) and re.fullmatch(r'[a-z]+(?:\.(?:[2-9]|[1-9][0-9]))?', task)
-                and task.partition('.')[0] in required, 'Invalid task instance')
-    if kind == 'archive':
-        required = {task.partition('.')[0] for task in stages}
+                and task.partition('.')[0] in allowed, 'Invalid task instance')
+    primaries = {task.partition('.')[0] for task in stages}
+    required = primaries if kind == 'archive' else required | primaries
     require(len(set(stages)) == len(stages) and required <= set(stages),
             'All primary tasks are required and task IDs must be unique')
     groups = job.get('groups', [[task] for task in stages])
@@ -79,8 +101,13 @@ def validate_tasks(job):
         require(not (seen_browser and 'bundle' in kinds), 'All bundles must precede browser tasks')
     options = job.get('task_options', {})
     require(isinstance(options, dict) and options.keys() <= set(stages), 'Unknown task option target')
-    for item in options.values():
-        require(isinstance(item, dict) and item.keys() == {'name', 'timeout_seconds', 'parameters'},
+    for task in stages:
+        item = options.get(task, {})
+        require(isinstance(item, dict), 'Invalid task options')
+        validate_target(task, item, job.get('extra_sources', []))
+        if task not in options:
+            continue
+        require(item.keys() - {'source_alias', 'path'} == {'name', 'timeout_seconds', 'parameters'},
                 'Invalid task option fields')
         require(single_line(item['name'], 64) and item['name'].strip(), 'Invalid task name')
         timeout = item['timeout_seconds']
@@ -107,7 +134,7 @@ INTERPRETERS = {
 
 def archive_commands(repo, stages):
     commands = {}
-    for name in sorted({task.partition('.')[0] for task in stages}):
+    for name in sorted(TASKS['archive'].intersection(stages)):
         candidates = [repo / '.devops' / (name + ext) for ext in INTERPRETERS]
         scripts = [path for path in candidates if path.exists() or path.is_symlink()]
         require(len(scripts) == 1, f'Expected exactly one .devops/{name}.sh, .py or .mjs script')
@@ -117,6 +144,33 @@ def archive_commands(repo, stages):
                 f'Expected a nonempty regular .devops/{name} script')
         commands[name] = [INTERPRETERS[script.suffix] + [str(script.relative_to(repo))]]
     return commands
+
+
+def validate_atom_sources(repo, options):
+    # Check the immutable merged tree before running any repository code.
+    for task, item in options.items():
+        kind = task.partition('.')[0]
+        alias = item.get('source_alias')
+        checkout = repo / '.sources' / alias if alias else repo
+        if alias:
+            require(checkout.is_dir() and checkout.resolve() == checkout.absolute(),
+                    'Assigned source directory is missing')
+        if kind in SCRIPTS:
+            script = checkout / item['path']
+            require(script.is_file() and script.resolve() == script.absolute()
+                    and script.stat().st_nlink == 1 and script.stat().st_size > 0,
+                    f'Expected a nonempty regular script for {task}')
+
+
+def atom_commands(kind, repo, options):
+    path = options.get('path', '')
+    if kind in TESTS:
+        return repo / path, [TESTS[kind]]
+    # A leading dash in a legal filename must never become an interpreter flag.
+    filename = './' + path
+    if kind == 'files':
+        return repo, [['/usr/bin/test', flag, filename] for flag in ('-f', '-s')]
+    return repo, [INTERPRETERS[SCRIPTS[kind]] + [filename]]
 
 
 def parse_parameters(doc):

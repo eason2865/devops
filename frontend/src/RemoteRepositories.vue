@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { CirclePower, Pencil, Plus, Search, Trash2 } from '@lucide/vue'
-import { ApiError, explain, mutation, page, permits, type Project } from './api'
+import { ApiError, explain, mutation, request, permits, type Project } from './api'
 import { t, translateError } from './i18n'
 import { label } from './navigation'
-import { templateNames, archiveNotice, type TemplateKind } from './stages'
+import { templateNames, archiveNotice } from './stages'
 import { useLocalPages } from './useLocalPages'
 import { usePages } from './usePages'
 import ListPager from './ListPager.vue'
@@ -12,19 +12,15 @@ import AdminList from './AdminList.vue'
 import CellText from './CellText.vue'
 import Modal from './Modal.vue'
 
-type Revision = { ref: string; commit: string }
-type Settings = { name: string; url: string; kind: TemplateKind; enabled: boolean }
-type Repository = Settings &
-  Revision & {
-    id: string
-    version: string
-    active: boolean
-    state: 'idle' | 'pending' | 'succeeded' | 'failed'
-    operation: '' | 'probe' | 'sync'
-    error: string
-    ref_count: number
-    refs: Revision[]
-  }
+import {
+  type Revision,
+  type Settings,
+  type Repository,
+  refName,
+  issue,
+  failures,
+} from './repositorySources'
+import PipelineSources from './PipelineSources.vue'
 type Action = 'add' | 'edit' | 'sync' | 'remove' | 'probe' | 'toggle'
 const props = defineProps<{ project: Project; extraSources?: boolean }>()
 const emit = defineEmits<{ synced: [] }>()
@@ -50,46 +46,6 @@ const titles = {
   probe: '测试连接|Test connection',
   toggle: '启用或停用|Enable or disable',
 }
-const failures: Record<string, string> = {
-  repository_conflict:
-    '仓库名称或地址重复，或项目正在同步。|This name or URL is already in use, or a sync is in progress.',
-  repository_changed:
-    '仓库正在同步或已变更，请刷新后重试。|The repository changed or is syncing. Refresh and retry.',
-  repository_active: '请先切换主仓库。|Switch the primary repository first.',
-  repository_limit:
-    '每个项目最多 64 个远程仓库。|Each project supports up to 64 remote repositories.',
-  invalid_repository:
-    '请检查仓库名称、HTTPS 地址和构建类型。|Check the repository name, HTTPS URL and build template.',
-  connector_unavailable:
-    'Git 连接器不可用，请检查连接器状态。|Git connector unavailable. Check the connector.',
-  repository_not_allowed:
-    '请确认连接器已为此项目授权该仓库地址。|Authorize this repository URL for this project on the connector.',
-  ref_changed:
-    '远程版本已变更，请重新测试连接，再选择版本。|The revision changed. Test the connection again and reselect the revision.',
-  connection_failed:
-    '连接失败，请检查仓库地址和连接器凭据。|Check the repository URL and connector credentials.',
-  too_many_refs:
-    '分支和标签合计最多 2000 条，引用列表不得超过 1 MiB。请清理后重新测试连接。|Up to 2,000 branches and tags combined, with a 1 MiB limit on the reference list. Reduce the list and test again.',
-  source_too_large:
-    '源码包过大，请缩减仓库内容。|Source archive too large. Reduce the repository size.',
-  source_changed:
-    '当前源码已变更，请刷新后重新确认。|The source changed. Refresh and confirm again.',
-  permission_revoked:
-    '授权已撤销，请联系项目维护者。|Access revoked. Contact a project maintainer.',
-  operation_timeout:
-    '操作超时，请检查连接器后重试。|Operation timed out. Check the connector and retry.',
-  source_busy:
-    '请等待项目中的构建完成后再同步。|Wait for active project builds to finish before syncing.',
-  extra_sources:
-    '当前项目已绑定附加仓库，请先在操作机调整绑定。|This project has additional repositories. Update bindings on the operator host first.',
-}
-function issue(code: string) {
-  return label(
-    Object.hasOwn(failures, code)
-      ? failures[code]
-      : '操作失败，请检查 Git 连接器。|Operation failed. Check the Git connector.',
-  )
-}
 function state(row: Repository) {
   if (row.state === 'failed') return label('失败|Failed')
   if (row.state === 'pending')
@@ -97,11 +53,6 @@ function state(row: Repository) {
   if (row.state === 'succeeded')
     return row.operation === 'sync' ? label('已同步|Synced') : label('连接成功|Connected')
   return label('未测试|Not tested')
-}
-function refName(value: string) {
-  return value.startsWith('refs/tags/')
-    ? label('标签|Tag') + ' · ' + value.slice(10)
-    : label('分支|Branch') + ' · ' + value.replace(/^refs\/heads\//, '')
 }
 const busy = ref(false)
 const message = ref('')
@@ -121,6 +72,7 @@ const validURL = computed(() => {
 let send = mutation()
 let lookup: AbortController | undefined
 const fetching = ref(false)
+const bindingSHA = ref<string>()
 let epoch = 0
 let timer: number | undefined
 let binding: string | undefined
@@ -128,6 +80,10 @@ let pending = false
 let retries = 0
 function suspend() {
   window.clearTimeout(timer)
+}
+function synced() {
+  void load()
+  emit('synced')
 }
 async function load() {
   suspend()
@@ -190,10 +146,9 @@ async function revisions(row: Repository) {
   lookup = controller
   fetching.value = true
   try {
-    const result = await page<Repository>(
+    const result = await request<{ items: Repository[]; binding_sha: string }>(
       endpoint.value + '?repository_id=' + row.id,
-      '',
-      controller.signal,
+      { signal: controller.signal },
     )
     if (controller.signal.aborted) return
     const current = result.items.find((item) => item.id === row.id)
@@ -202,6 +157,7 @@ async function revisions(row: Repository) {
       void load()
       return
     }
+    bindingSHA.value = result.binding_sha ?? ''
     selected.value = current
   } catch (e) {
     if (!controller.signal.aborted) message.value = explain(e)
@@ -215,6 +171,7 @@ function close() {
   fetching.value = false
   mode.value = undefined
   selected.value = undefined
+  bindingSHA.value = undefined
   revision.value = message.value = ''
 }
 function edit(action: Action, row?: Repository) {
@@ -227,7 +184,7 @@ function edit(action: Action, row?: Repository) {
     kind: row?.kind ?? 'site',
     enabled: row?.enabled ?? true,
   }
-  if (action === 'sync' && row && !row.refs.length) void revisions(row)
+  if (action === 'sync' && row) void revisions(row)
   if (action === 'toggle' || action === 'probe') void save(action)
   else mode.value = action
 }
@@ -247,7 +204,15 @@ function valid(action: Action) {
   if (!manage.value || busy.value) return false
   if (action !== 'add' && (!row || row.state === 'pending')) return false
   if (action === 'sync')
-    return !loading.value && !error.value && !!row && canSync(row) && !!chosen.value
+    return (
+      !fetching.value &&
+      bindingSHA.value !== undefined &&
+      !loading.value &&
+      !error.value &&
+      !!row &&
+      canSync(row) &&
+      !!chosen.value
+    )
   if (action === 'remove') return !row?.active
   if (action === 'probe') return row?.enabled
   if (action === 'toggle') return true
@@ -266,7 +231,12 @@ async function save(action: Action) {
     if (action === 'remove') await send(path + '?version=' + version, undefined, 'DELETE')
     else if (action === 'probe') await send(path + '/probe', { version })
     else if (action === 'sync')
-      await send(path + '/sync', { version, ref: revision.value, commit: chosen.value!.commit })
+      await send(
+        path + '/sync',
+        { version, ref: revision.value, commit: chosen.value!.commit },
+        'POST',
+        bindingSHA.value,
+      )
     else {
       const data = draft.value
       await send(
@@ -311,6 +281,7 @@ async function save(action: Action) {
     <div class="bar">
       <h3>{{ label('远程仓库|Remote repositories') }}</h3>
       <div class="actions">
+        <PipelineSources v-if="manage" :project @synced="synced" />
         <label class="search"
           ><Search /><input
             type="search"
@@ -328,12 +299,18 @@ async function save(action: Action) {
         </button>
       </div>
     </div>
-    <p v-if="message && !mode" class="error" role="alert">{{ translateError(message) }}</p>
+    <p v-if="message && !mode" class="error" role="alert">
+      {{ translateError(message) }}
+    </p>
     <p v-if="error" role="alert" class="error">
       {{ translateError(error) }}
-      <button @click="load()" :disabled="loading">{{ t('shell.retry') }}</button>
+      <button @click="load()" :disabled="loading">
+        {{ t('shell.retry') }}
+      </button>
     </p>
-    <p v-else-if="loading && !items.length" role="status">{{ t('shell.loading') }}</p>
+    <p v-else-if="loading && !items.length" role="status">
+      {{ t('shell.loading') }}
+    </p>
     <AdminList
       v-else-if="pageRows.length"
       title="远程仓库|Remote repositories"
@@ -432,7 +409,7 @@ async function save(action: Action) {
       extraSources
         ? issue('extra_sources')
         : label(
-            '先测试连接获取分支和标签，再同步选定提交。|Test the connection to list branches and tags, then sync a commit.',
+            '测试连接后，可在「配置多仓库」组合多个来源，或在 CI 画布单独绑定。|After testing, combine sources here or on an individual CI canvas.',
           )
     }}</small>
   </section>
@@ -516,7 +493,9 @@ async function save(action: Action) {
         </template>
       </fieldset>
       <div class="actions">
-        <button type="button" @click="close" :disabled="busy">{{ t('workspace.cancel') }}</button>
+        <button type="button" @click="close" :disabled="busy">
+          {{ t('workspace.cancel') }}
+        </button>
         <button
           type="submit"
           :class="mode === 'remove' ? 'destructive' : 'primary'"
