@@ -12,6 +12,7 @@ import {
 } from './api'
 import {
   type Repository,
+  type RepositoryBinding as Binding,
   type Revision,
   type SourceSelection,
   issue,
@@ -22,11 +23,6 @@ import { label } from './navigation'
 import Modal from './Modal.vue'
 
 type Source = Revision & { repository_id: string; alias: string }
-type Binding = Revision & {
-  repository_id: string
-  archive_sha: string
-  extra_sources: Source[]
-}
 type Directory = {
   items: Repository[]
   binding?: Binding | null

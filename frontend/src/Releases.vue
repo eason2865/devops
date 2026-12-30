@@ -198,6 +198,7 @@ const builds = useChoicePages<Run & { check_status: CheckStatus }>(
         (archiveMode.value ? '&delivery_mode=' + archiveMode.value : ''),
     ),
   (r) =>
+    !r.runtime_sources &&
     r.status === 'succeeded' &&
     !!r.artifact_digest &&
     r.check_status === 'passed' &&

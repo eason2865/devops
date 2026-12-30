@@ -2,6 +2,7 @@
 import { computed } from 'vue'
 import type { Run } from './api'
 import { label } from './navigation'
+import { sourceDescription } from './repositorySources'
 import { stageName, taskName, taskType } from './stages'
 import { t } from './i18n'
 import RunLog from './RunLog.vue'
@@ -52,6 +53,9 @@ function displayValue(key: string, value: string) {
       <template v-else>
         <dt>{{ option?.source_alias || label('主仓库|Main repository') }}</dt>
         <dd>
+          <template v-if="run.runtime_sources"
+            >{{ sourceDescription(run.runtime_sources, option?.source_alias) }}<br
+          /></template>
           <code>{{ source || label('未记录|Not recorded') }}</code>
         </dd>
       </template>
@@ -59,6 +63,9 @@ function displayValue(key: string, value: string) {
         <template v-for="extra in run.extra_sources" :key="extra.alias">
           <dt>{{ extra.alias }}</dt>
           <dd>
+            <template v-if="run.runtime_sources"
+              >{{ sourceDescription(run.runtime_sources, extra.alias) }}<br
+            /></template>
             <code>{{ extra.commit }}</code>
           </dd>
         </template>

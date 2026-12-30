@@ -1,4 +1,5 @@
 import { t } from './i18n'
+import type { RuntimeSources } from './repositorySources'
 import { variablesConflict } from './errorMessages'
 
 export const roles = {
@@ -72,6 +73,7 @@ export interface BuildOptions {
   sources: { name: string; ref: string; sha: string; extra_sources?: SourceRevision[] }[]
 }
 export interface Run {
+  runtime_sources?: RuntimeSources
   snapshot_unavailable?: boolean
   branches?: string[][][]
   extra_sources?: SourceRevision[]

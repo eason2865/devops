@@ -103,6 +103,10 @@ def export(doc, port=18180, *, https_host=None):
     # Repository binding requires a console session, including during creation.
     source = copy.deepcopy(doc["components"])
     source["schemas"]["CreatePipeline"]["properties"].pop("source")
+    new_run = source["schemas"]["NewRun"]
+    new_run["properties"].pop("runtime_sources")
+    new_run.pop("dependentRequired")
+    new_run.pop("not")
     components = dependencies(source, paths)
     bearer = copy.deepcopy(doc["components"]["securitySchemes"]["personalToken"])
     components["securitySchemes"] = {"PersonalToken": bearer}

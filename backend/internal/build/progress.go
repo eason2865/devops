@@ -18,8 +18,7 @@ type progress struct {
 // Polling is only a hint. Claim always rechecks the job and permissions under lock.
 func pending(ctx context.Context, db *pgxpool.Pool) (any, error) {
 	rows, err := db.Query(ctx, `SELECT project_id,id FROM build_run
-		WHERE status='pending' AND template_ref IN `+supportedTemplatesSQL+`
-			AND created_at>now()-interval '20 minutes' ORDER BY id LIMIT 20`)
+		WHERE `+pendingCriteria+` ORDER BY id LIMIT 20`)
 	if err != nil {
 		return nil, err
 	}
@@ -91,11 +90,11 @@ func (p progress) report(ctx context.Context, db *pgxpool.Pool) error {
 		var branches branchPlan
 		var statuses map[string]string
 		var author int64
-		var rerun bool
-		err := tx.QueryRow(ctx, `SELECT stages,stage_groups,stage_branches,stage_status,created_by,rerun_of IS NOT NULL FROM build_run
+		var rerun, temporary bool
+		err := tx.QueryRow(ctx, `SELECT stages,stage_groups,stage_branches,stage_status,created_by,rerun_of IS NOT NULL,runtime_sources IS NOT NULL FROM build_run
 			WHERE project_id=$1 AND id=$2 AND status='running' AND attempt=$3
 			AND template_ref IN `+supportedTemplatesSQL+` AND lease_until>clock_timestamp()
-			FOR UPDATE`, p.Project, p.Run, p.Attempt).Scan(&stages, &groups, &branches, &statuses, &author, &rerun)
+			FOR UPDATE`, p.Project, p.Run, p.Attempt).Scan(&stages, &groups, &branches, &statuses, &author, &rerun, &temporary)
 		if err != nil {
 			return err
 		}
@@ -103,7 +102,7 @@ func (p progress) report(ctx context.Context, db *pgxpool.Pool) error {
 		if err != nil {
 			return err
 		}
-		if !access.canDispatch(rerun) {
+		if !access.canExecute(rerun, temporary) {
 			return errors.New("developer access revoked")
 		}
 		if len(groups) == 0 {

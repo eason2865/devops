@@ -30,10 +30,11 @@ func bundlePolicy() (retention, error) {
 	return p, nil
 }
 
-// Never skip past a locked newer build when computing per-project rank.
+// Rank one-off runs separately so a series of experiments never evicts
+// the last releasable bundles. Keep locked rows in their respective ranks.
 // SKIP LOCKED applies only to the final candidates, not the ranking.
 const candidates = `WITH ranked AS (
-    SELECT id,row_number() OVER (PARTITION BY project_id ORDER BY coalesce(finished_at,created_at) DESC,id DESC) AS position
+    SELECT id,row_number() OVER (PARTITION BY project_id,(runtime_sources IS NULL) ORDER BY coalesce(finished_at,created_at) DESC,id DESC) AS position
     FROM build_run WHERE status='succeeded' AND template_ref='local-stack@1'
 )
 SELECT b.project_id,b.id FROM build_run b JOIN ranked r ON r.id=b.id

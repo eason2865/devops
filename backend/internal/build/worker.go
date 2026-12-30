@@ -22,6 +22,10 @@ func (g grants) canDispatch(rerun bool) bool {
 	return g.canView() && slices.Contains(g, "pipeline.run") && (!rerun || slices.Contains(g, "pipeline.rerun"))
 }
 
+func (g grants) canExecute(rerun, temporary bool) bool {
+	return g.canDispatch(rerun) && (!temporary || !rerun && slices.Contains(g, "project.manage"))
+}
+
 func membership(ctx context.Context, tx pgx.Tx, project, user int64) (grants, error) {
 	return api.ProjectGrants(ctx, tx, project, user)
 }
@@ -36,7 +40,7 @@ func process(ctx context.Context, pool *pgxpool.Pool) error {
             OR (status='running' AND lease_until<=now())
         ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1
     )
-    UPDATE build_run b SET status='failed',lease_until=NULL,
+    UPDATE build_run b SET status='failed',lease_until=NULL,source_lease_until=NULL,
         reason=CASE WHEN template_ref IN `+supportedTemplatesSQL+`
             THEN '运行器任务已超时' ELSE '原始构建模板已不可用' END,
         stage_status=coalesce((SELECT jsonb_object_agg(key,

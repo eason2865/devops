@@ -1,11 +1,12 @@
 import { label } from './navigation'
 import type { TemplateKind } from './stages'
 export type Revision = { ref: string; commit: string }
-export type SourceSelection = Revision & {
+export type RuntimeSources = Revision & {
   repository_id: string
-  version: string
   extra_sources: (Revision & { repository_id: string; alias: string })[]
 }
+export type RepositoryBinding = RuntimeSources & { archive_sha: string }
+export type SourceSelection = RuntimeSources & { version: string }
 export type Settings = { name: string; url: string; kind: TemplateKind; enabled: boolean }
 export type Repository = Settings &
   Revision & {
@@ -72,4 +73,10 @@ export function refName(value: string) {
   return value.startsWith('refs/tags/')
     ? label('标签|Tag') + ' · ' + value.slice(10)
     : label('分支|Branch') + ' · ' + value.replace(/^refs\/heads\//, '')
+}
+
+// Only run snapshots are authoritative for historical refs. Never look up the current binding here.
+export function sourceDescription(selection?: RuntimeSources, alias?: string) {
+  const item = alias ? selection?.extra_sources?.find((entry) => entry.alias === alias) : selection
+  return item?.ref ? '#' + item.repository_id + ' · ' + refName(item.ref) : ''
 }

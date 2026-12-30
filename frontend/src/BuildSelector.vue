@@ -4,6 +4,7 @@ import type { Run } from './api'
 import { locale, t } from './i18n'
 import { pipelineName } from './stages'
 import { label } from './navigation'
+import { sourceDescription } from './repositorySources'
 
 defineProps<{ runs: Run[]; selected?: Run; verified?: boolean; remote: RemoteOptions }>()
 const runId = defineModel<string>({ required: true })
@@ -27,7 +28,8 @@ function shortSource(source: string) {
     <select v-searchable="remote" name="run_id" v-model="runId" required>
       <option value="" disabled>{{ label('选择构建|Choose a build') }}</option>
       <option v-for="run in runs" :key="run.id" :value="run.id">
-        #{{ run.id }} · {{ shortName(run) }} · {{ shortSource(run.source_ref) }}
+        #{{ run.id }} · {{ shortName(run) }} · {{ shortSource(run.source_ref)
+        }}<template v-if="run.runtime_sources"> · {{ label('仅限 CI|CI only') }}</template>
       </option>
     </select>
   </label>
@@ -46,6 +48,9 @@ function shortSource(source: string) {
           new Date(selected.created_at).toLocaleString(locale, { hour12: false })
         }}</time>
       </small>
+      <small v-if="selected.runtime_sources">{{
+        sourceDescription(selected.runtime_sources)
+      }}</small>
       <samp>{{ selected.source_ref }}</samp>
       <small>{{ t('runs.artifactDigest') }}</small>
       <code>{{ selected.artifact_digest }}</code>

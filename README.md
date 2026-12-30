@@ -15,6 +15,8 @@ A project can have multiple CI and CD pipelines. **CI defines the build, CD orde
 
 When creating or copying a pipeline, inherit the project sources or pin one primary repository and up to eight additional repositories. A new independent pipeline can run after its first successful sync. You can keep a draft when leaving the editor in the same tab. Refreshing, closing the tab or signing out clears it.
 
+To test a change across repositories, open **Runs**, start a build and select **Choose branches or tags for this run**. Select a revision for each bound remote. The run records the exact commits, while the next regular build uses the saved sources. One-off artifacts support download and verification only. See [one-off builds](backend/api/README.md#one-off-builds).
+
 Search for `#19` in runs, artifacts or checks to find build 19 exactly. The same syntax matches the request ID in releases and the deployment ID in deployments. Select a linked build number to inspect its task parameters and logs.
 
 ## Architecture
@@ -137,7 +139,7 @@ In a second terminal at the repository root, bind the current Git HEAD. Replace 
 python3 scripts/runner.py bind 1 stack
 ```
 
-1. As `dev01`, open **Pipelines → CI pipelines** and run the default Kubernetes CI pipeline. Expand a build under **Runs** and select a task to inspect its saved configuration, effective parameters and logs. The console keeps the last 16 KiB of each task's logs for the current attempt.
+1. As `dev01`, open **Pipelines → CI pipelines** and run the default Kubernetes CI pipeline. Expand a build under **Runs** and select a task to inspect its saved configuration, effective parameters and logs. The console shows the last 16 KiB by default. When available, extended logs contain up to 128 KiB per task.
 2. As `qa01`, open **Pipelines → Quality reports** to verify the ZIP digest, archive structure and HTML.
 3. As `dev01`, request a staging release for that build. As `qa01`, review the request. The latest check for the artifact must pass at request, approval, staging download and successful deployment reporting.
 
@@ -173,7 +175,7 @@ Administrators can create users and rotate sign-in credentials. Resetting a cred
 
 ## Release and upgrades
 
-Use an annotated tag for a reproducible source version. Release 1.5.0 requires migrations 001–042. Upgrade the Job image and Worker before enabling task inputs in the API and console. Migration 039 stores CI branches and their run snapshots. Migration 040 adds environment categories, ordered CD stages and release path snapshots. Migration 041 records initial source requests for named pipelines. Migration 042 retains longer task logs for on-demand retrieval. Production requires Kubernetes. Reconfigure any incompatible CD pipelines before releasing.
+Use an annotated tag for a reproducible source version. Release 1.6.0 requires migrations 001–043. Migration 043 stores one-off source selections and prevents their promotion. Upgrade the Job image and Worker before enabling task inputs in the API and console. Migration 039 stores CI branches and their run snapshots. Migration 040 adds environment categories, ordered CD stages and release path snapshots. Migration 041 records initial source requests for named pipelines. Migration 042 retains longer task logs for on-demand retrieval. Production requires Kubernetes. Reconfigure any incompatible CD pipelines before releasing.
 
 Pause repository syncs and production releases during the upgrade. Update the console, all API replicas, worker, build Job toolchain, optional Git connector and production drivers together. Back up each operator’s production claim journal. Before upgrading, [rehearse a database restore](docs/operations.zh-CN.md#验证备份) and review the [migration notes](docs/migrations.zh-CN.md). On Docker Desktop, [back up delivery data](docs/operations.zh-CN.md#同时备份交付文件) with `python3 scripts/backup.py --include-delivery`. Back up secrets, images and external storage separately.
 

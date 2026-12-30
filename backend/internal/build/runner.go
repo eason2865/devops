@@ -232,7 +232,8 @@ func reserveCapacity(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 
-const pendingCriteria = `status='pending' AND template_ref IN ` + supportedTemplatesSQL + ` AND created_at>now()-interval '20 minutes'`
+const pendingCriteria = `status='pending' AND template_ref IN ` + supportedTemplatesSQL + `
+    AND (runtime_sources IS NULL OR sha<>'') AND created_at>now()-interval '20 minutes'`
 
 // The terminal state has already been committed. Dispatch may continue with
 // the next pending run without spending a slot on this one.
@@ -309,10 +310,12 @@ func transitionRun(ctx context.Context, db *pgxpool.Pool, requested *jobKey, r *
 		var snapshot run
 		var raw storedSnapshot
 		var version int64
-		var pid, name string
-		err = tx.QueryRow(ctx, `SELECT created_by,status,attempt,template_ref,source_ref,sha,extra_sources,rerun_of IS NOT NULL,stages,pipeline_version,stage_status,stage_groups,stage_branches,task_options,coalesce(pipeline_id::text,'default'),pipeline_name
+		var pid, name, baseSHA string
+		var runtimeJSON json.RawMessage
+		err = tx.QueryRow(ctx, `SELECT created_by,status,attempt,template_ref,source_ref,sha,extra_sources,rerun_of IS NOT NULL,stages,pipeline_version,stage_status,stage_groups,stage_branches,task_options,coalesce(pipeline_id::text,'default'),pipeline_name,
+            source_base_sha,runtime_sources
             FROM build_run WHERE project_id=$1 AND id=$2 FOR UPDATE`, key.Project, key.Run).
-			Scan(&author, &state, &attempt, &actual.Template, &actual.Source, &actual.sha, &raw.extras, &rerun, &snapshot.Stages, &version, &raw.states, &raw.groups, &raw.branches, &raw.options, &pid, &name)
+			Scan(&author, &state, &attempt, &actual.Template, &actual.Source, &actual.sha, &raw.extras, &rerun, &snapshot.Stages, &version, &raw.states, &raw.groups, &raw.branches, &raw.options, &pid, &name, &baseSHA, &runtimeJSON)
 		if err != nil {
 			return err
 		}
@@ -321,7 +324,8 @@ func transitionRun(ctx context.Context, db *pgxpool.Pool, requested *jobKey, r *
 			return err
 		}
 		src = src.forPipeline(pid, actual.Template)
-		if (r == nil && state != "pending") || (r != nil && (state != "running" || attempt != r.Attempt)) {
+		temporary := runtimeJSON != nil
+		if (r == nil && (state != "pending" || temporary && actual.sha == "")) || (r != nil && (state != "running" || attempt != r.Attempt)) {
 			return errors.New("job is unavailable or attempt changed")
 		}
 		if !raw.load(&snapshot) || !defaultPipeline(actual.Template).accepts(snapshot.Stages) {
@@ -336,7 +340,15 @@ func transitionRun(ctx context.Context, db *pgxpool.Pool, requested *jobKey, r *
 		}
 		// An independent pipeline may be the project's only source. If no
 		// binding survives, fail the stale row instead of blocking the queue.
-		if !access.canDispatch(rerun) || !src.bound() || actual.input != src.input || actual.sha != src.sha || !slices.Equal(actual.extras, src.extras) {
+		validSource := actual.input == src.input && actual.sha == src.sha && slices.Equal(actual.extras, src.extras)
+		if temporary {
+			// Once fetched, execute only the immutable archive pinned to this
+			// run. A later probe may legitimately see a different branch tip.
+			var selection runtimeSources
+			validSource = actual.Template == src.Template && src.sha == baseSHA && sourceDigest.MatchString(actual.sha) &&
+				json.Unmarshal(runtimeJSON, &selection) == nil && selection.matches(actual.Source, actual.extras)
+		}
+		if !access.canExecute(rerun, temporary) || !src.bound() || !validSource {
 			rejected = errRejectedRun
 			_, err = tx.Exec(ctx, `UPDATE build_run SET status='failed',reason='当前开发者权限或项目绑定已失效',lease_until=NULL,
                 stage_status=coalesce((SELECT jsonb_object_agg(key,CASE WHEN value='running' THEN 'canceled' ELSE value END)
@@ -347,8 +359,8 @@ func transitionRun(ctx context.Context, db *pgxpool.Pool, requested *jobKey, r *
 			a = assignment{
 				jobKey: key, Stages: snapshot.Stages, Groups: snapshot.Groups, Branches: snapshot.Branches, TaskOptions: snapshot.TaskOptions,
 				PipelineVersion: version, PipelineID: pid, PipelineName: name,
-				Kind:   strings.TrimSuffix(strings.TrimPrefix(src.Template, "local-"), "@1"),
-				Commit: strings.TrimPrefix(src.Source, "git@"), SHA: src.sha, Extras: src.extras,
+				Kind:   strings.TrimSuffix(strings.TrimPrefix(actual.Template, "local-"), "@1"),
+				Commit: strings.TrimPrefix(actual.Source, "git@"), SHA: actual.sha, Extras: actual.extras,
 			}
 			return tx.QueryRow(ctx, `UPDATE build_run SET status='running',attempt=attempt+1,lease_until=clock_timestamp()+interval '20 minutes'
                 WHERE id=$1 AND created_at>clock_timestamp()-interval '20 minutes' RETURNING attempt`, key.Run).Scan(&a.Attempt)

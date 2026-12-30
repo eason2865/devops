@@ -8,6 +8,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// Only builds from a saved source can be promoted. A temporary run can
+// have identical commits and artifact bytes and still be CI-only.
+const ReleasableSQL = `build_run.runtime_sources IS NULL AND build_run.template_ref IN ('local-site@1','local-stack@1')`
+
 // BuildStatusSQL is evaluated against the outer build_run. Select the latest
 // matching report before evaluating its result; a prior pass cannot mask a failure.
 const BuildStatusSQL = `COALESCE((
@@ -25,7 +29,7 @@ const BuildStatusSQL = `COALESCE((
 func RequirePassed(ctx context.Context, tx pgx.Tx, project string, run int64, expected string) (string, error) {
 	var digest, bundle string
 	err := tx.QueryRow(ctx, `SELECT artifact_digest,bundle_status FROM build_run
-		WHERE project_id=$1 AND id=$2 AND status='succeeded' AND template_ref<>'local-archive@1'
+		WHERE project_id=$1 AND id=$2 AND status='succeeded' AND `+ReleasableSQL+`
 			AND ($3='' OR artifact_digest=$3) FOR SHARE`, project, run, expected).Scan(&digest, &bundle)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", api.Fail(404, "missing_artifact", "未找到可发布的成功构建")

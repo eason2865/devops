@@ -16,6 +16,16 @@ export const errorMessages: Record<string, string> = {
   原始构建模板已不可用: 'The original build template is unavailable.',
   接口不存在: 'Endpoint not found.',
   该接口不允许令牌访问: 'This endpoint does not allow token authentication.',
+  '本次构建的分支或标签已变更，请重新探测仓库并选择版本':
+    'A branch or tag changed. Refresh remote refs and select the revision again.',
+  'Git 连接器不可用，请检查 Worker 配置':
+    'Git connector unavailable. Check the worker configuration.',
+  '仓库未获 Git 连接器授权': 'The Git connector has not authorized this repository.',
+  '源码归档超过 32 MiB': 'The source archive exceeds 32 MiB.',
+  源码归档包含不支持的文件或保留路径:
+    'The source archive contains unsupported files or reserved paths.',
+  '拉取源码失败，请检查仓库连接后重试':
+    'Failed to fetch sources. Check the repository connection and retry.',
   当前开发者权限或项目绑定已失效: 'The project binding or build permission has changed.',
   '流水线快照已失效，请检查配置后重新构建':
     'The saved pipeline is invalid. Check the configuration and start a new build.',

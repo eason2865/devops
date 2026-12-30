@@ -135,6 +135,8 @@ Path(os.environ["DEVOPS_ARTIFACT"]).write_bytes(src.read_bytes().upper())
 
 在列表点击「运行」后确认流水线、模板和来源，提交才会创建构建。项目暂停构建时不能新建或重跑。对应流水线的「记录」列出执行历史，「更多」提供制品和质量报告，报告需要 `checks.view`。这三类列表支持按流水线 ID 筛选，选定后可以分享带 `pipeline_id` 的链接。
 
+已同步远程仓库的 CI 支持[临时选择分支或标签](git.zh-CN.md#临时构建)。在运行弹窗勾选该选项，可逐仓指定本次使用的引用。临时构建要求项目管理权限，保留原绑定。可按分支或标签搜索执行记录，复检和下载生成的制品。需要发布时应先同步审核过的源码并执行常规构建。
+
 展开一条「执行记录」即可查看当次流水线版本和各阶段的状态。优先显示失败或运行中的节点。选择节点名称，在同一页面查看以下内容。
 
 - 「准备源码」显示主仓库引用、附加仓库提交和合并源码包摘要。「归档制品」显示本次制品摘要。
@@ -147,8 +149,8 @@ Path(os.environ["DEVOPS_ARTIFACT"]).write_bytes(src.read_bytes().upper())
 - 归档后无法在该流水线上发起新构建。在「已归档」列表仍可追溯执行历史。符合权限、模板、来源及摘要条件的重跑沿用原始快照。
 - API 使用 `GET /api/projects/{id}/pipelines` 获取活动列表。含串行任务的编排需保留 `branches`，详见[分支数据示例](jobs.zh-CN.md#任务实例参数和并行执行)。
 - 选择流水线后，调用 `GET /api/projects/{id}/build_options?pipeline_id={pipeline_id}`，核对模板、主仓库提交、附加仓库提交及合并源码包摘要。提交至 `POST /api/projects/{id}/runs` 时，传入该流水线的 `pipeline_id`、`template_ref`、`source_ref` 和 `archive_sha`。摘要取自所选来源的 `sha`。多仓手动构建必须传入摘要，收到 `409 source_changed` 时重新读取并核对所有提交。省略流水线编号时使用 `default`。
-- 创建构建可同时传入 `pipeline_version`，值取自所选流水线的 `version`，为非负十进制整数字符串。默认流水线首次保存前也应传 `"0"`。版本不匹配时返回 `409 pipeline_changed`，不会创建任务。请重新读取流水线并确认新配置后再提交。省略该字段时使用服务端读取的当前版本。
-- 重跑使用 `POST /api/projects/{id}/runs/{run_id}/rerun`，只传 `reason`。服务端沿用原构建的流水线版本和任务快照，不替换为当前编排。运行新版本应重新创建构建。
+- 创建构建可同时传入 `pipeline_version`，值取自所选流水线的 `version`，为非负十进制整数字符串。默认流水线首次保存前也应传 `"0"`。版本不匹配时返回 `409 pipeline_changed`，不会创建任务。请重新读取流水线并确认新配置后再提交。常规构建省略该字段时使用服务端读取的当前版本。临时构建必须提供流水线版本和当前绑定摘要，并另传 `runtime_sources`。
+- 临时构建不能直接重跑，请重新选择分支或标签。其他构建在 `can_rerun` 为真时可重跑。重跑使用 `POST /api/projects/{id}/runs/{run_id}/rerun`，只传 `reason`。服务端沿用原构建的流水线版本和任务快照，不替换为当前编排。运行新版本应重新创建构建。
 
 ## Git 仓库中的自定义检查
 

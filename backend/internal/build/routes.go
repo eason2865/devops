@@ -1,6 +1,7 @@
 package build
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -45,6 +46,7 @@ type input struct {
 type run struct {
 	VariablesVersion int64 `json:"variables_version,string"`
 	input
+	RuntimeSources      *runtimeSources   `json:"runtime_sources,omitempty"`
 	Extras              []sourceRevision  `json:"extra_sources"`
 	ID                  string            `json:"id"`
 	Status              string            `json:"status"`
@@ -70,7 +72,7 @@ type run struct {
 	author              int64
 }
 
-const columns = "id::text, status, template_ref, source_ref, sha, extra_sources, artifact_digest, coalesce(nullif(reason,''),rerun_reason), created_at, coalesce(rerun_of::text,''), created_by, stages, pipeline_version, stage_status,bundle_status,coalesce(pipeline_id::text,'default'),pipeline_name,stage_groups,group_names,task_options,variables_version,stage_branches"
+const columns = "id::text, status, template_ref, source_ref, sha, extra_sources, artifact_digest, coalesce(nullif(reason,''),rerun_reason), created_at, coalesce(rerun_of::text,''), created_by, stages, pipeline_version, stage_status,bundle_status,coalesce(pipeline_id::text,'default'),pipeline_name,stage_groups,group_names,task_options,variables_version,stage_branches,runtime_sources"
 
 // Decode after Scan so invalid nested JSON in one old run cannot abort
 // a result set or keep the queue from advancing. Never infer missing links.
@@ -97,11 +99,13 @@ func (b binding) readRun(row pgx.Row, user int64, access grants) (run, error) {
 	var x run
 	var at time.Time
 	var raw storedSnapshot
-	err := row.Scan(&x.ID, &x.Status, &x.Template, &x.Source, &x.SHA, &raw.extras, &x.Digest, &x.Reason, &at, &x.RerunOf, &x.author, &x.Stages, &x.PipelineVersion, &raw.states, &x.Bundle, &x.PipelineID, &x.PipelineName, &raw.groups, &x.GroupNames, &raw.options, &x.VariablesVersion, &raw.branches)
+	var runtime json.RawMessage
+	err := row.Scan(&x.ID, &x.Status, &x.Template, &x.Source, &x.SHA, &raw.extras, &x.Digest, &x.Reason, &at, &x.RerunOf, &x.author, &x.Stages, &x.PipelineVersion, &raw.states, &x.Bundle, &x.PipelineID, &x.PipelineName, &raw.groups, &x.GroupNames, &raw.options, &x.VariablesVersion, &raw.branches, &runtime)
 	if err != nil {
 		return run{}, err
 	}
-	if !raw.load(&x) {
+	if !raw.load(&x) || runtime != nil && (json.Unmarshal(runtime, &x.RuntimeSources) != nil || x.RuntimeSources == nil || !x.RuntimeSources.matches(x.Source, x.Extras)) {
+		x.RuntimeSources = nil
 		x.SnapshotUnavailable = true
 		x.Extras = []sourceRevision{}
 		x.StageStatus = map[string]string{}
@@ -110,7 +114,7 @@ func (b binding) readRun(row pgx.Row, user int64, access grants) (run, error) {
 	}
 	b = b.forPipeline(x.PipelineID, x.Template)
 	x.CanCancel = access.canCancel() && user == x.author && (x.Status == "pending" || x.Status == "running")
-	x.CanRerun = access.canDispatch(true) && (x.Status == "succeeded" || x.Status == "failed" || x.Status == "canceled") &&
+	x.CanRerun = runtime == nil && access.canDispatch(true) && (x.Status == "succeeded" || x.Status == "failed" || x.Status == "canceled") &&
 		b.bound() && x.input == b.input && x.SHA == b.sha && slices.Equal(x.Extras, b.extras) &&
 		!x.SnapshotUnavailable && defaultPipeline(b.Template).accepts(x.Stages)
 	x.Created = at.UTC().Format(time.RFC3339Nano)
@@ -220,6 +224,7 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	}
 	var in struct {
 		input
+		Runtime         json.RawMessage `json:"runtime_sources"`
 		ArchiveSHA      string          `json:"archive_sha"`
 		GitHub          *gitPush        `json:"github,omitempty"`
 		Pipeline        string          `json:"pipeline_id"`
@@ -227,6 +232,15 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	}
 	if err := api.Decode(r, &in); err != nil {
 		return nil, err
+	}
+	var selection *runtimeSources
+	if in.Runtime != nil {
+		if api.IsExternal(r) || !access.canExecute(false, true) {
+			return nil, api.Fail(403, "forbidden", "仅有项目管理和构建权限的控制台用户可临时选择源码")
+		}
+		if in.GitHub != nil || in.PipelineVersion == nil || in.ArchiveSHA == "" || readCommand(bytes.NewReader(in.Runtime), &selection) != nil || selection == nil {
+			return nil, api.Fail(422, "invalid_input", "临时构建需指定完整的仓库引用、流水线版本及当前源码摘要，不接受推送事件")
+		}
 	}
 	p, err := selectPipeline(r, tx, id, src.Template, in.Pipeline)
 	if err != nil {
@@ -267,6 +281,16 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	if !p.validPlan(p.Stages, p.Groups, p.Branches, p.TaskOptions) {
 		return nil, invalidPipeline()
 	}
+	var baseSHA string
+	if selection != nil {
+		work, err := resolveRuntimeSources(r.Context(), tx, id, p.ID, src.sha, *selection)
+		if err != nil {
+			return nil, err
+		}
+		baseSHA, src.sha = src.sha, ""
+		src.Source = "git@" + work.Commit
+		src.extras = revisionsOf(work.Sources)
+	}
 	vars, err := readVariables(r.Context(), tx, id)
 	if err != nil {
 		return nil, err
@@ -275,8 +299,8 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	item, err := src.readRun(tx.QueryRow(r.Context(), `INSERT INTO build_run(project_id,created_by,template_ref,source_ref,sha,stages,pipeline_version,pipeline_id,pipeline_name,stage_groups,group_names,task_options,extra_sources,variables_version,stage_branches)
-        VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'default')::bigint,$9,$10,$11,$12,$13,$14,$15) RETURNING `+columns, id, a.ID, in.Template, in.Source, src.sha, p.Stages, p.Version, p.ID, p.Name, p.Groups, p.GroupNames, effective, src.extras, vars.Version, p.Branches), a.ID, access)
+	item, err := src.readRun(tx.QueryRow(r.Context(), `INSERT INTO build_run(project_id,created_by,template_ref,source_ref,sha,stages,pipeline_version,pipeline_id,pipeline_name,stage_groups,group_names,task_options,extra_sources,variables_version,stage_branches,runtime_sources,source_base_sha)
+        VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,'default')::bigint,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING `+columns, id, a.ID, src.Template, src.Source, src.sha, p.Stages, p.Version, p.ID, p.Name, p.Groups, p.GroupNames, effective, src.extras, vars.Version, p.Branches, selection, baseSHA), a.ID, access)
 	if err == nil && in.GitHub != nil {
 		err = in.GitHub.record(r, tx, id, item)
 	}
@@ -320,7 +344,7 @@ func list(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 		if !slices.Contains(access, "release.create") {
 			return nil, api.Fail(403, "forbidden", "当前账号没有操作权限。")
 		}
-		query += " AND template_ref<>'local-archive@1' AND bundle_status='retained' AND " + quality.BuildStatusSQL + "='passed'"
+		query += " AND " + quality.ReleasableSQL + " AND bundle_status='retained' AND " + quality.BuildStatusSQL + "='passed'"
 	}
 	args := []any{id, limit + 1}
 	if s := r.URL.Query().Get("cursor"); s != "" {
@@ -350,7 +374,7 @@ func list(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 		args = append(args, "local-"+modes[0]+"@1")
 		query += " AND template_ref=$" + strconv.Itoa(len(args))
 	}
-	search, err := api.RecordFilter(r, "build_run.id", "CASE WHEN pipeline_id IS NULL THEN 'Default pipeline 默认流水线' ELSE pipeline_name END, source_ref, template_ref, sha, artifact_digest, status", &args)
+	search, err := api.RecordFilter(r, "build_run.id", "CASE WHEN pipeline_id IS NULL THEN 'Default pipeline 默认流水线' ELSE pipeline_name END, source_ref, template_ref, sha, artifact_digest, status, runtime_sources->>'ref', jsonb_path_query_array(runtime_sources,'$.extra_sources[*].ref')::text", &args)
 	if err != nil {
 		return nil, err
 	}
@@ -441,7 +465,7 @@ func action(rerun bool) api.Handler {
 		if !old.CanCancel {
 			return nil, api.Fail(409, "cannot_cancel", "运行已结束，无法取消")
 		}
-		return src.readRun(tx.QueryRow(ctx, `UPDATE build_run SET status='canceled',reason=$3,lease_until=NULL,
+		return src.readRun(tx.QueryRow(ctx, `UPDATE build_run SET status='canceled',reason=$3,lease_until=NULL,source_lease_until=NULL,
             stage_status=coalesce((SELECT jsonb_object_agg(key,CASE WHEN value='running' THEN 'canceled' ELSE value END)
                 FROM jsonb_each_text(stage_status)),'{}'::jsonb)
              WHERE project_id=$1 AND id=$2 RETURNING `+columns, id, rid, reason), a.ID, access)

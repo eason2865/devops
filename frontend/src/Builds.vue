@@ -27,6 +27,8 @@ import { ApiError, explain, mutation, page, request, type Project, type Run } fr
 import Modal from './Modal.vue'
 import StageStatus from './StageStatus.vue'
 import RunLogDialog from './RunLogDialog.vue'
+import RunSources from './RunSources.vue'
+import { issue, sourceDescription, type RuntimeSources } from './repositorySources'
 import { label } from './navigation'
 import { archiveNotice, archiveRef, pipelineName, type Pipeline } from './stages'
 import { useVisibleRefresh } from './useVisibleRefresh'
@@ -99,6 +101,15 @@ const template = ref('')
 const source = ref('')
 const selectedSource = computed(() => options.value?.sources.find((s) => s.ref === source.value))
 const formError = ref('')
+const temporary = ref(false)
+const runtime = ref<RuntimeSources>()
+const manageSources = computed(
+  () => permits(props.project, 'project.manage') && permits(props.project, 'pipeline.view'),
+)
+const sourcesReady = computed(() => !temporary.value || (manageSources.value && !!runtime.value))
+watch(manageSources, (canManage) => {
+  if (!canManage && temporary.value) open.value = false
+})
 const validOptions = computed(
   () =>
     !!selected.value?.version &&
@@ -121,7 +132,7 @@ const allowed = computed(() => {
   const run = rows.value.find((row) => row.id === target.id)
   return target.kind === 'cancel'
     ? canCancel.value && run?.can_cancel
-    : canRerun.value && run?.can_rerun
+    : canRerun.value && !run?.runtime_sources && run?.can_rerun
 })
 const status = {
   pending: ['runs.pending', Clock],
@@ -224,6 +235,8 @@ async function choose(preferred = pipelineId.value, refreshList = true) {
   if (!canStart.value || busy.value) return
   receipt.value = undefined
   open.value = true
+  temporary.value = false
+  runtime.value = undefined
   busy.value = true
   formError.value = ''
   options.value = undefined
@@ -255,15 +268,22 @@ async function choose(preferred = pipelineId.value, refreshList = true) {
     busy.value = false
   }
 }
+function sourceChanged() {
+  options.value = undefined
+  formError.value = issue('source_changed')
+}
 async function run() {
   const pipeline = selected.value
-  if (!canStart.value || busy.value || !validOptions.value || !pipeline) return
+  if (!canStart.value || busy.value || !validOptions.value || !sourcesReady.value || !pipeline)
+    return
   const active = scope
   busy.value = true
+  formError.value = ''
   try {
     const result = await submit<Run>(path + '/runs', {
       pipeline_id: pipeline.id,
       pipeline_version: pipeline.version,
+      ...(temporary.value ? { runtime_sources: runtime.value } : {}),
       template_ref: template.value,
       source_ref: source.value,
       ...(selectedSource.value?.sha ? { archive_sha: selectedSource.value.sha } : {}),
@@ -289,10 +309,13 @@ async function run() {
       err instanceof ApiError &&
       ['source_changed', 'unsupported_build'].includes(err.code ?? '')
     ) {
-      options.value = undefined
+      sourceChanged()
+    } else if (err instanceof ApiError && err.code === 'ref_changed') {
       formError.value = label(
-        '源码版本已变更，请刷新后重新选择。|The source changed. Refresh and choose again.',
+        '分支或标签已变更，请重新探测并选择版本。|The branch or tag changed. Refresh refs and select a revision.',
       )
+    } else if (err instanceof ApiError && err.code === 'invalid_input' && temporary.value) {
+      formError.value = issue('invalid_input')
     } else formError.value = explain(err)
   } finally {
     busy.value = false
@@ -403,11 +426,15 @@ onBeforeUnmount(() => {
                 :title="r.extra_sources.map((e) => e.alias).join(', ')"
                 >+{{ r.extra_sources.length }}</small
               >
+              <small v-if="r.runtime_sources">{{ label('临时|One-off') }}</small>
               <CellText v-if="r.rerun_of" :text="t('runs.parent', { id: r.rerun_of })" />
             </span>
           </span>
           <small v-if="r.snapshot_unavailable" class="compact">
             {{ label('编排快照不可用|Snapshot unavailable') }}
+          </small>
+          <small v-else-if="r.runtime_sources && !r.sha && r.status === 'pending'" class="compact">
+            {{ label('正在拉取源码|Fetching sources') }}
           </small>
           <StageStatus v-else :run="r" compact />
           <time :datetime="r.created_at">
@@ -450,12 +477,22 @@ onBeforeUnmount(() => {
           </template>
           <dt>{{ t('runs.source') }}</dt>
           <dd>
+            <template v-if="r.runtime_sources">
+              {{ sourceDescription(r.runtime_sources) }}<br />
+            </template>
             <code>{{ r.source_ref }}</code>
+            <small v-if="r.runtime_sources">{{
+              label(
+                '仅限 CI，不能发布。如需再次运行，请在「运行构建」中重新选择版本。|CI only. One-off builds cannot be released. Start a new build to select revisions again.',
+              )
+            }}</small>
           </dd>
           <dt>{{ t('runs.template') }}</dt>
           <dd>
             {{ r.template_ref }}
-            <small v-if="r.template_ref === archiveRef">{{ label(archiveNotice) }}</small>
+            <small v-if="!r.runtime_sources && r.template_ref === archiveRef">{{
+              label(archiveNotice)
+            }}</small>
           </dd>
           <template v-if="r.variables_version">
             <dt>{{ label('项目变量版本|Project variables version') }}</dt>
@@ -464,6 +501,9 @@ onBeforeUnmount(() => {
           <template v-for="extra in r.extra_sources" :key="extra.alias">
             <dt>{{ label('附加仓库|Extra repository') }}</dt>
             <dd>
+              <template v-if="r.runtime_sources"
+                >{{ sourceDescription(r.runtime_sources, extra.alias) }}<br
+              /></template>
               <code>.sources/{{ extra.alias }}/ · {{ extra.commit }}</code>
             </dd>
           </template>
@@ -487,11 +527,16 @@ onBeforeUnmount(() => {
               >
             </dd>
           </template>
-          <template v-if="!error && ((canRerun && r.can_rerun) || (canCancel && r.can_cancel))">
+          <template
+            v-if="
+              !error &&
+              ((canRerun && !r.runtime_sources && r.can_rerun) || (canCancel && r.can_cancel))
+            "
+          >
             <dt>{{ t('workspace.actions') }}</dt>
             <dd>
               <button
-                v-if="canRerun && r.can_rerun"
+                v-if="canRerun && !r.runtime_sources && r.can_rerun"
                 :disabled="busy"
                 @click="confirmAction(r.id, 'rerun')"
               >
@@ -653,7 +698,17 @@ onBeforeUnmount(() => {
             </option>
           </select></label
         >
-        <div v-if="options && selectedSource" class="source-review">
+        <RunSources
+          v-if="manageSources && options && selectedSource?.sha"
+          :key="selectedPipeline"
+          :path
+          :sha="selectedSource.sha"
+          :binding-id="options.independent ? selectedPipeline : 'default'"
+          v-model:temporary="temporary"
+          @selection="runtime = $event"
+          @changed="sourceChanged"
+        />
+        <div v-if="options && selectedSource && !temporary" class="source-review">
           <div class="bar">
             <strong
               >{{ label('源码快照|Source snapshot') }} ·
@@ -675,7 +730,7 @@ onBeforeUnmount(() => {
             >{{ t('runs.sourceDigest') }} <code>{{ selectedSource.sha }}</code></small
           >
         </div>
-        <small v-if="template === archiveRef">{{ label(archiveNotice) }}</small>
+        <small v-if="!temporary && template === archiveRef">{{ label(archiveNotice) }}</small>
       </fieldset>
       <p v-else-if="busy" role="status">{{ t('runs.loadingOptions') }}</p>
       <div class="actions">
@@ -690,7 +745,7 @@ onBeforeUnmount(() => {
         >
           {{ t('shell.retry') }}
         </button>
-        <button v-else class="primary" :disabled="busy || !validOptions">
+        <button v-else class="primary" :disabled="busy || !validOptions || !sourcesReady">
           {{ t('runs.confirmStart') }}
         </button>
       </div>
@@ -792,8 +847,12 @@ summary {
   max-width: 70%;
 }
 .build-source small {
+  white-space: nowrap;
   color: var(--link);
   font-size: 12px;
+}
+.build-source:has(small) code {
+  flex-shrink: 1;
 }
 .branch {
   margin: 0;

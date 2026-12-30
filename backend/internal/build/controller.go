@@ -119,11 +119,11 @@ func (c *controller) receiveBundle(ctx context.Context, key jobKey, attempt int,
 	return stageFile(path, body, 96<<20, "", func(tmp string) error {
 		return pgx.BeginFunc(ctx, c.db, func(tx pgx.Tx) error {
 			var author int64
-			var rerun bool
-			err := tx.QueryRow(ctx, `SELECT created_by,rerun_of IS NOT NULL FROM build_run
+			var rerun, temporary bool
+			err := tx.QueryRow(ctx, `SELECT created_by,rerun_of IS NOT NULL,runtime_sources IS NOT NULL FROM build_run
                 WHERE project_id=$1 AND id=$2 AND attempt=$3 AND status='running'
                 AND template_ref='local-stack@1' AND lease_until>clock_timestamp() FOR UPDATE`,
-				key.Project, key.Run, attempt).Scan(&author, &rerun)
+				key.Project, key.Run, attempt).Scan(&author, &rerun, &temporary)
 			if err != nil {
 				return err
 			}
@@ -131,7 +131,7 @@ func (c *controller) receiveBundle(ctx context.Context, key jobKey, attempt int,
 			if err != nil {
 				return err
 			}
-			if !access.canDispatch(rerun) {
+			if !access.canExecute(rerun, temporary) {
 				return errors.New("build permission no longer available")
 			}
 			return os.Rename(tmp, path)
@@ -219,6 +219,19 @@ func (c *controller) download(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, c.output(key, name))
 }
 
+// Apply the same permission check to Job callbacks and reconciliation.
+// In particular, a lost management grant must also stop source downloads.
+const allowedJobSQL = `coalesce(p.active AND (p.is_admin OR grants_for(m.roles) @>
+    CASE WHEN b.runtime_sources IS NOT NULL THEN ARRAY['pipeline.view','pipeline.run','project.manage']
+         WHEN b.rerun_of IS NULL THEN ARRAY['pipeline.view','pipeline.run']
+         ELSE ARRAY['pipeline.view','pipeline.run','pipeline.rerun'] END),false)
+    AND (b.runtime_sources IS NULL OR (b.rerun_of IS NULL AND b.source_base_sha = coalesce(
+        (SELECT archive_sha FROM pipeline_source WHERE project_id=b.project_id AND pipeline_id=b.pipeline_id),
+        (SELECT archive_sha FROM local_source WHERE project_id=b.project_id),'')))`
+
+const jobActorSQL = ` FROM build_run b LEFT JOIN member m ON m.project_id=b.project_id AND m.principal_id=b.created_by
+    LEFT JOIN principal p ON p.id=b.created_by`
+
 func (c *controller) callback(w http.ResponseWriter, r *http.Request) {
 	key, ok := requestKey(r)
 	attempt, err := strconv.Atoi(r.PathValue("attempt"))
@@ -227,8 +240,9 @@ func (c *controller) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var sha string
-	err = c.db.QueryRow(r.Context(), `SELECT sha FROM build_run WHERE project_id=$1 AND id=$2
-		AND status='running' AND attempt=$3 AND lease_until>clock_timestamp()`, key.Project, key.Run, attempt).Scan(&sha)
+	err = c.db.QueryRow(r.Context(), `SELECT b.sha`+jobActorSQL+`
+		WHERE b.project_id=$1 AND b.id=$2 AND b.status='running' AND b.attempt=$3
+		AND b.lease_until>clock_timestamp() AND `+allowedJobSQL, key.Project, key.Run, attempt).Scan(&sha)
 	if err != nil || !sourceDigest.MatchString(sha) {
 		http.Error(w, "inactive build", 409)
 		return
@@ -379,11 +393,7 @@ func (c *controller) reconcile(ctx context.Context) error {
 	}
 	rows, err := c.db.Query(ctx, `SELECT b.project_id,b.id,b.attempt,
         b.lease_until < now()+interval '19 minutes',
-        coalesce(p.active AND (p.is_admin OR grants_for(m.roles) @>
-            CASE WHEN b.rerun_of IS NULL THEN ARRAY['pipeline.view','pipeline.run']
-            ELSE ARRAY['pipeline.view','pipeline.run','pipeline.rerun'] END),false)
-        FROM build_run b LEFT JOIN member m ON m.project_id=b.project_id AND m.principal_id=b.created_by
-        LEFT JOIN principal p ON p.id=b.created_by WHERE b.status='running'`)
+        `+allowedJobSQL+jobActorSQL+` WHERE b.status='running'`)
 	if err != nil {
 		return err
 	}

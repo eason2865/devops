@@ -53,7 +53,8 @@ const fields = `id::text,coalesce(run_id::text,''),artifact_digest,target,coales
            THEN 'external' ELSE 'unavailable' END
  ELSE coalesce((SELECT ` + quality.BuildStatusSQL + ` FROM build_run
     WHERE build_run.project_id=release_plan.project_id AND build_run.id=release_plan.run_id
-      AND build_run.artifact_digest=release_plan.artifact_digest AND build_run.status='succeeded'), 'unavailable') END,
+      AND build_run.artifact_digest=release_plan.artifact_digest AND build_run.status='succeeded'
+      AND ` + quality.ReleasableSQL + `), 'unavailable') END,
     coalesce((SELECT ` + quality.PipelineSQL + ` FROM build_run b WHERE b.project_id=release_plan.project_id AND b.id=release_plan.run_id),'{}'::jsonb),
     ` + delivery.SnapshotSQL + `,(cd_id IS NULL OR EXISTS(` + delivery.CurrentSQL + `))`
 

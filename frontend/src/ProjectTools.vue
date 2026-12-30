@@ -201,9 +201,14 @@ onBeforeUnmount(() => {
         <div>
           <strong><Package /> <RecordLink :project :record="run.id" /></strong>
           <small class="bundle-status">{{ run.pipeline_name }} · v{{ run.pipeline_version }}</small>
-          <small v-if="run.template_ref === archiveRef" class="bundle-status">{{
-            text('仅限 CI · 不可直接发布', 'CI only · No direct release')
+          <small v-if="run.snapshot_unavailable" class="bundle-status">{{
+            text('编排快照不可用', 'Snapshot unavailable')
           }}</small>
+          <small
+            v-else-if="run.runtime_sources || run.template_ref === archiveRef"
+            class="bundle-status"
+            >{{ text('仅限 CI · 不可直接发布', 'CI only · No direct release') }}</small
+          >
           <small
             v-if="run.template_ref === 'local-stack@1' && run.bundle_status"
             class="bundle-status"
@@ -223,7 +228,13 @@ onBeforeUnmount(() => {
           new Date(run.created_at).toLocaleString(locale, { hour12: false })
         }}</time>
         <div class="artifact-actions">
-          <RunImages v-if="run.template_ref !== archiveRef" :project="project.id" :run="run.id" />
+          <RunImages
+            v-if="
+              !run.snapshot_unavailable && !run.runtime_sources && run.template_ref !== archiveRef
+            "
+            :project="project.id"
+            :run="run.id"
+          />
           <a
             v-if="canDownload"
             :href="'/api' + path + '/artifacts/' + run.id + '/download'"

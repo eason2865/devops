@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DevOps Kubernetes API",
-    "version": "1.5.0",
+    "version": "1.6.0",
     "description": "通过 Kubernetes 的 web 服务访问控制台 API，默认使用 kubectl port-forward 转发至回环地址。独立集群使用 HTTPS 域名和 __Secure-devops 会话 Cookie。所有写请求使用 X-Requested-With，除会话登录和退出外，写请求都需提供幂等键。请求体最大 64 KiB。错误结构描述 Go API 响应，网关拦截请求时可能直接返回非 JSON 内容。"
   },
   "servers": [
@@ -1047,7 +1047,7 @@
           "Builds"
         ],
         "summary": "查询构建记录",
-        "description": "需要 pipeline.view 权限。按创建时间和 ID 倒序，筛选发生在分页之前。省略 view 时列出全部构建，artifacts 仅列出成功构建的制品，release 还需要 release.create 权限，排除 archive 流水线，仅列出当前制品摘要最近一次复检通过的成功构建。服务端根据当前权限、发起人、构建状态和对应流水线的有效源码绑定计算操作标志。",
+        "description": "需要 pipeline.view 权限。按创建时间和 ID 倒序，筛选发生在分页之前。省略 view 时列出全部构建，artifacts 仅列出成功构建的制品，release 还需要 release.create 权限，排除 archive 流水线和临时构建，仅列出当前制品摘要最近一次复检通过的成功构建。服务端根据当前权限、发起人、构建状态和对应流水线的有效源码绑定计算操作标志。",
         "parameters": [
           {
             "name": "view",
@@ -1063,7 +1063,7 @@
           {
             "name": "q",
             "in": "query",
-            "description": "以 # 加十进制数字精确定位构建号。可搜索流水线、来源、模板、摘要和状态。按空白分词并同时匹配。普通词按字面匹配子串，忽略大小写。示例 q=%231。",
+            "description": "以 # 加十进制数字精确定位构建号。可搜索流水线、来源、临时构建的分支或标签、模板、摘要和状态。按空白分词并同时匹配。普通词按字面匹配子串，忽略大小写。示例 q=%231。",
             "schema": {
               "type": "string",
               "maxLength": 200
@@ -8013,10 +8013,26 @@
             "type": "string",
             "pattern": "^[0-9a-f]{64}$",
             "description": "取自同一流水线 build_options 的 sources[0].sha。手动多仓构建必填，单仓也可提供以校验快照。"
+          },
+          "runtime_sources": {
+            "$ref": "#/components/schemas/RuntimeSources",
+            "description": "仅控制台会话，额外要求 project.manage。必须同时提交当前绑定的 archive_sha、source_ref、template_ref 和 pipeline_version，不能同时传 github。仓库或引用过期返回 409。临时构建不更改绑定，只用于 CI。"
           }
         },
         "additionalProperties": false,
-        "description": "须原样提交所选流水线 build_options 返回的模板与 Git 提交。项目未绑定或参数不一致时返回 400。操作机可附带 github 推送元数据。服务端核对已绑定提交、归档摘要、项目版本、仓库、分支或标签规则，重复事件或配置变更返回 409。该字段不是身份凭据，GitHub 签名由受信任的操作机验证。"
+        "description": "须原样提交所选流水线 build_options 返回的模板与 Git 提交。项目未绑定或参数不一致时返回 400。操作机可附带 github 推送元数据。服务端核对已绑定提交、归档摘要、项目版本、仓库、分支或标签规则，重复事件或配置变更返回 409。该字段不是身份凭据，GitHub 签名由受信任的操作机验证。",
+        "dependentRequired": {
+          "runtime_sources": [
+            "archive_sha",
+            "pipeline_version"
+          ]
+        },
+        "not": {
+          "required": [
+            "runtime_sources",
+            "github"
+          ]
+        }
       },
       "Action": {
         "type": "object",
@@ -8143,8 +8159,8 @@
           },
           "sha": {
             "type": "string",
-            "pattern": "^[0-9a-f]{64}$",
-            "description": "构建时源归档的 SHA-256 十六进制摘要。Git 提交编号位于 source_ref。"
+            "pattern": "^([0-9a-f]{64})?$",
+            "description": "本次实际源归档的 SHA-256 十六进制摘要。临时构建尚未取得归档时为空字符串。Git 提交编号位于 source_ref。"
           },
           "artifact_digest": {
             "type": "string",
@@ -8259,6 +8275,10 @@
           "snapshot_unavailable": {
             "type": "boolean",
             "description": "为 true 时原始编排快照已损坏或无法解析，禁止重跑。分组、附加仓库、状态和配置使用空集合。其余记录及日志仍可查询。"
+          },
+          "runtime_sources": {
+            "$ref": "#/components/schemas/RuntimeSources",
+            "description": "仅临时选取源码的运行返回。主仓和附加仓库按此次选择固定，不能重跑、登记镜像或发布。"
           }
         },
         "additionalProperties": false
@@ -11355,6 +11375,35 @@
           }
         },
         "description": "主仓库编号、探测版本、已探测的完整引用和提交，可选最多八个附加仓库。仅限控制台会话且须有 project.manage。"
+      },
+      "RuntimeSources": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "repository_id",
+          "ref",
+          "commit",
+          "extra_sources"
+        ],
+        "properties": {
+          "repository_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "ref": {
+            "type": "string",
+            "pattern": "^refs/(heads|tags)/.+$",
+            "maxLength": 240,
+            "description": "已探测的完整分支或标签引用，UTF-8 编码最多 240 字节。"
+          },
+          "commit": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{40}$"
+          },
+          "extra_sources": {
+            "$ref": "#/components/schemas/RepositorySources"
+          }
+        },
+        "description": "临时构建只允许使用当前绑定的仓库和别名，主仓和每个附加仓库必须提交已探测的完整分支或标签及对应提交。单仓传空数组。"
       }
     }
   }

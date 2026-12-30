@@ -38,8 +38,14 @@ func (c *controller) syncRepositories(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		if err := c.processRepository(ctx, "http://127.0.0.1:8189/git"); err != nil && !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil {
+		// The local Git connector serves one request at a time. Alternate
+		// between the two queues so neither can starve the other.
+		const connector = "http://127.0.0.1:8189/git"
+		if err := c.processRepository(ctx, connector); err != nil && !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil {
 			slog.Warn("repository synchronization interrupted; will retry")
+		}
+		if err := c.processRuntimeSource(ctx, connector); err != nil && !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil {
+			slog.Warn("run source checkout interrupted; will retry")
 		}
 	}
 }

@@ -32,9 +32,19 @@ For writes, send one unique `Idempotency-Key` per command. Retry a lost response
 
 Project settings writes are console-only. When `builds_paused` is true, new run and rerun requests return HTTP 409. Queued runs continue and cancellation remains available.
 
-Use `q` on the runs collection to search across pages by run ID, pipeline, source, template or digest. Use `view=artifacts` on the runs collection to page over successful builds with an artifact. Use `view=release` for release candidates whose latest check passed. Archive builds are excluded. Release rows include `check_status`. A failed or missing check blocks a new request, approval, staging download or successful deployment report. A rollback or failure report remains possible. Deployment keys are unique per project and persist beyond the general request cache. Retry with the original identity.
+Use `q` on the runs collection to search across pages by run ID, pipeline, source, template or digest. Use `view=artifacts` on the runs collection to page over successful builds with an artifact. Use `view=release` for release candidates whose latest check passed. Archive and one-off builds are excluded. Release rows include `check_status`. A failed or missing check blocks a new request, approval, staging download or successful deployment report. A rollback or failure report remains possible. Deployment keys are unique per project and persist beyond the general request cache. Retry with the original identity.
 
 Before mutating a production target, persist a random operation ID and reserve the approved release with `POST /openapi/projects/{id}/releases/{release_id}/claim`. The publisher needs `deployments.report` and an OpenAPI rule allowing this path. Send the approved image and a stable target fingerprint. Retrying the same claim rechecks eligibility, even with the original HTTP key. Use `{operation_id}-{action}-{status}` as the production receipt key. The [production driver](../../docs/production.zh-CN.md) implements recovery for interrupted upgrades.
+
+## One-off builds
+
+A browser session with `pipeline.view`, `pipeline.run` and `project.manage` can select refs for one build. A PAT or push event cannot override sources. Read `build_options` for the chosen CI. Use `GET /api/projects/{id}/repositories?summary=true` for its effective binding, adding `pipeline_id` **only for an independent binding**. Query `?repository_id=…` for each repository's probed refs.
+
+Send `POST /api/projects/{id}/runs` with the saved `template_ref`, `source_ref`, `archive_sha`, the chosen `pipeline_id` and `pipeline_version`. Add `runtime_sources` containing the bound `repository_id`, a full `ref`, its `commit` and `extra_sources`. Each additional entry needs its original ID and alias, a full ref and the corresponding commit. Send an empty array for a single repository. Only the refs and commits can change.
+
+The response pins the chosen commits. A pending run with `runtime_sources` and an empty `sha` is waiting for the connector. Poll using the run ID. Search by branch or tag using `q`. If a ref moved, probe again and confirm a new selection. A failed fetch never falls back to the saved sources. One-off runs cannot be rerun, registered as deployment images or released. To promote a change, sync the reviewed refs to the binding and run a regular build.
+
+Before enabling this flow, drain builds and apply migration 043 with updated grants. Upgrade the Worker and Git connector, then all API replicas and the UI. Never leave an older Worker consuming this queue. Allow for source archives on the delivery volume. When enabled, stack bundle retention reserves separate slots for regular and one-off builds.
 
 ## Pipelines and sources
 
