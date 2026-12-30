@@ -6441,6 +6441,16 @@
                         },
                         "source_error": {
                           "type": "string"
+                        },
+                        "source_aliases": {
+                          "type": "array",
+                          "maxItems": 8,
+                          "uniqueItems": true,
+                          "items": {
+                            "type": "string",
+                            "pattern": "^[a-z][a-z0-9_-]{0,31}$"
+                          },
+                          "description": "尚未成功同步的附加仓库别名，可用于修正任务引用。"
                         }
                       },
                       "required": [
@@ -6502,7 +6512,7 @@
             "description": "指定要读取的同步目标，省略或传 default 表示项目默认绑定。仅影响 binding 和 binding_sha。"
           }
         ],
-        "description": "需要 project.manage 或 pipeline.view。items 返回仓库目录，binding 返回所选目标已发布的远程绑定。项目由操作机绑定、没有远程绑定或命名流水线继承默认源码时，binding 为 null。读取有效构建输入请使用 build_options。重复或非法查询参数返回 400 invalid_query。独立绑定未就绪时返回 source_required 和 source_pending。有 project.manage 权限时还会返回 source_request 和 source_error。可重新探测后通过同步接口重试。"
+        "description": "需要 project.manage 或 pipeline.view。items 返回仓库目录，binding 返回所选目标已发布的远程绑定。项目由操作机绑定、没有远程绑定或命名流水线继承默认源码时，binding 为 null。读取有效构建输入请使用 build_options。重复或非法查询参数返回 400 invalid_query。独立绑定未就绪时返回 source_required、source_pending 和 source_aliases。有 project.manage 权限时还会返回 source_request 和 source_error。可重新探测后通过同步接口重试。"
       },
       "post": {
         "operationId": "createRepository",
@@ -9807,7 +9817,7 @@
           },
           "source_required": {
             "type": "boolean",
-            "description": "首次独立源码同步尚未成功。此时构建选项为空，提交构建或修改编排返回 409 source_required。"
+            "description": "首次独立源码同步尚未成功。构建选项为空，提交构建返回 409 source_required。同步进行中不可改编排，失败后可修正任务引用并重试。"
           }
         },
         "required": [

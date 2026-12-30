@@ -50,6 +50,7 @@ export function useDeliveryFilters() {
     void router.replace({
       query: {
         ...route.query,
+        q: undefined,
         pipeline_id: pipeline || undefined,
         cd_id: destination || undefined,
       },

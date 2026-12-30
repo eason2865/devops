@@ -136,6 +136,11 @@ func repositories(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 			if err == nil {
 				directory["source_required"] = true
 				directory["source_pending"] = pending
+				aliases := make([]string, len(selection.Sources))
+				for i, source := range selection.Sources {
+					aliases[i] = source.Alias
+				}
+				directory["source_aliases"] = aliases
 				if slices.Contains(g, "project.manage") {
 					directory["source_request"] = selection
 					directory["source_error"] = problem

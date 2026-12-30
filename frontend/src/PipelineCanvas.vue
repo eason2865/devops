@@ -66,19 +66,22 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   restart: []
-  saved: [syncing: boolean]
+  saved: [requiresSource: boolean]
   keep: [draft: PipelineDraft]
   discard: []
 }>()
 const leave = ref<InstanceType<typeof PipelineLeave>>()
 const source = ref<SourceSelection>()
 const editingSource = ref(false)
-const waitingForSource = ref(!!props.pipeline.source_required)
+const checkout = ref<'ready' | 'pending' | 'failed'>(
+  props.pipeline.source_required ? 'pending' : 'ready',
+)
 const restored = ref(false)
 const kind = props.pipeline.kind
 const aliases = ref<string[]>([])
 const original = branchesFor(props.pipeline)
-const editing = computed(() => !props.pipeline.archived && permits(props.project, 'pipeline.edit'))
+const canEdit = computed(() => !props.pipeline.archived && permits(props.project, 'pipeline.edit'))
+const editing = computed(() => canEdit.value && checkout.value !== 'pending')
 const creating = !props.pipeline.id
 const fixed = props.pipeline.id === 'default'
 const name = ref('')
@@ -120,7 +123,6 @@ const invalid = computed(() =>
 )
 const valid = computed(
   () =>
-    !waitingForSource.value &&
     (!props.requireSource || !!source.value) &&
     !invalid.value.length &&
     validBranches(kind, branches.value) &&
@@ -190,7 +192,7 @@ function reset() {
 }
 reset()
 if (props.copyName) name.value = props.copyName
-if (props.draft && editing.value) {
+if (props.draft && canEdit.value) {
   const draft = structuredCloneDraft(props.draft)
   name.value = draft.name
   options.value = draft.options
@@ -390,7 +392,7 @@ async function save() {
   busy.value = true
   try {
     await submit(path, body, creating ? 'POST' : 'PATCH')
-    if (!disposed) emit('saved', !!source.value)
+    if (!disposed) emit('saved', !!source.value || checkout.value === 'failed')
   } catch (e) {
     conflict.value =
       e instanceof ApiError &&
@@ -447,7 +449,7 @@ onBeforeUnmount(() => {
     </div>
     <PipelineLeave
       ref="leave"
-      :dirty="editing && dirty"
+      :dirty="canEdit && dirty"
       :busy
       :config-open="editingSource || (editing && !!activeTask)"
       :can-keep="!!canKeep"
@@ -475,10 +477,19 @@ onBeforeUnmount(() => {
         )
       }}
     </p>
-    <p v-if="waitingForSource" role="status" class="draft-status">
+    <p v-if="checkout === 'pending'" role="status" class="draft-status">
       {{
         label(
-          '首次同步完成后才能保存和运行。请打开源码查看进度或重试。|Open Sources to check or retry the initial sync. Save and run become available after it succeeds.',
+          '首次同步完成前无法编辑或运行。请打开源码查看进度。|Editing and running are paused during the first sync. Open Sources to check progress.',
+        )
+      }}
+    </p>
+    <p v-else-if="checkout === 'failed'" role="status" class="draft-status">
+      {{
+        label(
+          editing
+            ? '首次同步失败。移除附加仓库前，请先修改并保存引用它的任务。重新同步成功后才能运行。|Initial sync failed. Before removing a repository, update and save tasks that reference it. Retry sync before running.'
+            : '首次同步失败，需重新同步成功后才能运行。|Initial sync failed. Sync must succeed before this pipeline can run.',
         )
       }}
     </p>
@@ -585,7 +596,8 @@ onBeforeUnmount(() => {
             :vertical
             @aliases="aliases = $event"
             @editing="editingSource = $event"
-            @synced="waitingForSource = false"
+            @checkout="checkout = $event"
+            @synced="checkout = 'ready'"
           />
           <template v-for="i in columns.length + 1" :key="i">
             <div

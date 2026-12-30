@@ -171,7 +171,13 @@ const list = usePages<Release>(
   undefined,
   'records',
 )
-watch([pipelineId, filter, search], () => {
+// A pending search may settle just after a request or review dialog opens.
+watch(search, () => {
+  expanded.value = ''
+  list.reset()
+  if (canList.value) void list.load()
+})
+watch([pipelineId, filter], () => {
   // Browser history may change the filter while a modal or download is in flight.
   resetActions()
   expanded.value = ''
@@ -260,7 +266,10 @@ const hiddenByFilters = computed(
   () =>
     notice.value &&
     ((filter.value && filter.value !== (notice.value.cd_id || 'default')) ||
-      (pipelineId.value && notice.value.source === 'external')),
+      (pipelineId.value && notice.value.source === 'external') ||
+      (search.value &&
+        !loading.value &&
+        !items.value.some((item) => item.id === notice.value?.id))),
 )
 useVisibleRefresh(
   () =>

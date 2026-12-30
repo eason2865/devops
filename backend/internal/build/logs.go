@@ -17,6 +17,7 @@ import (
 
 const (
 	stageTailBytes = 16 << 10
+	liveLogBytes   = 17 << 10
 	// A Job uploads at most this many bytes per task after finishing.
 	finalLogBytes = 128 << 10
 )
@@ -86,6 +87,27 @@ func logTail(text string, limit int) string {
 	return text[start:]
 }
 
+func (c *controller) logParts(key jobKey, attempt int, content []byte, complete bool) (string, bool, string, bool) {
+	sanitized := c.displayLog(key, attempt, content)
+	uploadLimit := liveLogBytes
+	if complete {
+		uploadLimit = finalLogBytes
+	}
+	// The Job sends a rolling buffer. If it is full, the first bytes may be
+	// part of a credential. Never expose that boundary, even after sanitization.
+	cut := len(content) >= uploadLimit
+	if cut {
+		sanitized = logTail(sanitized, max(0, len(sanitized)-1024))
+	}
+	tail := logTail(sanitized, stageTailBytes)
+	truncated := cut || len(tail) < len(sanitized)
+	if !complete || len(sanitized) == len(tail) {
+		return tail, truncated, "", false
+	}
+	retained := logTail(sanitized, finalLogBytes)
+	return tail, truncated, retained[:len(retained)-len(tail)], cut || len(retained) < len(sanitized)
+}
+
 // Both snapshots and final uploads use the Job's existing stage header. Read
 // before locking, then check the lease and grants again after the upload.
 func (c *controller) receiveLog(ctx context.Context, key jobKey, attempt int, body io.Reader, complete bool) error {
@@ -118,22 +140,7 @@ func (c *controller) receiveLog(ctx context.Context, key jobKey, attempt int, bo
 		}
 		if current != "" {
 			content := data[len("\n=== "+current+" ===\n"):]
-			sanitized := c.displayLog(key, attempt, content)
-			text := logTail(sanitized, stageTailBytes)
-			truncated := len(text) < len(sanitized) || len(content) > stageTailBytes
-			prefix := ""
-			earlierTruncated := false
-			if complete && len(sanitized) > len(text) {
-				limit := finalLogBytes
-				// A full Job buffer can begin inside a credential. Withhold a guard
-				// region at that boundary just as live snapshots do.
-				if len(content) >= finalLogBytes {
-					limit = min(limit, len(sanitized)-1024)
-				}
-				retained := logTail(sanitized, max(limit, stageTailBytes))
-				prefix = retained[:len(retained)-len(text)]
-				earlierTruncated = prefix != "" && len(retained) < len(sanitized)
-			}
+			text, truncated, prefix, earlierTruncated := c.logParts(key, attempt, content, complete)
 			tag, err := tx.Exec(ctx, `INSERT INTO build_run_log(project_id,run_id,attempt,stage,content,truncated,complete,retained_prefix,earlier_truncated)
                 VALUES($1,$2,$3,$4,$5,$6,$7,NULLIF($8,''),$9)
 				ON CONFLICT(project_id,run_id,attempt,stage) DO UPDATE SET

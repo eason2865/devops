@@ -48,8 +48,10 @@ kubectl --context docker-desktop -n devops rollout status deployment/worker
 ```
 
 - `source` 仅限控制台新建时提交，PAT 不能绑定仓库。省略 `source` 表示继承项目来源，需要项目已有源码。省略 `extra_sources` 表示只选主仓库。
-- `201` 表示编排和同步请求在同一事务中保存成功，若校验或入队失败则都不保存。首次独立绑定前 `source_required` 为 `true`，构建选项为空，运行与编辑编排会返回 `409 source_required`。此期间不会回退到项目默认来源。
-- 打开该 CI 的「源码」节点查看进度。`GET /api/projects/{id}/repositories?pipeline_id={pipeline_id}` 在首次绑定完成前返回 `source_required` 和 `source_pending`。项目管理者还能查看 `source_request` 和 `source_error`。若同步失败，请按提示修复，例如重新探测已移动的分支，核对各仓库版本并点击「重新同步」。该操作使用下方同步接口，无须重新创建 CI。
+- `201` 表示编排和同步请求在同一事务中保存成功，若校验或入队失败则都不保存。首次独立绑定成功前 `source_required` 为 `true`，构建选项为空，运行返回 `409 source_required`。此期间不会回退到项目默认来源。
+- 打开该 CI 的「源码」节点查看进度。`GET /api/projects/{id}/repositories?pipeline_id={pipeline_id}` 在首次绑定完成前返回 `source_required`、`source_pending` 和本次请求的附加仓库别名 `source_aliases`。项目管理者还能查看 `source_request` 和 `source_error`。
+- 首次同步或重试进行中，编辑编排返回 `409 source_busy`。同步失败后，拥有 `pipeline.edit` 的用户可以修改并保存任务，任务只能引用主仓库或 `source_aliases` 中的别名。移除某个附加仓库前，先更新引用它的任务。
+- 保存编排不会重新拉取源码。拥有 `project.manage` 的用户应在「源码」节点核对各仓库版本并点击「重新同步」。分支已移动时，先重新测试连接再选择版本。无需重新创建 CI。
 
 控制台使用 `GET /api/projects/{id}/repositories?summary=true` 轮询仓库状态和引用数量。用 `?repository_id=仓库编号` 加载单个仓库的分支和标签，版本与列表不一致时须刷新再确认。请求追加 `pipeline_id` 后，响应中的 `binding` 返回该流水线的独立绑定，含主仓库编号、引用、提交、附加仓库清单和 `archive_sha`。未独立绑定时返回 `null`。省略流水线编号或传 `default` 时读取项目默认远程绑定，操作机绑定不关联远程仓库编号。列表行的 `active`、`ref` 和 `commit` 始终表示项目默认主仓库。
 

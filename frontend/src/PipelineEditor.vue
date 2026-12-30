@@ -267,10 +267,12 @@ async function leaveEditor(saved = false) {
   } else if (saved) void reload()
   else void load('poll', true)
 }
-function saved(syncing: boolean) {
+function saved(requiresSource: boolean) {
   if (editor.value) drafts.discard(editor.value.id)
-  notice.value = syncing
-    ? '已保存编排，源码同步成功后即可运行。|Pipeline saved. Run it once the source sync succeeds.'
+  notice.value = requiresSource
+    ? editor.value?.id
+      ? '已保存编排。请打开该流水线的源码节点重新同步。|Pipeline saved. Reopen Sources to retry sync.'
+      : '已保存编排，源码同步成功后即可运行。|Pipeline saved. Run it once the source sync succeeds.'
     : '已保存流水线。后续构建使用新配置。|Pipeline saved. New builds will use this configuration.'
   if (!selectedID.value) query.value = ''
   void leaveEditor(true)

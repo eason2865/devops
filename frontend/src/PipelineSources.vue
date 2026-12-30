@@ -33,6 +33,7 @@ type Directory = {
   binding_sha: string
   source_required?: boolean
   source_pending?: boolean
+  source_aliases?: string[]
   source_error?: string
   source_request?: SourceSelection
 }
@@ -45,7 +46,12 @@ type Draft = {
   loading: boolean
 }
 const props = defineProps<{ project: Project; pipeline?: Pipeline; vertical?: boolean }>()
-const emit = defineEmits<{ aliases: [names: string[]]; synced: []; editing: [open: boolean] }>()
+const emit = defineEmits<{
+  aliases: [names: string[]]
+  synced: []
+  checkout: [state: 'pending' | 'failed']
+  editing: [open: boolean]
+}>()
 const source = defineModel<SourceSelection>('source')
 const canManage = computed(
   () => permits(props.project, 'project.manage') && !props.pipeline?.archived,
@@ -85,7 +91,12 @@ const error = ref('')
 const drafts = ref<Draft[]>([])
 const reverting = ref(false)
 const get = (id: string) => rows.value.find((r) => r.id === id)
-const aliases = computed(() => snapshot.value?.extra_sources?.map((r) => r.alias) ?? [])
+const requestedAliases = ref<string[]>([])
+const aliases = computed(() =>
+  required.value
+    ? requestedAliases.value
+    : (snapshot.value?.extra_sources?.map((r) => r.alias) ?? []),
+)
 watch(aliases, (names) => emit('aliases', names), { immediate: true })
 const revision = computed(() => {
   const commit = snapshot.value?.ref.replace(/^git@/, '').slice(0, 10)
@@ -107,6 +118,8 @@ async function refresh(info?: Directory) {
   const data = info ?? (await fetchDirectory())
   rows.value = data.items
   requested.value = data.source_request
+  requestedAliases.value =
+    data.source_aliases ?? data.source_request?.extra_sources?.map((r) => r.alias) ?? []
   required.value = !!data.source_required
   independent.value = !!data.binding
   const useProject = !creating && pid !== 'default' && !data.binding && !required.value
@@ -118,6 +131,7 @@ async function refresh(info?: Directory) {
     fallback.value = options.sources[0]
   }
   if (required.value) {
+    emit('checkout', data.source_pending === false ? 'failed' : 'pending')
     if (data.source_pending) {
       waiting.value = true
       submitted.value = requested.value
@@ -306,6 +320,7 @@ async function save() {
       bindingSHA.value,
     )
     submitted.value = choice
+    if (required.value) emit('checkout', 'pending')
     waiting.value = true
     schedulePoll()
   } catch (e) {
@@ -343,7 +358,7 @@ onBeforeUnmount(() => {
   >
     <span class="source-label"
       ><FolderGit2 />{{ label('源码|Sources') }}
-      <b>{{ snapshot ? 1 + aliases.length : 0 }}</b></span
+      <b>{{ snapshot || required ? 1 + aliases.length : 0 }}</b></span
     >
     <span class="source-name">
       <strong>{{ name }}</strong>

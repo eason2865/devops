@@ -177,18 +177,41 @@ watch(
   { flush: 'post' },
 )
 
-async function load() {
+// A retry can replace the run's entire log. Keep expanded output only for
+// completed stages whose latest snapshot still matches the displayed text.
+function mergeTails(items: StageLog[], previous: StageLog[]) {
+  const byStage = new Map(previous.map((item) => [item.stage, item]))
+  return items.map((item) => {
+    const prior = byStage.get(item.stage)
+    if (
+      item.extended &&
+      item.complete &&
+      prior?.complete &&
+      !prior.extended &&
+      prior.updated_at &&
+      prior.updated_at === item.updated_at &&
+      prior.content.length > item.content.length &&
+      prior.content.endsWith(item.content)
+    )
+      return prior
+    return item
+  })
+}
+
+async function load(full = false) {
   if (loading.value || controller.signal.aborted || props.paused) return
   window.clearTimeout(timer)
   loading.value = true
   try {
-    const suffix = retained.value ? '?view=retained' : ''
+    const suffix = full ? '?view=retained' : ''
     const result = await request<RunLogs>(props.path + '/runs/' + props.runId + '/logs' + suffix, {
       signal: controller.signal,
     })
     if (controller.signal.aborted) return
     const el = pane.value
     const follow = el ? el.scrollHeight - el.scrollTop - el.clientHeight <= 12 : true
+    if (!full && retained.value && log.value)
+      result.items = mergeTails(result.items, log.value.items)
     log.value = result
     retryDelay.value = 0
     error.value = ''
@@ -205,13 +228,14 @@ async function load() {
     loading.value = false
     const delay = error.value ? retryDelay.value : active.value ? 3 : 0
     if (delay && !controller.signal.aborted && !document.hidden && !props.paused) {
-      timer = window.setTimeout(load, delay * 1000)
+      const retryFull = full && !!error.value
+      timer = window.setTimeout(() => void load(retryFull), delay * 1000)
     }
   }
 }
 async function expand() {
   retained.value = true
-  await load()
+  await load(true)
   if (keyword.value) void reveal()
 }
 function visibilityChanged() {
@@ -320,7 +344,7 @@ onBeforeUnmount(() => {
           :disabled="loading"
           :title="t('runs.refresh')"
           :aria-label="t('runs.refresh')"
-          @click="load"
+          @click="load(retained)"
         >
           <RefreshCw />
         </button>

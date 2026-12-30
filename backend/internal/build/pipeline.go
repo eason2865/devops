@@ -510,11 +510,24 @@ func saveNamed(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 			strings.IndexFunc(name, unicode.IsControl) >= 0 || !in.valid(p) {
 			return nil, invalidPipeline()
 		}
-		// A new independent source is validated against resolved pins by queueRepository.
+		// A failed first checkout has no published snapshot. Allow edits to
+		// remove obsolete task references without inheriting project aliases.
+		// current() holds the shared binding lock against retry and publication.
+		extras := source.extras
 		if p.SourceRequired {
-			return nil, sourceRequired()
+			if err = checkSourceIdle(ctx, tx, id, pid); err != nil {
+				return nil, err
+			}
+			var requested []sourceRevision
+			err = tx.QueryRow(ctx, `SELECT source_request->'extra_sources' FROM named_pipeline
+                WHERE project_id=$1 AND id=$2 AND NOT archived AND source_request IS NOT NULL`, id, pid).Scan(&requested)
+			if err != nil {
+				return nil, err
+			}
+			extras = requested
 		}
-		if selection == nil && !in.TaskOptions.available(source.extras) {
+		// New independent sources are checked against resolved pins by queueRepository.
+		if selection == nil && !in.TaskOptions.available(extras) {
 			return nil, missingAlias()
 		}
 		if err = in.checkVariables(ctx, tx, id); err != nil {

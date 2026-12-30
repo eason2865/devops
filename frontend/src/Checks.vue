@@ -130,8 +130,12 @@ function reset() {
   busy.value = false
   submit = mutation()
 }
+watch(search, () => {
+  checks.reset()
+  void checks.load()
+})
 watch(
-  [path, canRun, pipelineId, search, () => props.project.permissions.join()],
+  [path, canRun, pipelineId, () => props.project.permissions.join()],
   () => {
     reset()
     void checks.load()
@@ -190,6 +194,13 @@ onBeforeUnmount(reset)
     }}
     ·
     {{ result(passed(receipt)) }}
+    <button
+      v-if="search && !loading && !rows.some((row) => row.id === receipt?.id)"
+      class="text"
+      @click="query = ''"
+    >
+      {{ t('projects.clear') }}
+    </button>
   </p>
   <p v-if="error" class="error" role="alert">
     {{ translateError(error) }}
