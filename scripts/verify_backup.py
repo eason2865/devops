@@ -302,6 +302,7 @@ def restore_database(directory, delivery):
             SELECT 'production_claims', count(*) FROM production_claim;
             SELECT 'test_reports', count(*) FROM build_test_report;
             SELECT 'coverage_reports', count(*) FROM build_coverage_report;
+            SELECT 'resource_probes', count(*) FROM resource_probe;
             SET LOCAL ROLE devops_worker;
             SELECT 'builds', count(*) FROM build_run;
             SELECT 'repositories', count(*) FROM project_repository;

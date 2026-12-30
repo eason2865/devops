@@ -10,6 +10,7 @@ A project can have multiple CI and CD pipelines. **CI defines the build, CD orde
 | --- | --- |
 | Build | Select Git repositories, arrange sequential and parallel tasks, inspect stage status, logs and artifacts |
 | Release | Verify artifacts, register image digests, request and review releases, track deployment and rollback results |
+| Inspect infrastructure | [Probe a Kubernetes cluster or Linux VM](backend/api/README.md#resource-probes), check node readiness and capacity, investigate connection errors |
 | Troubleshoot | Check 24-hour build results and queue depth, inspect Pods by service or node, and review warning events |
 | Manage access | Assign project roles, configure variables, manage personal access tokens and OpenAPI rules, and search the audit log |
 
@@ -28,7 +29,7 @@ flowchart TB
     UI["Browser · Vue console"] -->|/api/| Web["Nginx gateway"]
     Client["API clients · PAT"] -->|/openapi/| Web
     Operator["Operator host"] -->|/openapi/| Web
-    Operator -->|Deploy or roll back| Target["Target environment"]
+    Operator -->|Probe, deploy or roll back| Target["Target environment"]
     Web --> API["Go API"]
     API <--> DB[("PostgreSQL")]
     Git["Optional Git connector"] <--> Worker["Go worker"]
@@ -193,7 +194,7 @@ Administrators can create users and rotate sign-in credentials. Resetting a cred
 
 ## Release and upgrades
 
-Use an annotated tag for a reproducible source version. Release 1.10.0 requires migrations 001–047. Migration 047 binds the approved Helm release, chart, version, image key and file digests to the production plan. Migration 046 records the rollout strategy on production pipelines, releases and claims. Existing production records use canary. Migration 045 adds optional [task coverage gates](backend/api/README.md#task-coverage-gates). Migration 044 stores per-task test results. Drain active builds and apply the new grants before rolling out the Job image and Worker together. Migration 043 stores one-off source selections and prevents their promotion. Upgrade the Job image and Worker before enabling task inputs in the API and console. Migration 039 stores CI branches and their run snapshots. Migration 040 adds environment categories, ordered CD stages and release path snapshots. Migration 041 records initial source requests for named pipelines. Migration 042 retains longer task logs for on-demand retrieval. Production requires Kubernetes. Reconfigure any incompatible CD pipelines before releasing.
+Use an annotated tag for a reproducible source version. Release 1.11.0 requires migrations 001–048. Migration 048 stores the latest operator probe for each resource. Starting the collector is optional. Migration 047 binds the approved Helm release, chart, version, image key and file digests to the production plan. Migration 046 records the rollout strategy on production pipelines, releases and claims. Existing production records use canary. Migration 045 adds optional [task coverage gates](backend/api/README.md#task-coverage-gates). Migration 044 stores per-task test results. Drain active builds and apply the new grants before rolling out the Job image and Worker together. Migration 043 stores one-off source selections and prevents their promotion. Upgrade the Job image and Worker before enabling task inputs in the API and console. Migration 039 stores CI branches and their run snapshots. Migration 040 adds environment categories, ordered CD stages and release path snapshots. Migration 041 records initial source requests for named pipelines. Migration 042 retains longer task logs for on-demand retrieval. Production requires Kubernetes. Reconfigure any incompatible CD pipelines before releasing.
 
 Pause repository syncs and production releases during the upgrade. Update the console, all API replicas, worker, build Job toolchain, optional Git connector and production drivers together. Back up each operator’s production claim journal. Before upgrading, [rehearse a database restore](docs/operations.zh-CN.md#验证备份) and review the [migration notes](docs/migrations.zh-CN.md). On Docker Desktop, [back up delivery data](docs/operations.zh-CN.md#同时备份交付文件) with `python3 scripts/backup.py --include-delivery`. Back up secrets, images and external storage separately.
 

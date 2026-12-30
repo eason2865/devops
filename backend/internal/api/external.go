@@ -28,6 +28,9 @@ func external(r *http.Request, m *http.ServeMux) *http.Request {
 			valid = read
 		} else {
 			switch parts[2] {
+			case "resources":
+				// Expose the operator probe only, never inventory or credential management.
+				valid = len(parts) == 5 && parts[4] == "probe" && (read || r.Method == "POST")
 			case "git", "environments", "test_reports", "coverage_reports":
 				valid = read
 			case "pipelines", "cd_pipelines":

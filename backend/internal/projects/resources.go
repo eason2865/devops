@@ -21,6 +21,8 @@ func registerInventory(m *http.ServeMux) {
 	api.Handle(m, "GET /api/projects/{id}/resources", resources)
 	api.Handle(m, "POST /api/projects/{id}/resources", resources)
 	api.Handle(m, "PATCH /api/projects/{id}/resources/{resource_id}", resources)
+	api.Handle(m, "GET /api/projects/{id}/resources/{resource_id}/probe", resourceProbe)
+	api.Handle(m, "POST /api/projects/{id}/resources/{resource_id}/probe", resourceProbe)
 	api.Handle(m, "GET /api/projects/{id}/environments", environments)
 	api.Handle(m, "POST /api/projects/{id}/environments", environments)
 	api.Handle(m, "PATCH /api/projects/{id}/environments/{environment_id}", environments)
@@ -57,23 +59,25 @@ func (v edit) valid(id string) bool {
 		((id == "" && v.Version == "") || (id != "" && positive(v.Version) > 0))
 }
 
-func inventoryAccess(r *http.Request, tx pgx.Tx, a api.Actor) error {
-	if r.Method != "GET" {
-		return api.Require(r, tx, a, "project.manage")
+// Release viewers may choose a target but do not automatically gain access to telemetry.
+func inventoryAccess(r *http.Request, tx pgx.Tx, a api.Actor) (showProbes bool, err error) {
+	if r.Method != "GET" && r.Method != "HEAD" {
+		return false, api.Require(r, tx, a, "project.manage")
 	}
 	grants, err := api.ProjectGrants(r.Context(), tx, positive(r.PathValue("id")), a.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return api.Fail(404, "not_found", "项目不存在或不可见")
+		return false, api.Fail(404, "not_found", "项目不存在或不可见")
 	}
 	if err != nil {
-		return err
+		return false, err
 	}
-	for _, g := range []string{"project.manage", "release.view", "deployments.view"} {
-		if slices.Contains(grants, g) {
-			return nil
-		}
+	if slices.Contains(grants, "project.manage") || slices.Contains(grants, "deployments.view") {
+		return true, nil
 	}
-	return api.Fail(403, "forbidden", "当前账号没有操作权限。")
+	if slices.Contains(grants, "release.view") {
+		return false, nil
+	}
+	return false, api.Fail(403, "forbidden", "当前账号没有操作权限。")
 }
 func inventoryResult(id string, err error) (any, error) {
 	var pg *pgconn.PgError
@@ -83,16 +87,20 @@ func inventoryResult(id string, err error) (any, error) {
 	return map[string]string{"id": id}, err
 }
 func resources(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
-	if err := inventoryAccess(r, tx, a); err != nil {
+	showProbes, err := inventoryAccess(r, tx, a)
+	if err != nil {
 		return nil, err
 	}
 	ctx, project, id := r.Context(), r.PathValue("id"), r.PathValue("resource_id")
-	if r.Method == "GET" {
-		rows, err := tx.Query(ctx, "SELECT id::text,name,kind,address,version::text,enabled,api_server AS server,ca_sha256 AS ca FROM project_resource WHERE project_id=$1 ORDER BY id DESC", project)
+	if r.Method == "GET" || r.Method == "HEAD" {
+		rows, err := tx.Query(ctx, `SELECT r.id::text,r.name,r.kind,r.address,r.version::text,r.enabled,
+ r.api_server AS server,r.ca_sha256 AS ca,`+probeSummarySQL+` AS probe
+ FROM project_resource r `+probeJoinSQL+` AND $2
+ WHERE r.project_id=$1 ORDER BY r.id DESC`, project, showProbes)
 		if err != nil {
 			return nil, err
 		}
-		list, err := pgx.CollectRows(rows, pgx.RowToStructByNameLax[inventoryRow])
+		list, err := pgx.CollectRows(rows, pgx.RowToStructByNameLax[resourceListRow])
 		return api.Page(list, ""), err
 	}
 	var in struct {
@@ -132,7 +140,7 @@ func resources(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	if used && !*in.Enabled {
 		return nil, api.Fail(409, "resource_used", "请先停用引用此资源的环境")
 	}
-	err := tx.QueryRow(ctx, `UPDATE project_resource SET name=$3,enabled=$4,version=version+1,
+	err = tx.QueryRow(ctx, `UPDATE project_resource SET name=$3,enabled=$4,version=version+1,
  sealed_config=coalesce(nullif($8,''),sealed_config),api_server=coalesce(nullif($9,''),api_server),ca_sha256=coalesce(nullif($10,''),ca_sha256)
  WHERE project_id=$1 AND id=$2 AND version=$5 AND kind=$6 AND address=$7
  AND ($8='' OR (api_server=$9 AND ca_sha256=$10) OR (sealed_config IS NULL AND NOT $11))
@@ -169,11 +177,11 @@ func environmentCategory(value *string, target string) (string, bool) {
 }
 
 func environments(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
-	if err := inventoryAccess(r, tx, a); err != nil {
+	if _, err := inventoryAccess(r, tx, a); err != nil {
 		return nil, err
 	}
 	ctx, project, id := r.Context(), r.PathValue("id"), r.PathValue("environment_id")
-	if r.Method == "GET" {
+	if r.Method == "GET" || r.Method == "HEAD" {
 		rows, err := tx.Query(ctx, `SELECT e.id::text,e.name,res.kind,res.address,e.version::text,e.enabled,e.resource_id::text AS resourceid,
  res.name AS resourcename,res.api_server AS server,res.ca_sha256 AS ca,e.target,coalesce(nullif(e.category,''),e.target) AS category,e.namespace,
  `+delivery.EnvironmentModeSQL+` AS deliverymode

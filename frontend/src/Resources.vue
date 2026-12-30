@@ -7,22 +7,23 @@ import { computed, ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { Plus, Pencil, RefreshCw, Search, Server, Network, ChevronRight } from '@lucide/vue'
 import { page, mutation, explain, permits, type Project, ApiError } from './api'
 import { label } from './navigation'
-import { t, translateError } from './i18n'
+import { locale, t, translateError } from './i18n'
 import KubeContext from './KubeContext.vue'
 import Modal from './Modal.vue'
 import CellText from './CellText.vue'
 import EnvironmentReceipt from './EnvironmentReceipt.vue'
+import ResourceProbe from './ResourceProbe.vue'
+import {
+  type ProbeResource,
+  probeLabels,
+  probeState,
+  probeText,
+  useProbeExpiry,
+} from './resourceProbe'
 defineOptions({ inheritAttrs: false })
 const props = defineProps<{ project: Project; tool: string }>()
-interface Entry {
-  api_server?: string
-  ca_sha256?: string
-  id: string
+interface Entry extends ProbeResource {
   name: string
-  kind: 'kubernetes' | 'vm'
-  version: string
-  address: string
-  enabled: boolean
   resource_id?: string
   resource_name?: string
   target?: string
@@ -42,7 +43,10 @@ const title = computed(() =>
 )
 const base = '/projects/' + props.project.id
 const url = base + (env ? '/environments' : '/resources')
-const writable = permits(props.project, 'project.manage')
+const writable = computed(() => permits(props.project, 'project.manage'))
+const canObserve = computed(() => writable.value || permits(props.project, 'deployments.view'))
+const hasProbes = computed(() => !env && canObserve.value)
+const updateProbe = useProbeExpiry()
 const createLabel = computed(() =>
   label(
     env ? '新建环境|New environment' : kind === 'vm' ? '登记虚拟机|Add VM' : '登记集群|Add cluster',
@@ -53,6 +57,7 @@ const entries = ref<Entry[]>([]),
   draft = ref<Entry>()
 const keyword = useListValue<string>('keyword', ''),
   state = useListValue<string>('state', ''),
+  probeFilter = useListValue<string>('probe', ''),
   busy = ref(false),
   saving = ref(false),
   error = ref(''),
@@ -121,11 +126,23 @@ const targetName = (e: Entry) =>
 const assigned = (e: Entry) => (env ? [e] : links.value.filter((x) => x.resource_id === e.id))
 // Project runtime data is scoped to the console cluster. A namespace or
 // context name alone cannot link those observations to a registered resource.
+const activeResource = computed(() => {
+  const row = entries.value.find((entry) => entry.id === expanded.value)
+  if (!row || !canObserve.value) return
+  if (!env) return row
+  return resources.value.find(
+    (r) =>
+      r.id === row.resource_id &&
+      r.kind === row.kind &&
+      r.address === row.address &&
+      r.api_server === row.api_server &&
+      r.ca_sha256 === row.ca_sha256,
+  )
+})
 const observedEnvironments = computed(() => {
   const row = entries.value.find((entry) => entry.id === expanded.value)
-  if (!row || !permits(props.project, 'deployments.view')) return []
-  const resource = env ? resources.value.find((r) => r.id === row.resource_id) : row
-  if (!resource) return []
+  const resource = activeResource.value
+  if (!row || !resource || !permits(props.project, 'deployments.view')) return []
   return assigned(row).filter(
     (e) =>
       e.resource_id === resource.id &&
@@ -139,7 +156,7 @@ const disabledResource = (e: Entry) =>
   env && resources.value.some((r) => r.id === e.resource_id && !r.enabled)
 const requiresResource = computed(() => env && !resources.value.some((r) => r.enabled))
 const full = computed(() => (env ? entries.value : resources.value).length >= 100)
-const filters = [keyword, state, targetFilter, categoryFilter]
+const filters = [keyword, state, targetFilter, categoryFilter, probeFilter]
 watch(filters, () => {
   expanded.value = ''
 })
@@ -159,6 +176,7 @@ const filtered = computed(() =>
   entries.value.filter(
     (e) =>
       (!state.value || String(e.enabled) === state.value) &&
+      (!hasProbes.value || !probeFilter.value || probeState(e) === probeFilter.value) &&
       matchesAssignment(e) &&
       [
         e.name,
@@ -206,6 +224,7 @@ async function load() {
     ])
     entries.value = data.items.filter((item) => env || item.kind === kind)
     resources.value = env ? options.items : data.items
+    for (const resource of resources.value) updateProbe(resource, resource.probe)
     links.value = env ? data.items : options.items
   } catch (e) {
     if (!abort.signal.aborted) error.value = explain(e)
@@ -379,7 +398,7 @@ async function save() {
       </button>
     </div>
   </div>
-  <div class="record-filters inventory-filters">
+  <div class="record-filters inventory-filters" :class="{ monitored: hasProbes }">
     <label
       ><Search /><input
         type="search"
@@ -407,10 +426,21 @@ async function save() {
       <option value="staging">{{ label('非生产|Non-production') }}</option>
       <option v-if="!env" value="none">{{ label('未关联|Unassigned') }}</option>
     </select>
-    <select v-searchable v-model="state" :aria-label="label('状态|Status')">
-      <option value="">{{ label('全部状态|All statuses') }}</option>
+    <select v-searchable v-model="state" :aria-label="label('配置状态|Configuration status')">
+      <option value="">{{ label('全部配置状态|All configurations') }}</option>
       <option value="true">{{ label('启用|Enabled') }}</option>
       <option value="false">{{ label('停用|Disabled') }}</option>
+    </select>
+    <select
+      v-if="hasProbes"
+      v-searchable
+      v-model="probeFilter"
+      :aria-label="label('探测状态|Probe status')"
+    >
+      <option value="">{{ label('全部探测状态|All probes') }}</option>
+      <option v-for="(text, status) in probeLabels" :key="status" :value="status">
+        {{ label(text) }}
+      </option>
     </select>
   </div>
   <p v-if="error" role="alert" class="error">{{ translateError(error) }}</p>
@@ -430,7 +460,11 @@ async function save() {
       <RouterLink :to="base + '/clusters'">Kubernetes</RouterLink> ·
       <RouterLink :to="base + '/vms'">VM</RouterLink>
     </p>
-    <section v-if="filtered.length" class="card records-list inventory">
+    <section
+      v-if="filtered.length"
+      class="card records-list inventory"
+      :class="{ monitored: hasProbes }"
+    >
       <div class="record labels">
         <span>{{ label('名称|Name') }}</span>
         <span>{{
@@ -443,6 +477,7 @@ async function save() {
           )
         }}</span>
         <span>{{ label(env ? '环境类型|Environment type' : '关联环境|Environments') }}</span>
+        <span v-if="hasProbes">{{ label('最近探测|Last probe') }}</span>
         <span>{{ label('配置状态|Configuration') }}</span>
         <span v-if="writable">{{ t('workspace.actions') }}</span>
       </div>
@@ -491,12 +526,35 @@ async function save() {
             />
             <small v-else>{{ label('未关联环境|Unassigned') }}</small>
           </div>
+          <div v-if="hasProbes" class="probe-cell" :data-label="label('最近探测|Last probe')">
+            <span :class="probeState(r)">{{ probeText(r) }}</span>
+            <span
+              v-if="r.enabled && r.probe?.node_count != null"
+              :title="label('就绪节点 / 总数|Ready nodes / total')"
+            >
+              · {{ r.probe.ready_count }}/{{ r.probe.node_count }}</span
+            >
+            <time
+              v-if="r.enabled && r.probe"
+              :datetime="r.probe.observed_at"
+              :title="new Date(r.probe.observed_at).toLocaleString(locale)"
+            >
+              {{
+                new Date(r.probe.observed_at).toLocaleString(locale, {
+                  month: 'short',
+                  day: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  hour12: false,
+                })
+              }}
+            </time>
+          </div>
           <div class="configuration">
             <span :class="['badge', r.enabled ? 'succeeded' : 'canceled']">{{
               label(r.enabled ? '已启用|Enabled' : '已停用|Disabled')
             }}</span>
-            <small v-if="!env">{{ label('连接未探测|Not probed') }}</small>
-            <small v-else-if="r.target === 'production' && r.kind === 'vm'" class="danger">{{
+            <small v-if="r.target === 'production' && r.kind === 'vm'" class="danger">{{
               label('不支持生产发布|Production unsupported')
             }}</small>
             <small v-else-if="disabledResource(r)" class="danger">{{
@@ -508,6 +566,13 @@ async function save() {
           </button>
         </div>
         <section v-if="expanded === r.id" class="resource-details">
+          <ResourceProbe
+            v-if="activeResource"
+            :resource="activeResource"
+            :project-id="project.id"
+            :manage="writable"
+            @snapshot="activeResource && updateProbe(activeResource, $event)"
+          />
           <div>
             <small>{{ label('名称|Name') }}</small><strong>{{ r.name }}</strong> · v{{ r.version }}
           </div>
@@ -515,14 +580,6 @@ async function save() {
             <small>{{
               label(r.kind === 'vm' ? '主机地址|Host address' : '集群上下文|Context')
             }}</small><code>{{ r.address }}</code>
-          </div>
-          <div>
-            <small>{{ label('连接状态|Connectivity') }}</small>
-            {{
-              label(
-                '未探测。部署回执仅反映当时的操作结果。|Not probed. Reports show past operations only.',
-              )
-            }}
           </div>
           <div>
             <small>{{ label('部署凭据|Deployment credentials') }}</small>
@@ -796,6 +853,33 @@ async function save() {
 .inventory:has(.readonly) {
   --columns: 1.25fr 1.55fr 1fr minmax(104px, 0.8fr);
 }
+.inventory.monitored {
+  --fields: 1.25fr 1.45fr 1fr minmax(130px, 1.05fr) minmax(90px, 0.75fr);
+  --columns: var(--fields) 66px;
+}
+.inventory.monitored:has(.readonly) {
+  --columns: var(--fields);
+}
+.probe-cell {
+  color: var(--muted);
+  font-size: 12px;
+}
+.probe-cell time {
+  display: block;
+  font-size: inherit;
+}
+.probe-cell .ok {
+  color: var(--link);
+}
+.probe-cell .failed,
+.probe-cell .degraded {
+  color: light-dark(#a31b32, #ffabb6);
+  background: none;
+  font-weight: 600;
+}
+.probe-cell .stale {
+  color: light-dark(#8d500d, #ffcd86);
+}
 .inventory-bar,
 .inventory-bar .actions {
   flex-wrap: nowrap;
@@ -810,6 +894,26 @@ async function save() {
 }
 .form-hint {
   margin-top: 12px;
+}
+@media (max-width: 1200px) {
+  .inventory-filters.monitored {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+  .inventory-filters.monitored label {
+    max-width: none;
+    grid-column: 1/-1;
+  }
+  .inventory-filters.monitored select {
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+  }
+}
+@media (max-width: 680px) {
+  .inventory-filters.monitored {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 @media (max-width: 480px) {
   .inventory-bar .primary span {
@@ -900,6 +1004,16 @@ small {
   .inventory .edit {
     grid-column: 2;
     grid-row: 3;
+  }
+  .probe-cell {
+    grid-column: 1/-1;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .probe-cell::before {
+    content: attr(data-label);
   }
   .resource-details {
     grid-template-columns: 1fr;

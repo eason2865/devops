@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DevOps Kubernetes API",
-    "version": "1.10.0",
+    "version": "1.11.0",
     "description": "通过 Kubernetes 的 web 服务访问控制台 API，默认使用 kubectl port-forward 转发至回环地址。独立集群使用 HTTPS 域名和 __Secure-devops 会话 Cookie。所有写请求使用 X-Requested-With，除会话登录和退出外，写请求都需提供幂等键。请求体最大 64 KiB。错误结构描述 Go API 响应，网关拦截请求时可能直接返回非 JSON 内容。"
   },
   "servers": [
@@ -5627,7 +5627,8 @@
           "500": {
             "$ref": "#/components/responses/Error500"
           }
-        }
+        },
+        "description": "拥有 project.manage 或 deployments.view 时附当前已启用资源的探测摘要。首次上报前、修改资源后或仅有 release.view 时省略 probe。"
       },
       "post": {
         "operationId": "createResource",
@@ -5883,6 +5884,163 @@
                   "version"
                 ],
                 "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{id}/resources/{resource_id}/probe": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        },
+        {
+          "name": "resource_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Id"
+          }
+        }
+      ],
+      "get": {
+        "tags": [
+          "Projects"
+        ],
+        "operationId": "getResourceProbe",
+        "summary": "读取登记信息与最近一次资源探测详情",
+        "description": "会话需要 project.manage 或 deployments.view。个人令牌需要 project.manage 和对应 OpenAPI 白名单。读取不会连接目标。",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/ProbeTarget"
+                    }
+                  },
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Projects"
+        ],
+        "operationId": "reportResourceProbe",
+        "summary": "上报一次资源探测结果",
+        "description": "需要 project.manage，个人令牌还须匹配 OpenAPI 白名单。停用或版本不符返回 409 resource_conflict，时间早于 120 秒、晚于服务器时间或未严格递增返回 409 stale_probe，非法格式返回 422 invalid_probe。",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Fetch"
+          },
+          {
+            "$ref": "#/components/parameters/Key"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewResourceProbe"
+              }
+            }
+          }
+        },
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "201": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "$ref": "#/components/schemas/Id"
+                        }
+                      },
+                      "required": [
+                        "id"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "additionalProperties": false
+                }
               }
             }
           }
@@ -11232,6 +11390,9 @@
           "ca_sha256": {
             "type": "string",
             "pattern": "^[a-f0-9]{64}$"
+          },
+          "probe": {
+            "$ref": "#/components/schemas/ProbeSummary"
           }
         },
         "required": [
@@ -12267,6 +12428,399 @@
           "chart_digest",
           "values_digest"
         ]
+      },
+      "ProbeError": {
+        "type": "string",
+        "enum": [
+          "timeout",
+          "unreachable",
+          "permission_denied",
+          "identity_mismatch",
+          "invalid_response",
+          "tool_unavailable",
+          "too_many_nodes"
+        ]
+      },
+      "ProbeNode": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "description": "集群内唯一的节点 DNS 子域名，每段不超过 63 个字符。"
+          },
+          "ready": {
+            "type": "string",
+            "enum": [
+              "true",
+              "false",
+              "unknown"
+            ]
+          },
+          "unschedulable": {
+            "type": "boolean"
+          },
+          "pressure": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "memory",
+                "disk",
+                "pid",
+                "network"
+              ]
+            },
+            "maxItems": 4,
+            "uniqueItems": true
+          },
+          "os": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_/.+():,\\[\\] -]*$",
+            "description": "不含首尾空格。"
+          },
+          "arch": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]{1,32}$"
+          },
+          "kubelet": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.+-]{1,128}$"
+          },
+          "cpu_millis": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1048576000
+          },
+          "memory_mib": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1099511627776
+          }
+        },
+        "required": [
+          "name",
+          "ready",
+          "unschedulable",
+          "pressure",
+          "os",
+          "arch",
+          "kubelet",
+          "cpu_millis",
+          "memory_mib"
+        ],
+        "additionalProperties": false,
+        "description": "读取节点 Ready、调度及压力条件。CPU 和内存为可分配量。"
+      },
+      "KubernetesProbe": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.+-]{1,128}$"
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProbeNode"
+            },
+            "maxItems": 80
+          }
+        },
+        "required": [
+          "version",
+          "nodes"
+        ],
+        "additionalProperties": false
+      },
+      "VMProbe": {
+        "type": "object",
+        "properties": {
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "os": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_/.+():,\\[\\] -]*$",
+            "description": "不含首尾空格。"
+          },
+          "arch": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]{1,32}$"
+          },
+          "kernel": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.+-]{1,128}$"
+          },
+          "cpus": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1048576
+          },
+          "memory_mib": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1099511627776
+          },
+          "disk_total_mib": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 1099511627776
+          },
+          "disk_free_mib": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1099511627776
+          }
+        },
+        "required": [
+          "port",
+          "os",
+          "arch",
+          "kernel",
+          "cpus",
+          "memory_mib",
+          "disk_total_mib",
+          "disk_free_mib"
+        ],
+        "additionalProperties": false,
+        "description": "磁盘为根分区，可用量不得超过总量。"
+      },
+      "NewResourceProbe": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "Z$"
+          },
+          "error": {
+            "$ref": "#/components/schemas/ProbeError"
+          },
+          "kubernetes": {
+            "$ref": "#/components/schemas/KubernetesProbe"
+          },
+          "vm": {
+            "$ref": "#/components/schemas/VMProbe"
+          }
+        },
+        "required": [
+          "version",
+          "observed_at"
+        ],
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "required": [
+              "kubernetes"
+            ]
+          },
+          {
+            "required": [
+              "vm"
+            ]
+          }
+        ],
+        "description": "使用探测前 GET 返回的 version 和 server_time 作为版本与 observed_at。只提交资源对应的结果或一个错误码。"
+      },
+      "ProbeSummary": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "degraded",
+              "failed",
+              "stale"
+            ]
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "Z$"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "Z$"
+          },
+          "server_time": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "Z$"
+          },
+          "reporter_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "node_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 80
+          },
+          "ready_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 80
+          },
+          "error": {
+            "$ref": "#/components/schemas/ProbeError"
+          }
+        },
+        "required": [
+          "status",
+          "observed_at",
+          "expires_at",
+          "server_time",
+          "reporter_id"
+        ],
+        "additionalProperties": false,
+        "description": "最近一次上报。5 分钟过期。没有节点、节点未就绪、禁止调度或有压力时标为 degraded。"
+      },
+      "ResourceProbe": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "degraded",
+              "failed",
+              "stale"
+            ]
+          },
+          "observed_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "Z$"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "Z$"
+          },
+          "server_time": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "Z$"
+          },
+          "reporter_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "node_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 80
+          },
+          "ready_count": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 80
+          },
+          "error": {
+            "$ref": "#/components/schemas/ProbeError"
+          },
+          "kubernetes": {
+            "$ref": "#/components/schemas/KubernetesProbe"
+          },
+          "vm": {
+            "$ref": "#/components/schemas/VMProbe"
+          }
+        },
+        "required": [
+          "status",
+          "observed_at",
+          "expires_at",
+          "server_time",
+          "reporter_id"
+        ],
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "error"
+            ]
+          },
+          {
+            "required": [
+              "kubernetes"
+            ]
+          },
+          {
+            "required": [
+              "vm"
+            ]
+          }
+        ]
+      },
+      "ProbeTarget": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "kind": {
+            "enum": [
+              "kubernetes",
+              "vm"
+            ]
+          },
+          "address": {
+            "type": "string",
+            "description": "Kubernetes 使用部署端已配置的上下文名称，VM 使用主机地址。禁止传入 Kubeconfig 原文或凭据。"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "version": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "api_server": {
+            "type": "string",
+            "format": "uri",
+            "description": "加密凭据对应的 Kubernetes HTTPS 地址。"
+          },
+          "ca_sha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "server_time": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "Z$"
+          },
+          "probe": {
+            "$ref": "#/components/schemas/ResourceProbe"
+          }
+        },
+        "required": [
+          "project_id",
+          "id",
+          "kind",
+          "address",
+          "enabled",
+          "version",
+          "server_time"
+        ],
+        "additionalProperties": false
       }
     }
   }

@@ -44,7 +44,7 @@ Send `POST /api/projects/{id}/runs` with the saved `template_ref`, `source_ref`,
 
 The response pins the chosen commits. A pending run with `runtime_sources` and an empty `sha` is waiting for the connector. Poll using the run ID. Search by branch or tag using `q`. If a ref moved, probe again and confirm a new selection. A failed fetch never falls back to the saved sources. One-off runs cannot be rerun, registered as deployment images or released. To promote a change, sync the reviewed refs to the binding and run a regular build.
 
-Before enabling this flow, drain builds and apply migrations through 047 with updated grants. Upgrade the Job image, Worker and Git connector, then all API replicas and the UI. Never leave an older Worker consuming this queue. Allow for source archives on the delivery volume. When enabled, stack bundle retention reserves separate slots for regular and one-off builds.
+Before enabling this flow, drain builds and apply migrations through 048 with updated grants. Upgrade the Job image, Worker and Git connector, then all API replicas and the UI. Never leave an older Worker consuming this queue. Allow for source archives on the delivery volume. When enabled, stack bundle retention reserves separate slots for regular and one-off builds.
 
 ## Pipelines and sources
 
@@ -86,7 +86,7 @@ Read `GET /openapi/projects/{id}/coverage_reports` with `checks.view`. Migration
 
 ### Upgrading report collection
 
-Drain builds and apply migrations through 047 with updated grants. Deploy matching Job and Worker images, then update all API replicas and the console. Verify both report types with a new run. Earlier runs keep their original results without backfilling. A database backup includes both report tables and the restore check prints their counts. Before reverting to a version without coverage support, remove coverage settings from active pipelines and drain builds. Avoid rerunning builds with a saved coverage gate on older versions.
+Drain builds and apply migrations through 048 with updated grants. Deploy matching Job and Worker images, then update all API replicas and the console. Verify both report types with a new run. Earlier runs keep their original results without backfilling. A database backup includes both report tables and the restore check prints their counts. Before reverting to a version without coverage support, remove coverage settings from active pipelines and drain builds. Avoid rerunning builds with a saved coverage gate on older versions.
 
 ### Select a pipeline and run it
 
@@ -199,9 +199,55 @@ The final `environment_id` is required. Up to 99 distinct staging environments m
 
 The `delivery_mode` on an environment or CD pipeline describes the required artifact. For a `stack` or `site` path, filter eligible builds with `runs?view=release&delivery_mode=site` or `delivery_mode=stack`. Production-only paths use `image`. An `unsupported` path is unavailable. Production requires Kubernetes and all non-production stages must accept the same artifact type. Incompatible configurations return `422 unsupported_deployment`. These checks do not test connectivity.
 
+### Resource probes
+
+The [operator probe](../../scripts/resource_probe.py) reads one registered cluster or Linux VM per invocation. The API never connects to an address supplied by a browser. Reports describe the operator's view of the target and do not authorize deployments.
+
+1. Apply migration 048 and its grants. Open **Resources → Clusters** or **Virtual machines**, expand a row and check its project, ID, address and current version. Members with `project.manage` or `deployments.view` see summaries and can request details. A member with only `release.view` sees the inventory without probe data.
+2. Allow GET and POST on the exact path, such as `/openapi/projects/1/resources/2/probe`. Both bearer operations require `project.manage`. Existing deny rules take precedence. Migration 048 adds no allow rule. Use an account with minimal project access. The token inherits the account's other grants. Rules are global. These operator endpoints are excluded from the MCP tool export.
+3. Create one private operator inventory outside the repository. The JSON, token and SSH files should be regular files owned by the operator with mode `0600`. Review changes before updating the local version. The probe refuses disabled or mismatched targets.
+
+For Kubernetes, use a trusted local kubectl context with HTTPS verification, GET on `/version` and list access to Nodes. Proxy URLs, TLS name overrides and skipped verification are rejected. If registration pins an API URL and CA digest, the local settings must match. The operator uses local credentials only. Node names and conditions are visible across the entire target cluster to authorized project readers.
+
+```json
+{
+  "project_id": "1",
+  "resource_id": "2",
+  "version": "1",
+  "kind": "kubernetes",
+  "address": "delivery"
+}
+```
+
+For Linux, use a hostname or IPv4 address, a non-root SSH login and absolute SSH file paths containing only ASCII letters, digits, dots, underscores, hyphens and slashes. Verify the host key independently before populating known_hosts. Use `[host]:port` for a nonstandard port. The operator uses the specified key without agent forwarding or interactive login. The fixed read-only query needs a POSIX shell, id, uname, awk, df and /proc. It reports OS, architecture, kernel, logical CPUs, total memory and free and total space on the root filesystem.
+
+```json
+{
+  "project_id": "1",
+  "resource_id": "3",
+  "version": "1",
+  "kind": "vm",
+  "address": "web.example.org",
+  "user": "operator",
+  "port": 22,
+  "known_hosts": "/private/known_hosts",
+  "identity_file": "/private/id_ed25519"
+}
+```
+
+Run from the repository root with Python 3.10 or newer, using the forwarded web port (`DEVOPS_PORT` defaults to 18180) or the installed `DEVOPS_CLUSTER_CONFIG` profile. For continuous updates, schedule the command on the operator host every two minutes without overlapping runs.
+
+```sh
+python3 scripts/resource_probe.py /private/probe.json < /private/probe.pat
+```
+
+Exit 0 means data was reported. Inspect the node list for readiness, scheduling and pressure issues. CPU and memory are allocatable quantities. Exit 1 means a failure code was reported. Verify target identity or permissions before retrying. Exit 2 means the operation was refused or the submission could not be confirmed. Check the inventory, account, rule, network and audit log. Re-run to take a new sample.
+
+The collector uses the GET response's `server_time` as POST `observed_at`. Use a new idempotency key per sample. Samples must be no more than 120 seconds old, no later than server time and newer than the stored sample. Requests over 64 KiB or more than 80 nodes cause the collector to report `too_many_nodes` instead of a partial result. The API keeps one observation per resource. Editing the registration invalidates the previous result. Refresh the resource list to fetch new observations. A result expires after five minutes and remains visible as historical data. Stop scheduled probes when disabling a resource.
+
 ### Production rollout strategy
 
-Apply migration 047 and upgrade all API replicas, Worker, console and operator scripts before enabling Helm upgrades. Pause production writes during the upgrade and reload open console tabs afterwards. Existing production records and the default pipeline use `canary`. Keep the original operator file unchanged for retries and rollbacks.
+Apply migrations through 048 and upgrade all API replicas, Worker, console and operator scripts before enabling Helm upgrades. Pause production writes during the upgrade and reload open console tabs afterwards. Existing production records and the default pipeline use `canary`. Keep the original operator file unchanged for retries and rollbacks.
 
 Set `rollout_strategy` on a named CD pipeline ending in Kubernetes production. Omitting it on create selects `canary`. When editing an existing production pipeline, omission preserves the strategy. A strategy change creates a new CD revision. Repeat earlier promotions or obtain a permit for that revision.
 
@@ -283,4 +329,4 @@ Operator-authorized external images are available only for a named CD pipeline w
 
 ### Deployment credentials
 
-Remote Git management and project variable editing require a console session. Cluster inventory and service telemetry are console-only. By default, Kubeconfig imports retain only the context name. The console can also use the project's `resources/kubeconfig_key` public key to encrypt selected credentials before upload. Only an authorized operator with an approved production release can fetch the encrypted payload from `GET /openapi/projects/{id}/releases/{release_id}/kubeconfig/download`. The private key stays on the deployment host. This download is excluded from the MCP export.
+Remote Git management and project variable editing require a console session. Listing and editing resources and viewing service telemetry require a console session. The [probe endpoint](#resource-probes) also allows a project manager PAT to read one registered target and report a result. By default, Kubeconfig imports retain only the context name. The console can also use the project's `resources/kubeconfig_key` public key to encrypt selected credentials before upload. Only an authorized operator with an approved production release can fetch the encrypted payload from `GET /openapi/projects/{id}/releases/{release_id}/kubeconfig/download`. The private key stays on the deployment host. This download is excluded from the MCP export.
