@@ -55,6 +55,7 @@ export interface Member {
   version: string
 }
 export interface TaskOptions {
+  inputs?: string[]
   source_alias?: string
   path?: string
   name: string
@@ -71,6 +72,7 @@ export interface BuildOptions {
   sources: { name: string; ref: string; sha: string; extra_sources?: SourceRevision[] }[]
 }
 export interface Run {
+  snapshot_unavailable?: boolean
   branches?: string[][][]
   extra_sources?: SourceRevision[]
   task_options?: Record<string, TaskOptions>

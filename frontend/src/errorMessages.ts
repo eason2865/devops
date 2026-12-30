@@ -17,6 +17,8 @@ export const errorMessages: Record<string, string> = {
   接口不存在: 'Endpoint not found.',
   该接口不允许令牌访问: 'This endpoint does not allow token authentication.',
   当前开发者权限或项目绑定已失效: 'The project binding or build permission has changed.',
+  '流水线快照已失效，请检查配置后重新构建':
+    'The saved pipeline is invalid. Check the configuration and start a new build.',
   '请输入 1 至 64 个字符的用户名称': 'Enter a name of 1 to 64 characters.',
   该用户名称已被使用: 'This user name is already in use.',
   只能重置已启用的托管用户凭据: 'Only active managed accounts can be reset.',

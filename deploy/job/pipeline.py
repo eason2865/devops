@@ -108,6 +108,29 @@ def execution_plan(job, stages):
     return plan
 
 
+def validate_inputs(plan, options):
+    # Each phase starts at a barrier. A task can read earlier phases and
+    # earlier nodes in its own branch, never another concurrent branch.
+    producers = set(SCRIPTS) | TASKS['archive']
+    consumers = producers | set(TESTS)
+    finished = set()
+    for phase in plan:
+        for branch in phase:
+            ready = finished.copy()
+            for task in branch:
+                kind = task.partition('.')[0]
+                inputs = options.get(task, {}).get('inputs', [])
+                require(isinstance(inputs, list) and len(inputs) <= 8
+                        and all(isinstance(ref, str) and ref in ready for ref in inputs)
+                        and len(set(inputs)) == len(inputs),
+                        f'{task}: expected up to eight distinct upstream script outputs')
+                require(not inputs or kind in consumers, f'{task}: task cannot consume outputs')
+                if kind in producers:
+                    ready.add(task)
+        finished.update(task for branch in phase for task in branch
+                        if task.partition('.')[0] in producers)
+
+
 def validate_tasks(job):
     """Check the exact Worker snapshot before using any task ID as a pathname."""
     kind = job.get('kind')
@@ -132,7 +155,7 @@ def validate_tasks(job):
         validate_target(task, item, job.get('extra_sources', []))
         if task not in options:
             continue
-        require(item.keys() - {'source_alias', 'path'} == {'name', 'timeout_seconds', 'parameters'},
+        require(item.keys() - {'source_alias', 'path', 'inputs'} == {'name', 'timeout_seconds', 'parameters'},
                 'Invalid task option fields')
         require(single_line(item['name'], 64) and item['name'].strip(), 'Invalid task name')
         timeout = item['timeout_seconds']
@@ -143,6 +166,7 @@ def validate_tasks(job):
             require(isinstance(key, str) and re.fullmatch('CI_[A-Z][A-Z0-9_]{0,31}', key)
                     and not SENSITIVE_TASK_KEY.search(key) and single_line(value, 256),
                     'Expected single-line non-secret CI_ parameters')
+    validate_inputs(plan, options)
     # Go's encoding/json escapes <, > and & to six-byte Unicode sequences.
     encoded = json.dumps(options, ensure_ascii=False, separators=(',', ':')).encode()
     size = len(encoded) + 5 * sum(encoded.count(c) for c in b'<>&')

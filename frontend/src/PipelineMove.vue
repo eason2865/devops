@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import type { TaskOptions } from './api'
+import { inputConflict } from './taskArtifacts'
 import { label } from './navigation'
 import Modal from './Modal.vue'
 import { placeTask, type Column, type Position } from './pipelineTasks'
@@ -19,7 +20,7 @@ const choices = computed(() => {
   const choices: { position: Position; title: string }[] = []
   function include(position: Position, title: string) {
     const next = placeTask(props.kind, props.columns, props.task, position)
-    if (!next) return
+    if (!next || inputConflict(next, props.options)) return
     const signature = JSON.stringify(next)
     if (seen.has(signature)) return
     seen.add(signature)

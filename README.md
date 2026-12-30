@@ -70,7 +70,7 @@ Each run pins the Git commits, source archive digest and pipeline version. A sav
 | Site (`site`) | Test, build and verify a single-page site | ZIP containing `index.html` |
 | [Archive CI](docs/archive.zh-CN.md) (`archive`) | Combine Shell, Python and Node.js scripts, Go and Node.js tests, and file checks | ZIP with a run receipt or a single file, for verification and download only |
 
-All three templates support the six reusable tasks listed under Archive CI. Each reusable task runs on its own copy of the selected repository. See [pipeline configuration](docs/pipeline.zh-CN.md) and [Job execution](docs/jobs.zh-CN.md).
+All three templates support the six reusable tasks listed under Archive CI. Each reusable task runs on its own copy of the selected repository. A script can [pass a file to downstream tasks](backend/api/README.md#pass-files-between-tasks) in the same branch or in later stages, including tasks from another repository. Each consumer gets a private copy. See [pipeline configuration](docs/pipeline.zh-CN.md) and [Job execution](docs/jobs.zh-CN.md).
 
 ## Production CD workflow
 
@@ -173,7 +173,7 @@ Administrators can create users and rotate sign-in credentials. Resetting a cred
 
 ## Release and upgrades
 
-Use an annotated tag for a reproducible source version. Release 1.4.1 requires migrations 001–042. Migration 039 stores CI branches and their run snapshots. Migration 040 adds environment categories, ordered CD stages and release path snapshots. Migration 041 records initial source requests for named pipelines. Migration 042 retains longer task logs for on-demand retrieval. Production requires Kubernetes. Reconfigure any incompatible CD pipelines before releasing.
+Use an annotated tag for a reproducible source version. Release 1.5.0 requires migrations 001–042. Upgrade the Job image and Worker before enabling task inputs in the API and console. Migration 039 stores CI branches and their run snapshots. Migration 040 adds environment categories, ordered CD stages and release path snapshots. Migration 041 records initial source requests for named pipelines. Migration 042 retains longer task logs for on-demand retrieval. Production requires Kubernetes. Reconfigure any incompatible CD pipelines before releasing.
 
 Pause repository syncs and production releases during the upgrade. Update the console, all API replicas, worker, build Job toolchain, optional Git connector and production drivers together. Back up each operator’s production claim journal. Before upgrading, [rehearse a database restore](docs/operations.zh-CN.md#验证备份) and review the [migration notes](docs/migrations.zh-CN.md). On Docker Desktop, [back up delivery data](docs/operations.zh-CN.md#同时备份交付文件) with `python3 scripts/backup.py --include-delivery`. Back up secrets, images and external storage separately.
 

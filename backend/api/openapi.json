@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DevOps Kubernetes API",
-    "version": "1.4.1",
+    "version": "1.5.0",
     "description": "通过 Kubernetes 的 web 服务访问控制台 API，默认使用 kubectl port-forward 转发至回环地址。独立集群使用 HTTPS 域名和 __Secure-devops 会话 Cookie。所有写请求使用 X-Requested-With，除会话登录和退出外，写请求都需提供幂等键。请求体最大 64 KiB。错误结构描述 Go API 响应，网关拦截请求时可能直接返回非 JSON 内容。"
   },
   "servers": [
@@ -8255,6 +8255,10 @@
           },
           "variables_version": {
             "$ref": "#/components/schemas/PipelineVersion"
+          },
+          "snapshot_unavailable": {
+            "type": "boolean",
+            "description": "为 true 时原始编排快照已损坏或无法解析，禁止重跑。分组、附加仓库、状态和配置使用空集合。其余记录及日志仍可查询。"
           }
         },
         "additionalProperties": false
@@ -10232,6 +10236,53 @@
                 ]
               ]
             ]
+          },
+          {
+            "name": "Package and verify",
+            "kind": "archive",
+            "stages": [
+              "shell",
+              "python",
+              "build"
+            ],
+            "branches": [
+              [
+                [
+                  "shell",
+                  "python"
+                ]
+              ],
+              [
+                [
+                  "build"
+                ]
+              ]
+            ],
+            "task_options": {
+              "shell": {
+                "name": "Package",
+                "path": "ci/package.sh",
+                "timeout_seconds": 120,
+                "parameters": {}
+              },
+              "python": {
+                "name": "Verify",
+                "path": "ci/verify.py",
+                "inputs": [
+                  "shell"
+                ],
+                "timeout_seconds": 60,
+                "parameters": {}
+              },
+              "build": {
+                "name": "Archive",
+                "inputs": [
+                  "shell"
+                ],
+                "timeout_seconds": 60,
+                "parameters": {}
+              }
+            }
           }
         ]
       },
@@ -10835,7 +10886,7 @@
           "type": "string",
           "pattern": "^(verify|contract|guards|backend|frontend|unit|bundle|browser|build|test|shell|python|node|files|gotest|nodetest)(\\.(?:[2-9]|[1-9][0-9]))?$"
         },
-        "description": "按 stages 中的任务实例 ID 配置名称、超时和非敏感参数。禁止填写凭据和任意命令。shell、python、node、files 必须配置 path。gotest、nodetest 可省略配置，默认在主仓库根目录执行。模板内置任务不接受非空 path 或 source_alias。",
+        "description": "按 stages 中的任务实例 ID 配置上游产物、名称、超时和非敏感参数。禁止填写凭据和任意命令。shell、python、node、files 必须配置 path。gotest、nodetest 可省略配置，默认在主仓库根目录执行。模板内置任务不接受非空 path 或 source_alias。",
         "additionalProperties": {
           "type": "object",
           "additionalProperties": false,
@@ -10884,6 +10935,16 @@
               "not": {
                 "pattern": "(^|/)(\\.|\\.\\.|\\.sources)(/|$)"
               }
+            },
+            "inputs": {
+              "type": "array",
+              "maxItems": 8,
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^(shell|python|node|build|test)(\\.(?:[2-9]|[1-9][0-9]))?$"
+              },
+              "description": "引用前序阶段或本阶段同分支上游脚本的完整任务 ID。仅 shell、python、node、gotest、nodetest 和 Archive CI 的 build、test 接受输入。省略或空数组表示无输入。每个上游任务写入一个非空普通文件到 $DEVOPS_ARTIFACT，最大 8 MiB，主归档文件仍限 1 MiB。通过 $DEVOPS_INPUT_DIR/<任务 ID> 读取独立副本。"
             }
           }
         },
@@ -10937,6 +10998,13 @@
                   },
                   "source_alias": {
                     "const": ""
+                  }
+                }
+              },
+              "^(verify|contract|guards|backend|frontend|unit|bundle|browser|files)(?:\\.|$)": {
+                "properties": {
+                  "inputs": {
+                    "maxItems": 0
                   }
                 }
               }

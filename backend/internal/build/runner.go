@@ -46,6 +46,24 @@ type assignment struct {
 	TaskOptions     taskOptions      `json:"task_options,omitempty"`
 }
 
+// CLI claims and Kubernetes Jobs use the same wire format. Execution
+// reports use the original template kind, without protocol markers.
+func (a assignment) forExecutor() assignment {
+	a.Kind, _, _ = strings.Cut(a.Kind, "+")
+	// Older Job images must reject unknown execution semantics before
+	// starting tasks, even when they silently ignore new JSON fields.
+	if len(a.Branches) > 0 {
+		a.Kind += "+branches"
+	}
+	for _, task := range a.TaskOptions {
+		if len(task.Inputs) > 0 {
+			a.Kind += "+inputs"
+			break
+		}
+	}
+	return a
+}
+
 type result struct {
 	jobKey
 	Attempt  int    `json:"attempt"`
@@ -106,7 +124,7 @@ func Command(ctx context.Context, db *pgxpool.Pool, cmd string, in io.Reader, ou
 		if err != nil {
 			return err
 		}
-		response = job
+		response = job.forExecutor()
 	case "finish":
 		var r result
 		if err := readCommand(in, &r); err != nil {
@@ -216,6 +234,10 @@ func reserveCapacity(ctx context.Context, tx pgx.Tx) error {
 
 const pendingCriteria = `status='pending' AND template_ref IN ` + supportedTemplatesSQL + ` AND created_at>now()-interval '20 minutes'`
 
+// The terminal state has already been committed. Dispatch may continue with
+// the next pending run without spending a slot on this one.
+var errRejectedRun = errors.New("queued run rejected")
+
 var errQueueEmpty = errors.New("no available queued builds")
 
 // Pick the oldest available row while holding the capacity lock. A cancel
@@ -279,24 +301,18 @@ func transitionRun(ctx context.Context, db *pgxpool.Pool, requested *jobKey, r *
 		if err != nil {
 			return err
 		}
-		if !src.bound() {
-			return errors.New("project has no local binding")
-		}
 		var actual binding
 		var author int64
 		var state string
 		var attempt int
 		var rerun bool
-		var stages []string
-		var opts taskOptions
-		var states map[string]string
+		var snapshot run
+		var raw storedSnapshot
 		var version int64
-		var groups [][]string
-		var branches branchPlan
 		var pid, name string
 		err = tx.QueryRow(ctx, `SELECT created_by,status,attempt,template_ref,source_ref,sha,extra_sources,rerun_of IS NOT NULL,stages,pipeline_version,stage_status,stage_groups,stage_branches,task_options,coalesce(pipeline_id::text,'default'),pipeline_name
             FROM build_run WHERE project_id=$1 AND id=$2 FOR UPDATE`, key.Project, key.Run).
-			Scan(&author, &state, &attempt, &actual.Template, &actual.Source, &actual.sha, &actual.extras, &rerun, &stages, &version, &states, &groups, &branches, &opts, &pid, &name)
+			Scan(&author, &state, &attempt, &actual.Template, &actual.Source, &actual.sha, &raw.extras, &rerun, &snapshot.Stages, &version, &raw.states, &raw.groups, &raw.branches, &raw.options, &pid, &name)
 		if err != nil {
 			return err
 		}
@@ -305,34 +321,31 @@ func transitionRun(ctx context.Context, db *pgxpool.Pool, requested *jobKey, r *
 			return err
 		}
 		src = src.forPipeline(pid, actual.Template)
-		if (r == nil && state != "pending") || (r != nil && (state != "running" || attempt != r.Attempt)) ||
-			defaultPipeline(actual.Template).Kind == "unbound" {
+		if (r == nil && state != "pending") || (r != nil && (state != "running" || attempt != r.Attempt)) {
 			return errors.New("job is unavailable or attempt changed")
 		}
+		if !raw.load(&snapshot) || !defaultPipeline(actual.Template).accepts(snapshot.Stages) {
+			rejected = errRejectedRun
+			_, err = tx.Exec(ctx, `UPDATE build_run SET status='failed', reason='流水线快照已失效，请检查配置后重新构建', lease_until=NULL WHERE id=$1`, key.Run)
+			return err
+		}
+		actual.extras = snapshot.Extras
 		access, err := membership(ctx, tx, key.Project, author)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
-		if !access.canDispatch(rerun) || actual.input != src.input || actual.sha != src.sha || !slices.Equal(actual.extras, src.extras) {
-			rejected = errors.New("developer access revoked or snapshot changed")
+		// An independent pipeline may be the project's only source. If no
+		// binding survives, fail the stale row instead of blocking the queue.
+		if !access.canDispatch(rerun) || !src.bound() || actual.input != src.input || actual.sha != src.sha || !slices.Equal(actual.extras, src.extras) {
+			rejected = errRejectedRun
 			_, err = tx.Exec(ctx, `UPDATE build_run SET status='failed',reason='当前开发者权限或项目绑定已失效',lease_until=NULL,
                 stage_status=coalesce((SELECT jsonb_object_agg(key,CASE WHEN value='running' THEN 'canceled' ELSE value END)
                     FROM jsonb_each_text(stage_status)),'{}'::jsonb) WHERE id=$1`, key.Run)
 			return err
 		}
 		if r == nil {
-			if len(groups) == 0 {
-				groups = serial(stages)
-			}
-			if !opts.valid(stages) || !opts.available(src.extras) || !defaultPipeline(src.Template).validPlan(stages, groups, branches) {
-				// A stored plan may no longer be valid after an upgrade. Leaving
-				// it pending would block every subsequent claim until queue expiry.
-				rejected = errors.New("invalid pipeline snapshot")
-				_, err = tx.Exec(ctx, `UPDATE build_run SET status='failed',reason='流水线快照已失效，请检查配置后重新构建' WHERE id=$1`, key.Run)
-				return err
-			}
 			a = assignment{
-				jobKey: key, Stages: stages, Groups: groups, Branches: branches, TaskOptions: opts,
+				jobKey: key, Stages: snapshot.Stages, Groups: snapshot.Groups, Branches: snapshot.Branches, TaskOptions: snapshot.TaskOptions,
 				PipelineVersion: version, PipelineID: pid, PipelineName: name,
 				Kind:   strings.TrimSuffix(strings.TrimPrefix(src.Template, "local-"), "@1"),
 				Commit: strings.TrimPrefix(src.Source, "git@"), SHA: src.sha, Extras: src.extras,
@@ -341,14 +354,15 @@ func transitionRun(ctx context.Context, db *pgxpool.Pool, requested *jobKey, r *
                 WHERE id=$1 AND created_at>clock_timestamp()-interval '20 minutes' RETURNING attempt`, key.Run).Scan(&a.Attempt)
 		}
 		status, sha := "failed", ""
-		for _, stage := range stages {
+		states := snapshot.StageStatus
+		for _, stage := range snapshot.Stages {
 			if r.Reason == "" && states[stage] != "succeeded" {
 				return errors.New("pipeline incomplete")
 			}
 		}
 		// Legacy Jobs omit both fixed phases. New Jobs enter archive before
 		// uploading, and succeed there only once the Worker validates the output.
-		if r.Reason == "" && (states["prepare"] != "" || len(branches) > 0) {
+		if r.Reason == "" && (states["prepare"] != "" || len(snapshot.Branches) > 0) {
 			if states["prepare"] != "succeeded" || states["archive"] != "running" {
 				return errors.New("incomplete packaging")
 			}

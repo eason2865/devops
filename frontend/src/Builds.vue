@@ -214,30 +214,43 @@ async function applyAction() {
     busy.value = false
   }
 }
-async function choose(preferred = pipelineId.value || 'default') {
+function buildOptions(id: string) {
+  return request<BuildOptions>(
+    path + '/build_options' + (id === 'default' ? '' : '?pipeline_id=' + encodeURIComponent(id)),
+    { signal: controller.signal },
+  )
+}
+async function choose(preferred = pipelineId.value, refreshList = true) {
   if (!canStart.value || busy.value) return
   receipt.value = undefined
   open.value = true
   busy.value = true
   formError.value = ''
   options.value = undefined
-  selectedPipeline.value = preferred
+  template.value = source.value = ''
+  selectedPipeline.value = preferred || 'default'
   try {
-    const [result, list] = await Promise.all([
-      request<BuildOptions>(
-        path +
-          '/build_options' +
-          (preferred === 'default' ? '' : '?pipeline_id=' + encodeURIComponent(preferred)),
-        { signal: controller.signal },
-      ),
-      page<Pipeline>(path + '/pipelines', '', controller.signal),
-    ])
-    pipelines.value = list.items.filter((item) => !item.archived && item.kind !== 'unbound')
+    if (refreshList) {
+      pipelines.value = []
+      const list = await page<Pipeline>(path + '/pipelines', '', controller.signal)
+      pipelines.value = list.items.filter((item) => !item.archived && item.kind !== 'unbound')
+    }
+    // An unbound project can still have independently pinned pipelines. Never
+    // substitute another CI for an explicit selection or a historical link.
+    if (!preferred && !selected.value && pipelines.value.length) {
+      const first = pipelines.value.find((item) => !item.source_required) ?? pipelines.value[0]
+      selectedPipeline.value = first.id
+    }
+    if (!selected.value) return
+    const result = await buildOptions(selectedPipeline.value)
     options.value = result
     template.value = result.templates[0]?.ref ?? ''
     source.value = result.sources[0]?.ref ?? ''
   } catch (err) {
-    formError.value = explain(err)
+    // The selected CI may have been archived after the directory was read.
+    if (err instanceof ApiError && err.code === 'pipeline_unavailable')
+      pipelines.value = pipelines.value.filter((item) => item.id !== selectedPipeline.value)
+    else formError.value = explain(err)
   } finally {
     busy.value = false
   }
@@ -393,7 +406,10 @@ onBeforeUnmount(() => {
               <CellText v-if="r.rerun_of" :text="t('runs.parent', { id: r.rerun_of })" />
             </span>
           </span>
-          <StageStatus :run="r" compact />
+          <small v-if="r.snapshot_unavailable" class="compact">
+            {{ label('编排快照不可用|Snapshot unavailable') }}
+          </small>
+          <StageStatus v-else :run="r" compact />
           <time :datetime="r.created_at">
             <span>{{ new Date(r.created_at).toLocaleDateString(locale) }}</span>
             <span>{{
@@ -409,6 +425,7 @@ onBeforeUnmount(() => {
         <StageStatus
           v-if="
             expanded.has(r.id) &&
+            !r.snapshot_unavailable &&
             (r.stages?.length ||
               r.groups?.length ||
               r.stage_status?.prepare ||
@@ -421,6 +438,16 @@ onBeforeUnmount(() => {
           @logs="showLog(r, $event)"
         />
         <dl>
+          <template v-if="r.snapshot_unavailable">
+            <dt>{{ label('编排快照|Pipeline snapshot') }}</dt>
+            <dd>
+              {{
+                label(
+                  '无法读取阶段配置和进度。可查看运行日志，本次构建无法重跑。|Stage configuration and progress are unavailable. You can view logs, but this build cannot be rerun.',
+                )
+              }}
+            </dd>
+          </template>
           <dt>{{ t('runs.source') }}</dt>
           <dd>
             <code>{{ r.source_ref }}</code>
@@ -583,7 +610,7 @@ onBeforeUnmount(() => {
     @close="open = false"
   >
     <form @submit.prevent="run">
-      <p v-if="selected?.source_required" class="error" role="alert">
+      <p v-if="selected?.source_required && options && !selectedSource" class="error" role="alert">
         {{
           label(
             '独立源码尚未同步成功，请检查仓库和提交。|Independent sources are not ready. Check the repository and commit.',
@@ -593,13 +620,19 @@ onBeforeUnmount(() => {
           label('查看流水线|View pipeline')
         }}</RouterLink>
       </p>
-      <p v-else-if="options && (!template || !source)" class="error" role="alert">
+      <p
+        v-else-if="
+          !busy && !formError && (!pipelines.length || (options && (!template || !source)))
+        "
+        class="error"
+        role="alert"
+      >
         {{ t('runs.noOptions') }}
       </p>
       <fieldset
         v-if="
-          options &&
-          (pipelines.length > 1 || (pipelines.length && (!selected || (template && source))))
+          pipelines.length &&
+          ((!busy && !selected) || (options && (pipelines.length > 1 || (template && source))))
         "
         :disabled="busy"
       >
@@ -609,7 +642,7 @@ onBeforeUnmount(() => {
             v-searchable
             name="pipeline_id"
             v-model="selectedPipeline"
-            @change="choose(selectedPipeline)"
+            @change="choose(selectedPipeline, false)"
             required
           >
             <option v-if="!selected" :value="selectedPipeline" disabled>

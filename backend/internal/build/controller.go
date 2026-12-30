@@ -457,8 +457,12 @@ func (c *controller) reconcile(ctx context.Context) error {
 	}
 	// One Worker can fill both free slots. Every claim independently checks
 	// capacity, even when concurrent Workers observed this same snapshot.
-	for slot := active; slot < maxRunning; slot++ {
+	// Bound work per reconciliation even if many old snapshots are invalid.
+	for attempts := 0; active < maxRunning && attempts < maxRunning+8; attempts++ {
 		job, err := transitionRun(ctx, c.db, nil, nil, nil)
+		if errors.Is(err, errRejectedRun) {
+			continue
+		}
 		if errors.Is(err, errQueueEmpty) || errors.Is(err, errNoCapacity) {
 			return nil
 		}
@@ -468,6 +472,7 @@ func (c *controller) reconcile(ctx context.Context) error {
 		if err := c.dispatch(ctx, job); err != nil {
 			return err
 		}
+		active++
 	}
 	return nil
 }

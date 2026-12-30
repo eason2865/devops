@@ -5,6 +5,8 @@ import { label } from './navigation'
 import { stageName, taskName, taskType } from './stages'
 import { t } from './i18n'
 import RunLog from './RunLog.vue'
+import TaskArtifacts from './TaskArtifacts.vue'
+import { archiveProducer } from './taskArtifacts'
 
 const props = defineProps<{ run: Run; stage: string; path: string; pauseLogs?: boolean }>()
 const boundary = computed(() => props.stage === 'prepare' || props.stage === 'archive')
@@ -82,6 +84,14 @@ function displayValue(key: string, value: string) {
         </dd>
       </template>
     </dl>
+    <TaskArtifacts
+      v-if="!boundary"
+      :task="stage"
+      :options="run.task_options ?? {}"
+      :model-value="option?.inputs ?? []"
+      :archive-output="archiveProducer(stage, run.stages ?? run.groups?.flat() ?? [])"
+      readonly
+    />
     <div v-if="!boundary" class="parameters">
       <div class="title">
         <strong>{{ label('生效参数|Effective parameters') }}</strong>
@@ -150,6 +160,7 @@ dl {
   margin-top: 8px;
 }
 .config,
+.task-artifacts,
 .parameters {
   border-bottom: 1px solid var(--line);
   padding-bottom: 10px;

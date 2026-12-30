@@ -46,6 +46,8 @@ Pass `q=%2319` to match ID 19 exactly across pages. The ID refers to the build f
 
 For deployments, `environment_id` matches a release environment across its historical versions. The environment ID is scoped to the project.
 
+If a run has `snapshot_unavailable: true`, its stored plan could not be decoded or validated. Metadata and logs remain readable. Do not infer a serial plan from empty groups or reuse the cleared task options. The API disables reruns for this record.
+
 Run logs default to a 16 KiB tail for each task in the current attempt. When `extended` is true, request `GET /openapi/projects/{id}/runs/{run_id}/logs?view=retained` for up to 128 KiB per task. Check `truncated` for omitted earlier output and `complete` for final upload status. Existing logs keep their original limits.
 
 ### Select a pipeline and run it
@@ -99,6 +101,28 @@ Flattening each stage's branches in order must produce its `groups` entry. The s
 | `gotest`, `nodetest` | Optional directory, defaulting to the repository root |
 
 These six tasks accept `source_alias` to select a pinned auxiliary repository. Omit it for the primary repository. Use a relative path without `.`, `..` or `.sources` segments. The API rejects missing aliases with `409 source_alias_missing`. The built-in template tasks always use their predefined entry points.
+
+### Pass files between tasks
+
+Set `task_options[consumer].inputs` to a list of up to eight distinct producer IDs, including any suffix such as `shell.2`. Use an earlier stage or an earlier task on the same branch. An empty list or omitted field means no inputs. The API rejects references to parallel siblings, later tasks, duplicates and unavailable producers.
+
+```json
+{
+  "name": "Package and verify",
+  "kind": "archive",
+  "stages": ["shell", "python", "build"],
+  "branches": [[["shell", "python"]], [["build"]]],
+  "task_options": {
+    "shell": {"name": "Package", "path": "ci/package.sh", "timeout_seconds": 120, "parameters": {}},
+    "python": {"name": "Verify", "path": "ci/verify.py", "inputs": ["shell"], "timeout_seconds": 60, "parameters": {}},
+    "build": {"name": "Archive", "inputs": ["shell"], "timeout_seconds": 60, "parameters": {}}
+  }
+}
+```
+
+For this pipeline, `ci/package.sh` writes to `"$DEVOPS_ARTIFACT"`. After verification succeeds, `.devops/build.sh` can run `cp "$DEVOPS_INPUT_DIR/shell" "$DEVOPS_ARTIFACT"`. The two consumers receive separate copies of the same output. A consumer can run against a different pinned repository.
+
+Scripts (`shell`, `python`, `node`) and Archive CI tasks (`build`, `test`) can produce or consume files. Tests (`gotest`, `nodetest`) can consume them. A referenced producer must write a single nonempty regular file of up to 8 MiB. The primary Archive CI output still has a 1 MiB limit. Missing or invalid files fail the producer. Intermediate files last for the current Job attempt only. The build record stores the dependency IDs. Reruns regenerate the files.
 
 Archive CI reports include `format: binary`. Check `digest_ok` and `archive_ok` for those reports. The ZIP contains a single `artifact.bin` and is excluded from release candidates. With only the tasks listed above, the file contains a JSON task summary. Use the built-in `build` or `test` task for a repository-produced binary.
 

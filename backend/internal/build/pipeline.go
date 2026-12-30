@@ -67,8 +67,47 @@ type taskOption struct {
 	Parameters  map[string]string `json:"parameters"`
 	SourceAlias string            `json:"source_alias,omitempty"`
 	Path        string            `json:"path,omitempty"`
+	Inputs      taskInputs        `json:"inputs,omitempty"`
 }
 type taskOptions map[string]taskOption
+type taskInputs []string
+
+func (inputs *taskInputs) UnmarshalJSON(raw []byte) error {
+	var ids []string
+	if err := json.Unmarshal(raw, &ids); err != nil || ids == nil {
+		return errors.New("inputs must be an array of task IDs")
+	}
+	*inputs = ids
+	return nil
+}
+
+func artifactProducer(id string) bool {
+	base, _, _ := strings.Cut(id, ".")
+	switch base {
+	case "shell", "python", "node", "build", "test":
+		return true
+	}
+	return false
+}
+
+// Only preceding stages and earlier tasks on this branch have completed.
+// The flattened task order also contains peers that may still be running.
+func (inputs taskInputs) valid(consumer string, preceding, upstream []string) bool {
+	if len(inputs) == 0 {
+		return true
+	}
+	base, _, _ := strings.Cut(consumer, ".")
+	if len(inputs) > 8 || !artifactProducer(consumer) && base != "gotest" && base != "nodetest" {
+		return false
+	}
+	for i, producer := range inputs {
+		if !artifactProducer(producer) || slices.Contains(inputs[:i], producer) ||
+			!slices.Contains(preceding, producer) && !slices.Contains(upstream, producer) {
+			return false
+		}
+	}
+	return true
+}
 
 var parameterName = regexp.MustCompile(`^CI_[A-Z][A-Z0-9_]{0,31}$`)
 var sensitiveName = regexp.MustCompile(`PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|PRIVATE_KEY|API_KEY`)
@@ -182,8 +221,14 @@ func (b branchPlan) hasChain() bool {
 	return false
 }
 
-func (p pipeline) validPlan(stages []string, groups [][]string, plan branchPlan) bool {
-	if !p.accepts(stages) || len(plan) != 0 && len(plan) != len(groups) {
+func (p pipeline) validPlan(stages []string, groups [][]string, plan branchPlan, opts taskOptions) bool {
+	return p.accepts(stages) && plan.matches(stages, groups, opts)
+}
+
+// History can contain tasks such as api and worker from earlier toolchains.
+// Display valid graphs even when the current template cannot run them.
+func (plan branchPlan) matches(stages []string, groups [][]string, opts taskOptions) bool {
+	if !opts.valid(stages) || len(plan) != 0 && len(plan) != len(groups) {
 		return false
 	}
 	i := 0
@@ -203,7 +248,10 @@ func (p pipeline) validPlan(stages []string, groups [][]string, plan branchPlan)
 				return false
 			}
 			related := false
-			for _, id := range chain {
+			for j, id := range chain {
+				if !opts[id].Inputs.valid(id, stages[:i], chain[:j]) {
+					return false
+				}
 				base, _, _ := strings.Cut(id, ".")
 				usesBundle = usesBundle || base == "bundle"
 				checksPage = checksPage || base == "browser"
@@ -296,7 +344,7 @@ func (o *order) valid(p pipeline) bool {
 	if o.TaskOptions == nil {
 		o.TaskOptions = taskOptions{}
 	}
-	if !o.TaskOptions.valid(o.Stages) || o.Branches != nil && len(o.Branches) == 0 {
+	if o.Branches != nil && len(o.Branches) == 0 {
 		return false
 	}
 	if o.Groups == nil {
@@ -321,7 +369,7 @@ func (o *order) valid(p pipeline) bool {
 		}
 		o.GroupNames[i] = strings.TrimSpace(name)
 	}
-	if !p.validPlan(o.Stages, o.Groups, o.Branches) {
+	if !p.validPlan(o.Stages, o.Groups, o.Branches, o.TaskOptions) {
 		return false
 	}
 	if !o.Branches.hasChain() {

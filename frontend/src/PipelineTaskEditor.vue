@@ -3,6 +3,8 @@ import { computed, nextTick, ref } from 'vue'
 import { Plus, Trash2, X } from '@lucide/vue'
 import type { TaskOptions } from './api'
 import Modal from './Modal.vue'
+import TaskArtifacts from './TaskArtifacts.vue'
+import { maxInputs } from './taskArtifacts'
 import { label } from './navigation'
 import { tasks } from './pipelineTasks'
 import { atomicPaths, stageName, taskType, validTaskPath } from './stages'
@@ -10,6 +12,10 @@ import { atomicPaths, stageName, taskType, validTaskPath } from './stages'
 const props = defineProps<{
   task: string
   options?: TaskOptions
+  allOptions: Record<string, TaskOptions>
+  upstream: string[]
+  archiveOutput: boolean
+  removalBlock?: string
   readonly: boolean
   adding?: boolean
   aliases: string[]
@@ -21,6 +27,7 @@ const directory = rule === 'directory'
 const source = ref(props.options?.source_alias ?? '')
 const unavailable = computed(() => source.value && !props.aliases.includes(source.value))
 const path = ref(props.options?.path ?? '')
+const inputs = ref([...(props.options?.inputs ?? [])])
 const pathValid = computed(() => !rule || validTaskPath(type, path.value))
 const name = ref(props.options?.name ?? stageName(type))
 const timeout = ref<number | ''>(props.options?.timeout_seconds ?? 900)
@@ -66,6 +73,8 @@ const valid = computed(
     nameValid.value &&
     timeValid.value &&
     pathValid.value &&
+    inputs.value.length <= maxInputs &&
+    inputs.value.every((id, i, ids) => props.upstream.includes(id) && ids.indexOf(id) === i) &&
     !unavailable.value &&
     params.value.length <= 16 &&
     !issues.value.some(Boolean),
@@ -82,6 +91,7 @@ function apply() {
   emit('apply', {
     ...(rule && source.value ? { source_alias: source.value } : {}),
     ...(rule && path.value ? { path: path.value } : {}),
+    ...(inputs.value.length ? { inputs: inputs.value } : {}),
     name: name.value.trim(),
     timeout_seconds: Number(timeout.value),
     parameters: Object.fromEntries(params.value.map((row) => [row.key, row.value])),
@@ -215,6 +225,14 @@ function apply() {
           <small :class="{ danger: !timeValid }">{{
             label('请输入 1 至 900 的整数。|Enter a whole number from 1 to 900.')
           }}</small>
+          <TaskArtifacts
+            v-model="inputs"
+            :task
+            :options="allOptions"
+            :upstream
+            :archive-output
+            :readonly
+          />
           <div class="params-heading">
             <strong>{{ label('任务参数|Task parameters') }} · {{ params.length }}/16</strong>
             <button
@@ -269,10 +287,13 @@ function apply() {
           </div>
         </div>
       </div>
+      <small v-if="removalBlock && !adding && !readonly">{{ removalBlock }}</small>
       <div class="commands" v-if="!readonly">
         <button
           type="button"
           class="text danger remove-task"
+          :disabled="!!removalBlock"
+          :title="removalBlock"
           v-if="!adding"
           @click="$emit('remove')"
         >
@@ -346,7 +367,8 @@ code {
   gap: 8px;
   flex-wrap: wrap;
 }
-.params-heading {
+.params-heading,
+.task-artifacts {
   justify-content: space-between;
   margin: 16px 0 4px;
   border-top: 1px solid var(--line);

@@ -171,12 +171,7 @@ type object = map[string]any
 // The relay and build share loopback only. No PID namespace, storage,
 // credentials or ServiceAccount token is shared with the repository process.
 func manifest(a assignment, token, image string) object {
-	// Older Job images ignore new fields. Reject chains there before any task
-	// runs rather than accidentally treating every task in a stage as parallel.
-	if len(a.Branches) > 0 {
-		a.Kind += "+branches"
-	}
-	assignmentJSON, _ := json.Marshal(a)
+	assignmentJSON, _ := json.Marshal(a.forExecutor())
 	labels := map[string]string{"app": jobLabel, "project": strconv.FormatInt(a.Project, 10), "run": strconv.FormatInt(a.Run, 10), "attempt": strconv.Itoa(a.Attempt)}
 	container := func(name string, uid int) object {
 		env := []object{{"name": "ASSIGNMENT", "value": strings.ReplaceAll(string(assignmentJSON), "$", "$$")}}

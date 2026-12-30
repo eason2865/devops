@@ -45,46 +45,76 @@ type input struct {
 type run struct {
 	VariablesVersion int64 `json:"variables_version,string"`
 	input
-	Extras          []sourceRevision  `json:"extra_sources"`
-	ID              string            `json:"id"`
-	Status          string            `json:"status"`
-	SHA             string            `json:"sha"`
-	Digest          string            `json:"artifact_digest"`
-	Bundle          string            `json:"bundle_status"`
-	Check           string            `json:"check_status,omitempty"`
-	Reason          string            `json:"reason"`
-	Created         string            `json:"created_at"`
-	RerunOf         string            `json:"rerun_of"`
-	CanCancel       bool              `json:"can_cancel"`
-	CanRerun        bool              `json:"can_rerun"`
-	Stages          []string          `json:"stages"`
-	PipelineVersion int64             `json:"pipeline_version,string"`
-	StageStatus     map[string]string `json:"stage_status"`
-	PipelineID      string            `json:"pipeline_id"`
-	PipelineName    string            `json:"pipeline_name"`
-	Groups          [][]string        `json:"groups"`
-	Branches        branchPlan        `json:"branches,omitempty"`
-	GroupNames      []string          `json:"group_names"`
-	TaskOptions     taskOptions       `json:"task_options"`
-	author          int64
+	Extras              []sourceRevision  `json:"extra_sources"`
+	ID                  string            `json:"id"`
+	Status              string            `json:"status"`
+	SHA                 string            `json:"sha"`
+	Digest              string            `json:"artifact_digest"`
+	Bundle              string            `json:"bundle_status"`
+	Check               string            `json:"check_status,omitempty"`
+	Reason              string            `json:"reason"`
+	Created             string            `json:"created_at"`
+	RerunOf             string            `json:"rerun_of"`
+	CanCancel           bool              `json:"can_cancel"`
+	CanRerun            bool              `json:"can_rerun"`
+	Stages              []string          `json:"stages"`
+	PipelineVersion     int64             `json:"pipeline_version,string"`
+	StageStatus         map[string]string `json:"stage_status"`
+	PipelineID          string            `json:"pipeline_id"`
+	PipelineName        string            `json:"pipeline_name"`
+	Groups              [][]string        `json:"groups"`
+	Branches            branchPlan        `json:"branches,omitempty"`
+	GroupNames          []string          `json:"group_names"`
+	TaskOptions         taskOptions       `json:"task_options"`
+	SnapshotUnavailable bool              `json:"snapshot_unavailable,omitempty"`
+	author              int64
 }
 
 const columns = "id::text, status, template_ref, source_ref, sha, extra_sources, artifact_digest, coalesce(nullif(reason,''),rerun_reason), created_at, coalesce(rerun_of::text,''), created_by, stages, pipeline_version, stage_status,bundle_status,coalesce(pipeline_id::text,'default'),pipeline_name,stage_groups,group_names,task_options,variables_version,stage_branches"
 
-func (b binding) readRun(row pgx.Row, user int64, access grants) (run, error) {
-	var x run
-	var at time.Time
-	err := row.Scan(&x.ID, &x.Status, &x.Template, &x.Source, &x.SHA, &x.Extras, &x.Digest, &x.Reason, &at, &x.RerunOf, &x.author, &x.Stages, &x.PipelineVersion, &x.StageStatus, &x.Bundle, &x.PipelineID, &x.PipelineName, &x.Groups, &x.GroupNames, &x.TaskOptions, &x.VariablesVersion, &x.Branches)
+// Decode after Scan so invalid nested JSON in one old run cannot abort
+// a result set or keep the queue from advancing. Never infer missing links.
+type storedSnapshot struct {
+	extras, states, groups, branches, options json.RawMessage
+}
+
+func (s storedSnapshot) load(x *run) bool {
+	if json.Unmarshal(s.extras, &x.Extras) != nil || !validRevisions(x.Extras) ||
+		json.Unmarshal(s.states, &x.StageStatus) != nil ||
+		json.Unmarshal(s.groups, &x.Groups) != nil ||
+		json.Unmarshal(s.branches, &x.Branches) != nil ||
+		json.Unmarshal(s.options, &x.TaskOptions) != nil || !x.TaskOptions.available(x.Extras) {
+		return false
+	}
 	if len(x.Groups) == 0 {
 		x.Groups = serial(x.Stages)
 		x.GroupNames = make([]string, len(x.Groups))
 	}
+	return x.Branches.matches(x.Stages, x.Groups, x.TaskOptions)
+}
+
+func (b binding) readRun(row pgx.Row, user int64, access grants) (run, error) {
+	var x run
+	var at time.Time
+	var raw storedSnapshot
+	err := row.Scan(&x.ID, &x.Status, &x.Template, &x.Source, &x.SHA, &raw.extras, &x.Digest, &x.Reason, &at, &x.RerunOf, &x.author, &x.Stages, &x.PipelineVersion, &raw.states, &x.Bundle, &x.PipelineID, &x.PipelineName, &raw.groups, &x.GroupNames, &raw.options, &x.VariablesVersion, &raw.branches)
+	if err != nil {
+		return run{}, err
+	}
+	if !raw.load(&x) {
+		x.SnapshotUnavailable = true
+		x.Extras = []sourceRevision{}
+		x.StageStatus = map[string]string{}
+		x.Groups, x.GroupNames, x.Branches = [][]string{}, []string{}, nil
+		x.TaskOptions = taskOptions{}
+	}
 	b = b.forPipeline(x.PipelineID, x.Template)
 	x.CanCancel = access.canCancel() && user == x.author && (x.Status == "pending" || x.Status == "running")
 	x.CanRerun = access.canDispatch(true) && (x.Status == "succeeded" || x.Status == "failed" || x.Status == "canceled") &&
-		b.bound() && x.input == b.input && x.SHA == b.sha && slices.Equal(x.Extras, b.extras) && defaultPipeline(b.Template).validPlan(x.Stages, x.Groups, x.Branches)
+		b.bound() && x.input == b.input && x.SHA == b.sha && slices.Equal(x.Extras, b.extras) &&
+		!x.SnapshotUnavailable && defaultPipeline(b.Template).accepts(x.Stages)
 	x.Created = at.UTC().Format(time.RFC3339Nano)
-	return x, err
+	return x, nil
 }
 
 func authorize(r *http.Request, tx pgx.Tx, a api.Actor) (int64, grants, binding, error) {
@@ -233,6 +263,9 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 		if version != strconv.FormatInt(p.Version, 10) {
 			return nil, pipelineChanged()
 		}
+	}
+	if !p.validPlan(p.Stages, p.Groups, p.Branches, p.TaskOptions) {
+		return nil, invalidPipeline()
 	}
 	vars, err := readVariables(r.Context(), tx, id)
 	if err != nil {

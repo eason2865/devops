@@ -70,7 +70,7 @@ flowchart LR
 | Site（`site`） | 测试、构建并验证单页站点 | 包含 `index.html` 的 ZIP |
 | [自由编排](docs/archive.zh-CN.md)（`archive`） | 组合 Shell、Python、Node.js 脚本，Go 或 Node.js 测试及文件检查 | 包含执行回执或单个文件的 ZIP，仅供复检和下载 |
 
-三种模板均可添加上述六种通用任务。每个通用任务使用所选仓库的独立副本。详见[流水线编排](docs/pipeline.zh-CN.md)和[构建执行与排查](docs/jobs.zh-CN.md)。
+三种模板均可添加上述六种通用任务。每个通用任务使用所选仓库的独立副本。脚本可以将[输出文件传给下游任务](docs/pipeline.zh-CN.md#在任务之间传递文件)，同一分支和后续阶段均可跨仓库传递，每个下游任务收到独立副本。详见[流水线编排](docs/pipeline.zh-CN.md)和[构建执行与排查](docs/jobs.zh-CN.md)。
 
 ## CD 生产发布流程
 
@@ -173,7 +173,7 @@ python3 scripts/deliver.py 1 1 --rollback < "$PUBLISHER_TOKEN_FILE"
 
 ## 版本与升级
 
-使用附注标签固定发布版本。1.4.1 对应数据库迁移 001 至 042。迁移 039 保存 CI 分支和执行快照，040 增加环境分类、CD 阶段和发布路径快照。041 保存命名 CI 首次同步请求，042 为任务增加按需读取的扩展日志。生产环境仅支持 Kubernetes，已有不兼容的 CD 需要重新配置。
+使用附注标签固定发布版本。1.5.0 对应数据库迁移 001 至 042。启用任务产物传递前，请先升级 Job 镜像和 Worker，再更新 API 和控制台。迁移 039 保存 CI 分支和执行快照，040 增加环境分类、CD 阶段和发布路径快照。041 保存命名 CI 首次同步请求，042 为任务增加按需读取的扩展日志。生产环境仅支持 Kubernetes，已有不兼容的 CD 需要重新配置。
 
 升级期间暂停仓库同步和生产发布，统一更新控制台、全部 API 副本、Worker、构建 Job 镜像、已启用的 Git 连接器和操作机发布驱动。备份各操作机的生产发布领取记录。升级前先[备份并演练恢复](docs/operations.zh-CN.md#验证备份)，再按[迁移手册](docs/migrations.zh-CN.md)的顺序升级。内置流程面向受信任的仓库与操作机。Docker Desktop 可[同时备份交付文件](docs/operations.zh-CN.md#同时备份交付文件)。密钥、镜像和外部存储另行备份。独立集群需自行提供数据库、证书、密钥和持久卷保障。
 

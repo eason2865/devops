@@ -53,6 +53,7 @@ import PipelineSources from './PipelineSources.vue'
 import PipelineLeave from './PipelineLeave.vue'
 import { failures, issue, type SourceSelection } from './repositorySources'
 import { type PipelineDraft } from './pipelineDrafts'
+import { archiveProducer, consumersOf, inputConflict, upstreamFiles } from './taskArtifacts'
 
 const props = defineProps<{
   project: Project
@@ -105,6 +106,14 @@ const dirty = computed(
 const branches = computed(() => columns.value.map((column) => column.branches))
 const instances = computed(() => branches.value.flat(2))
 const count = computed(() => instances.value.length)
+const inputIssue = computed(() => inputConflict(columns.value, options.value))
+const taskColumns = computed(() => pending.value ?? columns.value)
+const archiveOutput = computed(() =>
+  archiveProducer(
+    activeTask.value,
+    taskColumns.value.flatMap((column) => column.branches.flat()),
+  ),
+)
 const missing = computed(() =>
   kind === 'unbound' || kind === 'archive'
     ? []
@@ -125,6 +134,7 @@ const valid = computed(
   () =>
     (!props.requireSource || !!source.value) &&
     !invalid.value.length &&
+    !inputIssue.value &&
     validBranches(kind, branches.value) &&
     (fixed ||
       (name.value.trim() &&
@@ -255,7 +265,12 @@ function copyTask(key: string, index: number, branch: number, offset: number) {
   update(next)
   if (!next) return
   const original = options.value[key]
-  if (original) options.value[id] = { ...original, parameters: { ...original.parameters } }
+  if (original)
+    options.value[id] = {
+      ...original,
+      parameters: { ...original.parameters },
+      ...(original.inputs ? { inputs: [...original.inputs] } : {}),
+    }
   reveal(id)
 }
 function taskSource(id: string) {
@@ -274,8 +289,36 @@ function applyTask(option?: TaskOptions) {
   closeTask()
   reveal(key)
 }
+const removalBlocks = computed(() =>
+  Object.fromEntries(instances.value.map((task) => [task, removalBlock(task)])),
+)
+function removalBlock(task: string) {
+  // An implicit promotion would also change the filename read by scripts.
+  const { promoted } = removeTask(columns.value, task)
+  for (const producer of [task, promoted]) {
+    if (!producer) continue
+    const usedBy = consumersOf(producer, options.value).filter((id) => id !== task)
+    if (!usedBy.length) continue
+    const links = producer + ' → ' + usedBy.join(', ')
+    return producer === task
+      ? '请先解除下游任务的产物引用 · ' +
+          links +
+          '|Remove downstream file references first · ' +
+          links
+      : '删除会改变下游读取的文件名，请先解除产物引用 · ' +
+          links +
+          '|Deletion changes the input filename. Remove the references first · ' +
+          links
+  }
+  return ''
+}
 function remove(task: string) {
   if (!editing.value || busy.value) return
+  const blocked = removalBlocks.value[task]
+  if (blocked) {
+    feedback.value = blocked
+    return
+  }
   const next = removeTask(columns.value, task)
   delete options.value[task]
   if (next.promoted && options.value[next.promoted]) {
@@ -285,6 +328,25 @@ function remove(task: string) {
   columns.value = next.columns
   feedback.value = activeTask.value = ''
 }
+function blockedMove(next: Column[]) {
+  const issue = inputConflict(next, options.value)
+  if (!issue) return ''
+  const pair = issue.source + ' → ' + issue.consumer
+  return (
+    '产出任务必须在前序阶段或同分支上游 · ' +
+    pair +
+    '|Keep the producer in an earlier stage or earlier in this branch · ' +
+    pair
+  )
+}
+// The two arrows either side of a stage boundary make the same swap.
+const stageMoves = computed(() =>
+  columns.value.slice(1).map((_, i) => {
+    const next = moveColumn(kind, columns.value, i, i + 1)
+    const reason = next ? blockedMove(next) : ''
+    return { next: reason ? undefined : next, reason: label(reason) }
+  }),
+)
 function update(next?: Column[]) {
   if (!next) {
     feedback.value =
@@ -293,6 +355,8 @@ function update(next?: Column[]) {
         : '请移动到不同位置，每个阶段最多 3 条并行分支。|Choose another position. A stage supports up to 3 parallel branches.'
     return
   }
+  feedback.value = blockedMove(next)
+  if (feedback.value) return
   columns.value = next
   feedback.value = error.value = ''
 }
@@ -342,7 +406,9 @@ function start(event: DragEvent, column: number, task?: string) {
 function hover(event: DragEvent, position: Position) {
   if (!dragging.value) return
   event.preventDefault()
-  const allowed = !!candidate(position)
+  const next = candidate(position)
+  feedback.value = next ? blockedMove(next) : ''
+  const allowed = !!next && !feedback.value
   const { mode, index } = position
   hovered.value = !allowed
     ? ''
@@ -687,6 +753,13 @@ onBeforeUnmount(() => {
                               {{ label('参数|params') }}</template
                             ></small
                           >
+                          <small
+                            v-if="options[key]?.inputs?.length"
+                            class="file-inputs"
+                            :title="options[key].inputs?.join(', ')"
+                            >{{ label('输入|Inputs') }} ·
+                            {{ options[key].inputs?.join(', ') }}</small
+                          >
                         </span>
                         <button
                           class="icon edit-task"
@@ -730,6 +803,7 @@ onBeforeUnmount(() => {
                         <button
                           v-if="editing"
                           class="icon remove"
+                          :title="label(removalBlocks[key])"
                           :aria-label="label('移除 |Remove ') + taskName(key, options)"
                           :disabled="busy"
                           @click.stop="remove(key)"
@@ -778,8 +852,9 @@ onBeforeUnmount(() => {
                     label(vertical ? '上移 |Move up ' : '左移 |Move left ') +
                     stageTitle(i - 1, columns[i - 1].name)
                   "
-                  :disabled="busy || !moveColumn(kind, columns, i - 1, i - 2)"
-                  @click="update(moveColumn(kind, columns, i - 1, i - 2))"
+                  :disabled="busy || !stageMoves[i - 2]?.next"
+                  :title="stageMoves[i - 2]?.reason"
+                  @click="update(stageMoves[i - 2]?.next)"
                 >
                   <ArrowLeft />
                 </button>
@@ -796,8 +871,9 @@ onBeforeUnmount(() => {
                     label(vertical ? '下移 |Move down ' : '右移 |Move right ') +
                     stageTitle(i - 1, columns[i - 1].name)
                   "
-                  :disabled="busy || !moveColumn(kind, columns, i - 1, i)"
-                  @click="update(moveColumn(kind, columns, i - 1, i))"
+                  :disabled="busy || !stageMoves[i - 1]?.next"
+                  :title="stageMoves[i - 1]?.reason"
+                  @click="update(stageMoves[i - 1]?.next)"
                 >
                   <ArrowRight />
                 </button>
@@ -833,7 +909,11 @@ onBeforeUnmount(() => {
       {{ label('请检查以下任务的仓库和路径|Check the repository and path for these tasks') }} ·
       {{ invalid.map((id) => taskName(id, options)).join(' · ') }}
     </p>
-    <p v-if="feedback" class="error" role="alert">{{ label(feedback) }}</p>
+    <p v-if="inputIssue" class="error" role="alert">
+      {{ label('请修正任务的产物引用|Check the file reference') }} · {{ inputIssue.source }} →
+      {{ inputIssue.consumer }}
+    </p>
+    <p v-if="feedback" class="error canvas-feedback" role="alert">{{ label(feedback) }}</p>
     <p v-if="error" class="error" role="alert">{{ translateError(error) }}</p>
     <button v-if="conflict" @click="close()">{{ label('重新加载列表|Reload list') }}</button>
     <PipelineMove
@@ -849,6 +929,10 @@ onBeforeUnmount(() => {
       v-if="activeTask"
       :task="activeTask"
       :options="options[activeTask]"
+      :all-options="options"
+      :upstream="upstreamFiles(taskColumns, activeTask)"
+      :archive-output="archiveOutput"
+      :removal-block="pending ? '' : label(removalBlocks[activeTask] || '')"
       :aliases
       :adding="!!pending"
       :readonly="!editing"
@@ -1168,6 +1252,9 @@ onBeforeUnmount(() => {
 .task.invalid {
   border-color: light-dark(#b62639, #ff8896);
 }
+.task-label .file-inputs {
+  color: var(--link);
+}
 .move-task,
 .copy-task,
 .remove,
@@ -1268,6 +1355,10 @@ onBeforeUnmount(() => {
 }
 .error {
   margin-top: 12px;
+}
+.canvas-feedback {
+  position: sticky;
+  bottom: 8px;
 }
 
 .vertical {

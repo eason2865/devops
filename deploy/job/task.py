@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Two containers per build. Only the relay sees this attempt's callback credential."""
 import base64
+from collections import Counter
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 import errno
@@ -21,7 +22,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
-from threading import Event
+from threading import Event, Lock
 import time
 import zipfile
 
@@ -220,6 +221,7 @@ class Stage:
         self.commands = iter(commands)
         self.repo = repo
         self.parameters = (options or {}).get('parameters', {})
+        self.inputs = (options or {}).get('inputs', [])
         self.timeout = (options or {}).get('timeout_seconds')
         self.child = None
         self.header = ('\n=== ' + name + ' ===\n').encode()
@@ -293,6 +295,8 @@ class Stage:
                    'HOME': workspace, 'TMPDIR': workspace, 'GOPROXY': 'off',
                    'GOTOOLCHAIN': 'local', 'CGO_ENABLED': '0',
                    'DEVOPS_ARTIFACT': str(self.workspace / 'artifact.bin')}
+            if self.inputs:
+                env['DEVOPS_INPUT_DIR'] = str(self.workspace / 'inputs')
             cmd = isolated_command(self.workspace, cmd)
         try:
             self.child = subprocess.Popen(cmd, cwd=self.repo, env={**env, **self.parameters},
@@ -367,7 +371,7 @@ def run_task(stage, env, deadline, checks, source, reporter, check_canceled):
     return round(time.monotonic() - stage.start, 3)
 
 
-def run_batch(batch, env, deadline, plan, source, elapsed, *, setup=nullcontext):
+def run_batch(batch, env, deadline, plan, source, elapsed, *, setup=nullcontext, outputs=None):
     """Advance each branch on its own acknowledgements, with one barrier per phase."""
     stopped = Event()
 
@@ -389,8 +393,12 @@ def run_batch(batch, env, deadline, plan, source, elapsed, *, setup=nullcontext)
                 stage = Stage(name, (), None)
                 with setup(item) as stage:
                     try:
+                        if outputs:
+                            outputs.materialize(stage)
                         duration = run_task(stage, env, deadline, plan.get(name, ()), source,
                                             reporter, check_canceled)
+                        if outputs:
+                            outputs.capture(stage)
                     except Exception:
                         # Signal peers before cleaning up a potentially large workspace.
                         stopped.set()
@@ -416,6 +424,8 @@ def run_batch(batch, env, deadline, plan, source, elapsed, *, setup=nullcontext)
         for stage, exc in failures:
             if stage is not None:
                 status = 'canceled' if isinstance(exc, CancelledError) else 'failed'
+                if isinstance(exc, InvalidPipeline):
+                    stage.output.extend(f'\n{exc}\n'.encode())
                 stage.output.extend(f'\n[{stage.name}] {status}\n'.encode())
                 stage.upload(final=True)
                 progress(stage.name, status)
@@ -458,19 +468,61 @@ def site_page(repo):
     return page.read_bytes()
 
 
-def archive_file(path):
+def archive_file(path, limit=MIB):
     # Never follow links or wait on a pipe. Read a bounded regular file through
     # the same descriptor that was inspected, including if scripts forked.
     try:
         with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as f:
             info = os.fstat(f.fileno())
-            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= MIB:
-                data = f.read(MIB + 1)
-                if len(data) == info.st_size:
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= limit:
+                data = f.read(limit + 1)
+                after = os.fstat(f.fileno())
+                if (len(data) == info.st_size == after.st_size and after.st_nlink == 1
+                        and info.st_ctime_ns == after.st_ctime_ns):
                     return data
     except OSError:
         pass
-    raise InvalidPipeline('Primary task must write a regular, nonempty DEVOPS_ARTIFACT up to 1 MiB')
+    role = 'Primary task' if limit == MIB else 'Producer'
+    raise InvalidPipeline(f'{role} must write a regular, nonempty DEVOPS_ARTIFACT up to {limit // MIB} MiB')
+
+
+class TaskOutputs:
+    """Keep immutable snapshots in this attempt only, outside all task workspaces."""
+
+    def __init__(self, options, primary):
+        self.readers = Counter(ref for opt in options.values() for ref in opt.get('inputs', []))
+        self.primary = primary
+        self.snapshots = {}
+        self.lock = Lock()
+
+    def capture(self, stage):
+        if stage.name not in self.readers:
+            return
+        # Capture before reporting success and removing this workspace. The
+        # Archive CI primary must also fit its final downloadable ZIP entry.
+        limit = MIB if stage.name == self.primary else 8 * MIB
+        data = archive_file(stage.workspace / 'artifact.bin', limit)
+        with self.lock:
+            self.snapshots[stage.name] = data
+
+    def materialize(self, stage):
+        if not stage.inputs:
+            return
+        directory = stage.workspace / 'inputs'
+        try:
+            directory.mkdir()
+            for ref in stage.inputs:
+                # Parallel consumers each receive their own writable copy.
+                # Release memory on the last read, except for final packaging.
+                with self.lock:
+                    data = self.snapshots[ref]
+                    self.readers[ref] -= 1
+                    if not self.readers[ref] and ref != self.primary:
+                        del self.snapshots[ref]
+                with (directory / ref).open('xb') as stream:
+                    stream.write(data)
+        except (KeyError, OSError) as exc:
+            raise InvalidPipeline('Cannot copy upstream output into DEVOPS_INPUT_DIR') from exc
 
 
 def execute(job, work):
@@ -479,13 +531,18 @@ def execute(job, work):
     if phases:
         progress('prepare', 'running')
     try:
-        # Older executors must reject a multi-task branch rather than silently
-        # running its flattened group in parallel. Reports use the template kind.
+        # Old executors must reject unsupported schedules or inputs rather
+        # than silently skipping them. Reports always use the template kind.
+        with_inputs = str(job.get('kind')).endswith('+inputs')
+        if with_inputs:
+            job = {**job, 'kind': job['kind'].removesuffix('+inputs')}
         if str(job.get('kind')).endswith('+branches'):
             if 'branches' not in job or not phases:
                 raise InvalidPipeline('Missing branch plan')
             job = {**job, 'kind': job['kind'].removesuffix('+branches')}
         phases_plan, options = validate_tasks(job)
+        if with_inputs != any(opt.get('inputs') for opt in options.values()) or (with_inputs and not phases):
+            raise InvalidPipeline('Task inputs do not match the assignment marker')
         repo, source, plan = prepare(job, work)
         validate_atom_sources(repo, options)
         scripts = archive_commands(repo, job['stages']) if job['kind'] == 'archive' else {}
@@ -502,7 +559,7 @@ def execute(job, work):
     binary = work / 'devops'
     web = repo / 'frontend'
     env = {k: v for k, v in os.environ.items()
-           if k not in ('ASSIGNMENT', 'CALLBACK_TOKEN') and not k.startswith('CI_')}
+           if k not in ('ASSIGNMENT', 'CALLBACK_TOKEN', 'DEVOPS_INPUT_DIR') and not k.startswith('CI_')}
     env.update(CGO_ENABLED='0', CI='true')
     elapsed = {}
 
@@ -535,12 +592,14 @@ def execute(job, work):
             output = binary if task == 'backend' else workspace / 'devops'
             yield Stage(task, commands(kind, directory, output), directory, item)
 
+    outputs = TaskOutputs(options, primary) if with_inputs else None
     for phase in phases_plan:
-        run_batch(phase, env, deadline, plan, source, elapsed, setup=setup)
+        run_batch(phase, env, deadline, plan, source, elapsed, setup=setup, outputs=outputs)
     if phases:
         progress('archive', 'running')
     try:
-        report, artifact = archive_outputs(job, elapsed, repo, binary, web)
+        snapshot = outputs.snapshots.get(primary) if outputs else None
+        report, artifact = archive_outputs(job, elapsed, repo, binary, web, snapshot)
     except Exception as exc:
         if phases:
             detail = str(exc) if isinstance(exc, InvalidPipeline) else type(exc).__name__
@@ -551,11 +610,11 @@ def execute(job, work):
     return {'artifact': base64.b64encode(artifact).decode(), 'report': report}
 
 
-def archive_outputs(job, elapsed, repo, binary, web):
+def archive_outputs(job, elapsed, repo, binary, web, primary_output=None):
     report = {**job, 'seconds': elapsed}
     if job['kind'] == 'archive':
         if 'build' in job['stages'] or 'test' in job['stages']:
-            data = archive_file(repo.parent / 'artifact.bin')
+            data = primary_output if primary_output is not None else archive_file(repo.parent / 'artifact.bin')
         else:
             # Publish a small allowlisted summary, never the assignment or
             # task options, which can contain project and task parameters.
