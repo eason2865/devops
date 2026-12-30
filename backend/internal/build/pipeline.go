@@ -36,9 +36,17 @@ func serial(stages []string) [][]string {
 	return out
 }
 
+const supportedTemplatesSQL = "('local-stack@1','local-site@1','local-archive@1')"
+
+func validSourceKind(kind string) bool {
+	return defaultPipeline("local-"+kind+"@1").Kind != "unbound"
+}
+
 func defaultPipeline(template string) pipeline {
 	p := pipeline{ID: "default", Name: "Default", Kind: "unbound", TaskOptions: taskOptions{}, Stages: []string{}}
 	switch template {
+	case "local-archive@1":
+		p.Kind, p.Stages = "archive", []string{"build"}
 	case "local-stack@1":
 		p.Kind, p.Stages = "stack", []string{"verify", "contract", "guards", "backend", "frontend"}
 	case "local-site@1":
@@ -81,15 +89,23 @@ func (opts taskOptions) valid(stages []string) bool {
 
 func (p pipeline) accepts(stages []string) bool {
 	required := defaultPipeline("local-" + p.Kind + "@1").Stages
-	if len(required) == 0 || len(stages) > 24 {
+	if len(required) == 0 || len(stages) == 0 || len(stages) > 24 {
 		return false
+	}
+	allowed := required
+	if p.Kind == "archive" {
+		// Either primary can run alone. A copy always needs its own primary.
+		allowed, required = []string{"build", "test"}, nil
 	}
 	seen := map[string]bool{}
 	browser := false
 	for _, id := range stages {
 		base, n, copy := strings.Cut(id, ".")
-		if seen[id] || !slices.Contains(required, base) || copy && (len(n) > 2 || !validNumber(n, 2)) || browser && base == "bundle" {
+		if seen[id] || !slices.Contains(allowed, base) || copy && (len(n) > 2 || !validNumber(n, 2)) || browser && base == "bundle" {
 			return false
+		}
+		if copy && p.Kind == "archive" {
+			required = append(required, base)
 		}
 		seen[id] = true
 		browser = browser || base == "browser"

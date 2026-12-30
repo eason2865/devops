@@ -75,6 +75,8 @@ func current(ctx context.Context, tx pgx.Tx, project int64) (binding, error) {
 
 func (b binding) names() (string, string) {
 	switch b.Template {
+	case "local-archive@1":
+		return "Archive CI", "Git · " + b.Source[4:16]
 	case "local-stack@1":
 		return "Kubernetes CI", "Git · " + b.Source[4:16]
 	case "local-site@1":

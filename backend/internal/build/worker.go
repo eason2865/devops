@@ -31,13 +31,13 @@ func membership(ctx context.Context, tx pgx.Tx, project, user int64) (grants, er
 func process(ctx context.Context, pool *pgxpool.Pool) error {
 	tag, err := pool.Exec(ctx, `WITH stale AS (
         SELECT id FROM build_run WHERE
-            (status='pending' AND (template_ref NOT IN ('local-stack@1','local-site@1')
+            (status='pending' AND (template_ref NOT IN `+supportedTemplatesSQL+`
                 OR created_at<=now()-interval '20 minutes'))
             OR (status='running' AND lease_until<=now())
         ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1
     )
     UPDATE build_run b SET status='failed',lease_until=NULL,
-        reason=CASE WHEN template_ref IN ('local-stack@1','local-site@1')
+        reason=CASE WHEN template_ref IN `+supportedTemplatesSQL+`
             THEN '运行器任务已超时' ELSE '原始构建模板已不可用' END,
         stage_status=coalesce((SELECT jsonb_object_agg(key,
                 CASE WHEN value='running' THEN 'failed' ELSE value END)

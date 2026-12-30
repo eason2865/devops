@@ -4,6 +4,7 @@ import { CirclePower, Pencil, Plus, Search, Trash2 } from '@lucide/vue'
 import { ApiError, explain, mutation, permits, type Project } from './api'
 import { t, translateError } from './i18n'
 import { label } from './navigation'
+import { templateNames, archiveNotice, type TemplateKind } from './stages'
 import { useLocalPages } from './useLocalPages'
 import { usePages } from './usePages'
 import ListPager from './ListPager.vue'
@@ -12,7 +13,7 @@ import CellText from './CellText.vue'
 import Modal from './Modal.vue'
 
 type Revision = { ref: string; commit: string }
-type Settings = { name: string; url: string; kind: 'site' | 'stack'; enabled: boolean }
+type Settings = { name: string; url: string; kind: TemplateKind; enabled: boolean }
 type Repository = Settings &
   Revision & {
     id: string
@@ -314,8 +315,7 @@ async function save(action: Action) {
           />
           <span v-else>{{ row.refs?.length || 0 }} {{ label('个引用|refs') }}</span>
           <small
-            >{{ row.kind === 'site' ? 'Site' : 'Kubernetes CI' }}
-            <code>{{ row.commit?.slice(0, 10) }}</code></small
+            >{{ templateNames[row.kind] }} <code>{{ row.commit?.slice(0, 10) }}</code></small
           >
         </div>
         <div role="cell" class="state">
@@ -416,10 +416,12 @@ async function save(action: Action) {
           <label
             >{{ label('构建模板|Build template')
             }}<select name="kind" v-model="draft.kind" v-searchable :disabled="selected?.active">
-              <option value="site">Site</option>
-              <option value="stack">Kubernetes CI</option>
+              <option v-for="(name, kind) in templateNames" :key="kind" :value="kind">
+                {{ name }}
+              </option>
             </select></label
           >
+          <small v-if="draft.kind === 'archive'">{{ label(archiveNotice) }}</small>
           <label class="enable"
             ><input name="enabled" type="checkbox" v-model="draft.enabled" />{{
               label('启用|Enabled')
@@ -442,6 +444,7 @@ async function save(action: Action) {
               </select></label
             >
             <code v-if="chosen">{{ chosen.commit }}</code>
+            <small v-if="selected.kind === 'archive'">{{ label(archiveNotice) }}</small>
             <p>
               {{
                 label(

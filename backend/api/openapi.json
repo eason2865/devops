@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DevOps Kubernetes API",
-    "version": "0.7.0",
+    "version": "0.8.0",
     "description": "通过 Kubernetes 的 web 服务访问控制台 API，默认使用 kubectl port-forward 转发至回环地址。独立集群使用 HTTPS 域名和 __Secure-devops 会话 Cookie。所有写请求使用 X-Requested-With，除会话登录和退出外，写请求都需提供幂等键。请求体最大 64 KiB。错误结构描述 Go API 响应，网关拦截请求时可能直接返回非 JSON 内容。"
   },
   "servers": [
@@ -2070,7 +2070,7 @@
         },
         "responses": {
           "201": {
-            "description": "已创建复检报告，检查结果见 digest_ok、archive_ok 和 html_ok。",
+            "description": "检查 digest_ok、archive_ok。仅 HTML 模板还要求 html_ok。",
             "headers": {
               "X-Request-ID": {
                 "$ref": "#/components/headers/RequestId"
@@ -3907,7 +3907,7 @@
           "Builds"
         ],
         "summary": "更新默认流水线阶段与分组",
-        "description": "需要 pipeline.view 和 pipeline.edit。以当前版本作乐观锁，版本不符返回 409。仅绑定项目允许更新。完整保留所有步骤，site 的 bundle 必须先于 browser。不接受自定义命令。",
+        "description": "需要 pipeline.view 和 pipeline.edit。以当前版本作乐观锁，版本不符返回 409。仅绑定项目允许更新。stack 和 site 须保留所有步骤，archive 允许单独 build 或 test，site 的 bundle 必须先于 browser。不接受自定义命令。",
         "responses": {
           "200": {
             "description": "成功",
@@ -6289,7 +6289,8 @@
                   "kind": {
                     "enum": [
                       "site",
-                      "stack"
+                      "stack",
+                      "archive"
                     ]
                   },
                   "enabled": {
@@ -6421,7 +6422,8 @@
                   "kind": {
                     "enum": [
                       "site",
-                      "stack"
+                      "stack",
+                      "archive"
                     ]
                   },
                   "enabled": {
@@ -7559,7 +7561,8 @@
                   "type": "string",
                   "enum": [
                     "local-stack@1",
-                    "local-site@1"
+                    "local-site@1",
+                    "local-archive@1"
                   ]
                 },
                 "name": {
@@ -7614,7 +7617,8 @@
             "type": "string",
             "enum": [
               "local-stack@1",
-              "local-site@1"
+              "local-site@1",
+              "local-archive@1"
             ]
           },
           "source_ref": {
@@ -7801,7 +7805,7 @@
               "anyOf": [
                 {
                   "type": "string",
-                  "pattern": "^(verify|contract|guards|backend|frontend|unit|bundle|browser)(\\.(?:[2-9]|[1-9][0-9]))?$"
+                  "pattern": "^(verify|contract|guards|backend|frontend|unit|bundle|browser|build|test)(\\.(?:[2-9]|[1-9][0-9]))?$"
                 },
                 {
                   "enum": [
@@ -8564,11 +8568,11 @@
           },
           "archive_ok": {
             "type": "boolean",
-            "description": "ZIP 须只含一个非加密的常规文件 index.html，使用 Store 或 Deflate，解压后为 1 字节至 1 MiB，且文件长度和 CRC 均通过校验。"
+            "description": "ZIP 须只含一个非加密的常规文件，默认 index.html，binary 格式仅接受 artifact.bin，使用 Store 或 Deflate，解压后为 1 字节至 1 MiB，且文件长度和 CRC 均通过校验。"
           },
           "html_ok": {
             "type": "boolean",
-            "description": "压缩包校验通过后，检查 UTF-8、空字符、html 根标签及非空内容。通过不代表内容可安全执行。"
+            "description": "binary 固定为 false，不计入结果。其他模板在压缩包校验通过后，检查 UTF-8、空字符、html 根标签及非空内容。通过不代表内容可安全执行。"
           },
           "pipeline_id": {
             "$ref": "#/components/schemas/PipelineId"
@@ -8580,6 +8584,12 @@
           },
           "pipeline_version": {
             "$ref": "#/components/schemas/PipelineVersion"
+          },
+          "format": {
+            "enum": [
+              "binary"
+            ],
+            "description": "通用归档构建的制品格式。只支持下载和复检，不能直接发布。"
           }
         },
         "additionalProperties": false
@@ -9286,11 +9296,11 @@
         "type": "array",
         "items": {
           "type": "string",
-          "pattern": "^(verify|contract|guards|backend|frontend|unit|bundle|browser)(\\.(?:[2-9]|[1-9][0-9]))?$"
+          "pattern": "^(verify|contract|guards|backend|frontend|unit|bundle|browser|build|test)(\\.(?:[2-9]|[1-9][0-9]))?$"
         },
         "uniqueItems": true,
         "maxItems": 24,
-        "description": "模板内的每个任务必须存在。允许以 .2 至 .99 后缀添加独立副本，总计最多 24 个实例。所有 bundle 必须在首个 browser 阶段之前。"
+        "description": "stack 和 site 模板内每个任务必须存在。archive 可使用 build、test 或两者，副本须有同名主任务。允许以 .2 至 .99 后缀添加独立副本，总计最多 24 个实例。所有 bundle 必须在首个 browser 阶段之前。"
       },
       "PipelineOrder": {
         "type": "object",
@@ -9325,7 +9335,8 @@
             "enum": [
               "stack",
               "site",
-              "unbound"
+              "unbound",
+              "archive"
             ]
           },
           "version": {
@@ -9632,7 +9643,7 @@
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^(verify|contract|guards|backend|frontend|unit|bundle|browser)(\\.(?:[2-9]|[1-9][0-9]))?$"
+            "pattern": "^(verify|contract|guards|backend|frontend|unit|bundle|browser|build|test)(\\.(?:[2-9]|[1-9][0-9]))?$"
           },
           "minItems": 1,
           "maxItems": 3,
@@ -10152,7 +10163,7 @@
         "maxProperties": 24,
         "propertyNames": {
           "type": "string",
-          "pattern": "^(verify|contract|guards|backend|frontend|unit|bundle|browser)(\\.(?:[2-9]|[1-9][0-9]))?$"
+          "pattern": "^(verify|contract|guards|backend|frontend|unit|bundle|browser|build|test)(\\.(?:[2-9]|[1-9][0-9]))?$"
         },
         "description": "按任务实例 ID 保存名称、超时和非敏感参数。不可包含凭据。未设置的任务使用模板默认值。",
         "additionalProperties": {
@@ -10231,7 +10242,8 @@
           "kind": {
             "enum": [
               "site",
-              "stack"
+              "stack",
+              "archive"
             ]
           },
           "enabled": {

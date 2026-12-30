@@ -179,7 +179,7 @@ def saved_archive(binding):
 
 
 def pin(project, kind, repository=None, *, commit=None, extra_sources=(), reuse=None):
-    if kind == 'site' and not repository:
+    if kind in ('site', 'archive') and not repository:
         raise ValueError('Provide the local Git repository with --repository')
     path = Path(repository).resolve() if repository else ROOT
     if commit is None:
@@ -340,7 +340,7 @@ def main():
     actions = parser.add_subparsers(dest='action', required=True)
     bind = actions.add_parser('bind')
     bind.add_argument('project', type=int)
-    bind.add_argument('kind', choices=['stack', 'site'])
+    bind.add_argument('kind', choices=['stack', 'site', 'archive'])
     bind.add_argument('--repository', type=Path)
     bind.add_argument('--extra-source', metavar='ALIAS=PATH', action='append', default=[],
                       help='Also pin a trusted Git checkout at .sources/ALIAS/ (repeat up to eight times)')

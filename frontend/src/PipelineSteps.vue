@@ -1,17 +1,36 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Download, GitFork } from '@lucide/vue'
 import { label } from './navigation'
-import { stageName } from './stages'
+import { stageName, taskType } from './stages'
 
 const props = defineProps<{ kind: string; stages: string[] }>()
 const stage = ref(props.stages[0])
 const mode = ref('full')
 const file = ref('pipeline.json')
+const archive = computed(() => props.kind === 'archive')
+const owner = computed(() => (props.stages.includes('build') ? 'build' : 'test'))
+watch(
+  () => props.stages,
+  (stages) => {
+    if (!stages.includes(stage.value)) stage.value = stages[0]
+  },
+)
 
 const files = computed<Record<string, string>>(() => {
   const site = props.kind === 'site'
-  const required = site ? ['build.mjs', 'smoke.cjs'] : ['scripts/build.sh', 'deploy/k8s/init.sh']
+  const scripts: Record<string, string> = {}
+  if (archive.value) {
+    if (props.stages.includes('build'))
+      scripts['build.sh'] = 'set -eu\ncksum .devops/build.sh > "$DEVOPS_ARTIFACT"\n'
+    if (props.stages.includes('test'))
+      scripts['test.sh'] = 'set -eu\nnode --test > "$DEVOPS_ARTIFACT"\n'
+  }
+  const required = archive.value
+    ? ['.devops/' + taskType(stage.value) + '.sh', '.devops/pipeline.json']
+    : site
+      ? ['build.mjs', 'smoke.cjs']
+      : ['scripts/build.sh', 'deploy/k8s/init.sh']
   const config = {
     parameters: { MODE: { choices: ['quick', 'full'], default: 'quick' } },
     inputs: { MODE: mode.value },
@@ -28,6 +47,7 @@ const files = computed<Record<string, string>>(() => {
     },
   }
   return {
+    ...scripts,
     'pipeline.json': JSON.stringify(config, null, 2) + '\n',
     'steps/files.py': [
       'import os',
@@ -42,8 +62,13 @@ const files = computed<Record<string, string>>(() => {
       '',
     ].join('\n'),
     'steps/syntax.sh': (site ? 'node --check ' : 'bash -n ') + required[0] + '\n',
-    'steps/extra.sh': (site ? 'node --check ' : 'sh -n ') + required[1] + '\n',
+    'steps/extra.sh': archive.value
+      ? 'python3 -m json.tool .devops/pipeline.json >/dev/null\n'
+      : (site ? 'node --check ' : 'sh -n ') + required[1] + '\n',
   }
+})
+watch(files, (items) => {
+  if (!Object.hasOwn(items, file.value)) file.value = 'pipeline.json'
 })
 const url = computed(
   () => 'data:text/plain;charset=utf-8,' + encodeURIComponent(files.value[file.value]),
@@ -52,9 +77,30 @@ const url = computed(
 
 <template>
   <details class="steps">
-    <summary><GitFork />{{ label('自定义步骤与参数|Custom steps and parameters') }}</summary>
+    <summary>
+      <GitFork />{{
+        label(
+          archive
+            ? '仓库脚本、前置检查与参数|Repository scripts, checks and parameters'
+            : '自定义步骤与参数|Custom steps and parameters',
+        )
+      }}
+    </summary>
     <div class="content">
-      <p>
+      <p v-if="archive">
+        {{
+          label(
+            '在仓库 .devops/ 中为所选任务各提供一个同名脚本，扩展名可为 .sh、.py 或 .mjs。下方示例使用 Shell 脚本，pipeline.json 和 steps/ 为可选前置检查。|Provide one matching .sh, .py or .mjs script per selected task in .devops/. The example uses shell scripts. The pre-checks in pipeline.json and steps/ are optional.',
+          )
+        }}
+        {{
+          label(
+            '本次由以下任务将非空文件写入 $DEVOPS_ARTIFACT，最大 1 MiB。|The following task must write a nonempty file of at most 1 MiB to $DEVOPS_ARTIFACT.',
+          )
+        }}
+        <code>{{ owner }}</code>
+      </p>
+      <p v-else>
         {{
           label(
             '在受信任的 Git 仓库中添加前置检查。将下面四个示例文件放入 .devops/，审核提交后同步源码。画布保存编排与任务配置，不会写入 Git。|Add checks in a trusted Git repository. Save all four sample files under .devops/, review the commit and sync the source. Saving the layout and task settings does not write to Git.',

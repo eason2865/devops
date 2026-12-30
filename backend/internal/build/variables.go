@@ -83,7 +83,7 @@ func (v projectVariables) freeze(stages []string, options taskOptions) (taskOpti
 
 func (v projectVariables) preflight(ctx context.Context, tx pgx.Tx, id int64) error {
 	// Include unmodified defaults, which have no saved row yet.
-	for _, template := range []string{"local-stack@1", "local-site@1"} {
+	for _, template := range []string{"local-stack@1", "local-site@1", "local-archive@1"} {
 		p := defaultPipeline(template)
 		if _, err := v.freeze(p.Stages, p.TaskOptions); err != nil {
 			return err

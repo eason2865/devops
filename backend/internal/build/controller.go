@@ -154,7 +154,7 @@ func (c *controller) bind(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err != nil || id <= 0 || !sourceDigest.MatchString(source.SHA) || !gitCommit.MatchString(source.Commit) ||
-		(source.Kind != "site" && source.Kind != "stack") {
+		!validSourceKind(source.Kind) {
 		http.Error(w, "invalid binding", 400)
 		return
 	}
@@ -293,9 +293,6 @@ func (c *controller) finish(ctx context.Context, key jobKey, attempt int, body i
 			return errors.New("invalid failure report")
 		}
 	} else {
-		if err := verify(in.Artifact); err != nil {
-			return err
-		}
 		var report struct {
 			assignment
 			ArtifactDigest string `json:"artifact_digest"`
@@ -439,7 +436,7 @@ func (c *controller) reconcile(ctx context.Context) error {
 	}
 	var key jobKey
 	err = c.db.QueryRow(ctx, `SELECT project_id,id FROM build_run WHERE status='pending'
-		AND template_ref IN ('local-stack@1','local-site@1') AND created_at>now()-interval '20 minutes'
+		AND template_ref IN `+supportedTemplatesSQL+` AND created_at>now()-interval '20 minutes'
 		ORDER BY id LIMIT 1`).Scan(&key.Project, &key.Run)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil

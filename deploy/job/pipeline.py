@@ -43,6 +43,7 @@ def unique(pairs):
 TASKS = {
     'stack': {'verify', 'contract', 'guards', 'backend', 'frontend'},
     'site': {'unit', 'bundle', 'browser'},
+    'archive': {'build', 'test'},
 }
 SENSITIVE_TASK_KEY = re.compile('PASSWORD|PASSWD|SECRET|TOKEN|CREDENTIAL|PRIVATE_KEY|API_KEY')
 
@@ -62,6 +63,8 @@ def validate_tasks(job):
     for task in stages:
         require(isinstance(task, str) and re.fullmatch(r'[a-z]+(?:\.(?:[2-9]|[1-9][0-9]))?', task)
                 and task.partition('.')[0] in required, 'Invalid task instance')
+    if kind == 'archive':
+        required = {task.partition('.')[0] for task in stages}
     require(len(set(stages)) == len(stages) and required <= set(stages),
             'All primary tasks are required and task IDs must be unique')
     groups = job.get('groups', [[task] for task in stages])
@@ -93,6 +96,27 @@ def validate_tasks(job):
     size = len(encoded) + 5 * sum(encoded.count(c) for c in b'<>&')
     require(size <= 64 * 1024, 'Task options exceed 64 KiB')
     return groups, options
+
+
+INTERPRETERS = {
+    '.py': [sys.executable, '-I', '-B'],
+    '.sh': ['/bin/bash', '--noprofile', '--norc'],
+    '.mjs': ['/usr/bin/node'],
+}
+
+
+def archive_commands(repo, stages):
+    commands = {}
+    for name in sorted({task.partition('.')[0] for task in stages}):
+        candidates = [repo / '.devops' / (name + ext) for ext in INTERPRETERS]
+        scripts = [path for path in candidates if path.exists() or path.is_symlink()]
+        require(len(scripts) == 1, f'Expected exactly one .devops/{name}.sh, .py or .mjs script')
+        script = scripts[0]
+        require(script.is_file() and script.resolve() == script.absolute()
+                and script.stat().st_nlink == 1 and script.stat().st_size > 0,
+                f'Expected a nonempty regular .devops/{name} script')
+        commands[name] = [INTERPRETERS[script.suffix] + [str(script.relative_to(repo))]]
+    return commands
 
 
 def parse_parameters(doc):
@@ -176,6 +200,12 @@ def load_plan(repo, stages):
     return plan
 
 
+def isolated_command(workspace, command):
+    # Let Popen close inherited FDs before restricting /proc. Doing this in
+    # preexec_fn forces a linear fallback up to the node's RLIMIT_NOFILE.
+    return [sys.executable, '-I', '-B', str(Path(__file__).resolve()), str(workspace), *command]
+
+
 def restrict_step(workspace):
     """Linux Landlock ABI 4. Fail closed, without extra capabilities or a privileged helper."""
     if sys.platform != 'linux' or os.uname().machine not in ('aarch64', 'x86_64'):
@@ -234,21 +264,18 @@ def run_group(group, source, unpack, deadline, record):
             ready.append((step, workspace, repo))
         try:
             for step, workspace, repo in ready:
-                command = {'.py': [sys.executable, '-I', '-B'], '.sh': ['/bin/bash', '--noprofile', '--norc'],
-                           '.mjs': ['/usr/bin/node']}[Path(step.script).suffix]
+                command = INTERPRETERS[Path(step.script).suffix]
                 env = {'PATH': '/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin', 'CI': 'true',
                        'HOME': str(workspace), 'TMPDIR': str(workspace), **step.environment}
                 start = time.monotonic()
                 if start >= deadline:
                     raise CheckFailed('Build deadline exceeded')
-                # The build driver is single-threaded. Only the spawned child
-                # enters Landlock, before exec and before any repository code.
                 try:
-                    child = subprocess.Popen(command + ['.devops/steps/' + step.script],
+                    cmd = isolated_command(workspace, command + ['.devops/steps/' + step.script])
+                    child = subprocess.Popen(cmd,
                                              cwd=repo, env=env, start_new_session=True,
                                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                             stderr=subprocess.DEVNULL,
-                                             preexec_fn=lambda: restrict_step(workspace))
+                                             stderr=subprocess.DEVNULL)
                 except (OSError, subprocess.SubprocessError) as exc:
                     record(step.name, 'launch failed: check toolchain and Landlock ABI 4')
                     raise CheckFailed('Cannot launch check') from exc
@@ -272,3 +299,13 @@ def run_group(group, source, unpack, deadline, record):
             for child, (step, _) in active.items():
                 stop_process(child)
                 record(step.name, 'canceled')
+
+
+if __name__ == '__main__':
+    # The interpreter starts isolated from repository imports. Fail closed
+    # before executing any program supplied by the source snapshot.
+    try:
+        restrict_step(Path(sys.argv[1]))
+        os.execvp(sys.argv[2], sys.argv[2:])
+    except OSError:
+        sys.exit('Cannot launch script. Check the toolchain and Landlock ABI 4 support.')

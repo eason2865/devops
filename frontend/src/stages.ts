@@ -4,7 +4,18 @@ import { label } from './navigation'
 export const stageSets = {
   stack: ['verify', 'contract', 'guards', 'backend', 'frontend'],
   site: ['unit', 'bundle', 'browser'],
+  archive: ['build', 'test'],
 }
+
+export type TemplateKind = keyof typeof stageSets
+export const templateNames: Record<TemplateKind, string> = {
+  site: 'Site',
+  stack: 'Kubernetes CI',
+  archive: 'Archive CI',
+}
+export const archiveRef = 'local-archive@1'
+export const archiveNotice =
+  '仅用于 CI。可下载包含 artifact.bin 的 ZIP，不支持直接发布。|CI only. Download the ZIP containing artifact.bin. Direct releases are unavailable.'
 
 const names: Record<string, string> = {
   prepare: '准备源码|Prepare source',
@@ -18,6 +29,8 @@ const names: Record<string, string> = {
   worker: 'Worker 镜像构建|Build worker image',
   frontend: '前端构建|Build frontend',
   unit: '单元测试|Unit tests',
+  build: '构建脚本|Build script',
+  test: '测试脚本|Test script',
   bundle: '站点打包|Bundle site',
   browser: '浏览器冒烟测试|Browser smoke test',
 }
@@ -47,7 +60,7 @@ export interface Pipeline {
   id: string
   name: string
   archived: boolean
-  kind: 'stack' | 'site' | 'unbound'
+  kind: TemplateKind | 'unbound'
   version: string
   stages: string[]
   groups: string[][]
@@ -61,13 +74,14 @@ export function stageTitle(index: number, title?: string) {
   return title?.trim() || label('阶段 |Stage ') + (index + 1)
 }
 function validTasks(kind: Pipeline['kind'], tasks: string[], draft: boolean) {
-  if (kind !== 'stack' && kind !== 'site') return false
+  if (kind === 'unbound' || !Object.hasOwn(stageSets, kind)) return false
   if (tasks.length > maxTasks || new Set(tasks).size !== tasks.length) return false
   const expected = stageSets[kind]
-  return (
-    tasks.every((task) => expected.includes(taskType(task))) &&
-    (draft || expected.every((task) => tasks.includes(task)))
-  )
+  if (!tasks.every((task) => expected.includes(taskType(task)))) return false
+  if (draft) return true
+  if (kind === 'archive')
+    return tasks.length > 0 && tasks.every((task) => tasks.includes(taskType(task)))
+  return expected.every((task) => tasks.includes(task))
 }
 
 export function validGroups(kind: Pipeline['kind'], groups: string[][], draft = false) {

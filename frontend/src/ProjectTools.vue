@@ -2,6 +2,8 @@
 import { withSearch } from './usePages'
 import { useCursorPages } from './useCursorPages'
 import RunImages from './RunImages.vue'
+import { archiveNotice, archiveRef } from './stages'
+import { label } from './navigation'
 import ListPager from './ListPager.vue'
 import { useLocalPages } from './useLocalPages'
 import CellText from './CellText.vue'
@@ -192,6 +194,9 @@ onBeforeUnmount(() => {
         <div>
           <strong><Package /> #{{ run.id }}</strong>
           <small class="bundle-status">{{ run.pipeline_name }} · v{{ run.pipeline_version }}</small>
+          <small v-if="run.template_ref === archiveRef" class="bundle-status">{{
+            text('仅限 CI · 不可直接发布', 'CI only · No direct release')
+          }}</small>
           <small
             v-if="run.template_ref === 'local-stack@1' && run.bundle_status"
             class="bundle-status"
@@ -211,7 +216,7 @@ onBeforeUnmount(() => {
           new Date(run.created_at).toLocaleString(locale, { hour12: false })
         }}</time>
         <div class="artifact-actions">
-          <RunImages :project="project.id" :run="run.id" />
+          <RunImages v-if="run.template_ref !== archiveRef" :project="project.id" :run="run.id" />
           <a
             v-if="canDownload"
             :href="'/api' + path + '/artifacts/' + run.id + '/download'"
@@ -254,6 +259,9 @@ onBeforeUnmount(() => {
       <div class="record" v-for="item in templates.pageRows.value" :key="item.ref">
         <CellText :text="item.name" /><code><CellText :text="item.ref" /></code>
       </div>
+      <p v-if="templates.pageRows.value.some((item) => item.ref === archiveRef)" class="empty">
+        {{ label(archiveNotice) }}
+      </p>
       <p v-if="!options.templates.length" class="empty">
         {{ text('暂无可用模板', 'No templates available') }}
       </p>
@@ -300,8 +308,14 @@ onBeforeUnmount(() => {
       </p>
       <code
         >python3 scripts/runner.py bind {{ project.id }}
-        {{ options.templates[0]?.ref === 'local-stack@1' ? 'stack' : 'site' }} --repository
-        /srv/git/app --extra-source shared=/srv/git/shared</code
+        {{
+          options.templates[0]?.ref === archiveRef
+            ? 'archive'
+            : options.templates[0]?.ref === 'local-stack@1'
+              ? 'stack'
+              : 'site'
+        }}
+        --repository /srv/git/app --extra-source shared=/srv/git/shared</code
       >
       <p>
         {{

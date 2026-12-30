@@ -112,7 +112,7 @@ func Command(ctx context.Context, db *pgxpool.Pool, cmd string, in io.Reader, ou
 			return err
 		}
 		r.Reason = strings.TrimSpace(r.Reason)
-		if r.Attempt <= 0 || (r.Reason == "" && verify(r.Artifact) != nil) ||
+		if r.Attempt <= 0 || (r.Reason == "" && len(r.Artifact) == 0) ||
 			(r.Reason != "" && (r.Artifact != nil || utf8.RuneCountInString(r.Reason) > 500 || strings.ContainsRune(r.Reason, 0))) {
 			return errors.New("expected an attempt and exactly one validated ZIP or failure reason")
 		}
@@ -129,7 +129,7 @@ var gitCommit = regexp.MustCompile("^[0-9a-f]{40}$")
 var sourceDigest = regexp.MustCompile("^[0-9a-f]{64}$")
 
 func (s sourceBinding) bind(ctx context.Context, db *pgxpool.Pool) error {
-	if s.Project <= 0 || (s.Kind != "stack" && s.Kind != "site") || !gitCommit.MatchString(s.Commit) || !sourceDigest.MatchString(s.SHA) || !validRevisions(s.Extras) {
+	if s.Project <= 0 || !validSourceKind(s.Kind) || !gitCommit.MatchString(s.Commit) || !sourceDigest.MatchString(s.SHA) || !validRevisions(s.Extras) {
 		return errors.New("invalid project or Git snapshot")
 	}
 	if s.Extras == nil {
@@ -187,6 +187,15 @@ func (key jobKey) transition(ctx context.Context, db *pgxpool.Pool, r *result) (
 
 func (key jobKey) transitionWithOutput(ctx context.Context, db *pgxpool.Pool, r *result, publish func() error) (assignment, error) {
 	var a assignment
+	// Inspect the ZIP before taking database locks. Match its format to the
+	// stored template below, never to a template supplied by the uploader.
+	var filename string
+	if r != nil && r.Reason == "" {
+		var err error
+		if filename, err = inspectZIP(r.Artifact); err != nil {
+			return a, err
+		}
+	}
 	var rejected error
 	err := pgx.BeginTxFunc(ctx, db, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
 		if r == nil {
@@ -219,7 +228,7 @@ func (key jobKey) transitionWithOutput(ctx context.Context, db *pgxpool.Pool, r 
 			return err
 		}
 		if (r == nil && state != "pending") || (r != nil && (state != "running" || attempt != r.Attempt)) ||
-			(actual.Template != "local-stack@1" && actual.Template != "local-site@1") {
+			defaultPipeline(actual.Template).Kind == "unbound" {
 			return errors.New("job is unavailable or attempt changed")
 		}
 		access, err := membership(ctx, tx, key.Project, author)
@@ -273,6 +282,9 @@ func (key jobKey) transitionWithOutput(ctx context.Context, db *pgxpool.Pool, r 
 			}
 		}
 		if r.Reason == "" {
+			if (filename == "artifact.bin") != (actual.Template == "local-archive@1") {
+				return errors.New("unexpected artifact format for build template")
+			}
 			// The same run lock gates delayed uploads and concurrent finish requests.
 			// Publish before committing success so incomplete output is never served.
 			if publish != nil {

@@ -18,6 +18,7 @@ func Register(m *http.ServeMux) {
 
 type report struct {
 	PipelineSnapshot
+	Format    string    `json:"format,omitempty"`
 	ID        int64     `json:"id,string"`
 	RunID     int64     `json:"run_id,string"`
 	CreatedBy int64     `json:"created_by,string"`
@@ -28,7 +29,9 @@ type report struct {
 	HTMLOK    bool      `json:"html_ok"`
 }
 
-const fields = "c.id,c.run_id,c.created_by,c.created_at,c.artifact_digest,c.digest_ok,c.archive_ok,c.html_ok," + PipelineSQL
+const formatSQL = "CASE WHEN b.template_ref='local-archive@1' THEN 'binary' ELSE '' END,"
+
+const fields = "c.id,c.run_id,c.created_by,c.created_at,c.artifact_digest,c.digest_ok,c.archive_ok,c.html_ok," + formatSQL + PipelineSQL
 
 func authorize(r *http.Request, tx pgx.Tx, actor api.Actor) error {
 	if r.Method == http.MethodPost {
@@ -68,7 +71,7 @@ func list(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	}
 	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (report, error) {
 		var x report
-		err := row.Scan(&x.ID, &x.RunID, &x.CreatedBy, &x.CreatedAt, &x.Digest, &x.DigestOK, &x.ArchiveOK, &x.HTMLOK, &x.PipelineSnapshot)
+		err := row.Scan(&x.ID, &x.RunID, &x.CreatedBy, &x.CreatedAt, &x.Digest, &x.DigestOK, &x.ArchiveOK, &x.HTMLOK, &x.Format, &x.PipelineSnapshot)
 		return x, err
 	})
 	if err != nil {
@@ -105,9 +108,9 @@ func create(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	// Never transfer an oversized blob. Keep the expected digest and record
 	// an unsuccessful check even if the payload is too large to inspect.
 	err := tx.QueryRow(r.Context(), `SELECT artifact_digest,
-        CASE WHEN octet_length(artifact) BETWEEN 1 AND $3 THEN artifact END,`+PipelineSQL+`
+        CASE WHEN octet_length(artifact) BETWEEN 1 AND $3 THEN artifact END,`+formatSQL+PipelineSQL+`
         FROM build_run b WHERE project_id=$1 AND id=$2 AND status='succeeded' FOR NO KEY UPDATE`,
-		project, id, maxArchive).Scan(&result.Digest, &data, &result.PipelineSnapshot)
+		project, id, maxArchive).Scan(&result.Digest, &data, &result.Format, &result.PipelineSnapshot)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, api.Fail(404, "not_found", "制品不存在或不可见")
 	}

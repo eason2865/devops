@@ -25,7 +25,7 @@ import Modal from './Modal.vue'
 import StageStatus from './StageStatus.vue'
 import RunLog from './RunLog.vue'
 import { label } from './navigation'
-import { pipelineName, type Pipeline } from './stages'
+import { archiveNotice, archiveRef, pipelineName, type Pipeline } from './stages'
 import { usePipelineFilter } from './usePipelineFilter'
 import PipelineFilter from './PipelineFilter.vue'
 
@@ -339,7 +339,10 @@ onBeforeUnmount(() => {
         />
         <dl>
           <dt>{{ t('runs.template') }}</dt>
-          <dd>{{ r.template_ref }}</dd>
+          <dd>
+            {{ r.template_ref }}
+            <small v-if="r.template_ref === archiveRef">{{ label(archiveNotice) }}</small>
+          </dd>
           <template v-for="extra in r.extra_sources" :key="extra.alias">
             <dt>{{ label('附加仓库|Extra repository') }}</dt>
             <dd>
@@ -511,6 +514,7 @@ onBeforeUnmount(() => {
             </option>
           </select></label
         >
+        <small v-if="template === archiveRef">{{ label(archiveNotice) }}</small>
         <small>{{ t('runs.sourceDigest') }} {{ selectedSource?.sha }}</small>
         <small v-for="extra in selectedSource?.extra_sources" :key="extra.alias">
           .sources/{{ extra.alias }}/ · {{ extra.commit }}

@@ -51,6 +51,18 @@ export const tasks: Record<string, Task> = {
     description:
       '按锁文件安装依赖并构建前端产物。|Install locked packages and build the web application.',
   },
+  build: {
+    category: 'build',
+    icon: Package,
+    description:
+      '执行 .devops/build.sh、.py 或 .mjs 中唯一的构建脚本。|Run exactly one .devops/build script (.sh, .py or .mjs).',
+  },
+  test: {
+    category: 'test',
+    icon: FlaskConical,
+    description:
+      '执行 .devops/test.sh、.py 或 .mjs 中唯一的测试脚本。|Run exactly one .devops/test script (.sh, .py or .mjs).',
+  },
   unit: {
     category: 'test',
     icon: FlaskConical,

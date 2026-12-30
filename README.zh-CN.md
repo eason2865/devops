@@ -37,6 +37,7 @@ python3 scripts/runner.py bind 1 stack
 
 - 前端网关、API、Worker、数据库和迁移任务运行在 Kubernetes。API 和 Worker 共用一个后端镜像，独立运行。Worker 从 PostgreSQL 领取任务，创建临时 [Kubernetes Job](docs/jobs.zh-CN.md)。源码绑定与发布命令由受信任的操作机执行。
 - 支持本机预发布与[生产灰度发布](docs/production.zh-CN.md)。生产审批绑定 OCI 镜像摘要，由操作员执行。
+- 使用[通用文件构建](docs/archive.zh-CN.md)执行受信仓库的构建与测试脚本，可复检和下载最大 1 MiB 的单个文件，不能直接发布。
 - 支持[远程 Git 仓库](docs/git.zh-CN.md)与[项目变量](docs/variables.zh-CN.md)。命名生产 CD 可独立发布运维核验并授权的外部 OCI 镜像，无需关联 CI 记录。
 - 可接入[统一登录与镜像仓库](docs/integrations.zh-CN.md)、[GitHub 推送](docs/git.zh-CN.md)和[自定义流水线步骤](docs/pipeline.zh-CN.md)。「项目管理 → 概览」展示 24 小时构建结果、耗时和当前队列，可选跳转 Grafana。
 - 点击铃铛进入消息列表，支持搜索、分类、已读管理和富文本公告预览。管理员可按操作者、请求、状态和时间筛选审计日志。点击侧栏底部的头像或用户名，可进入「个人访问令牌」管理多条令牌。外部集成通过 `/openapi/`，可导出 MCP 适配器所需的接口描述。

@@ -14,7 +14,7 @@ import (
 // Keep these byte ceilings in sync with the static site publisher.
 const (
 	maxArchive = 2 << 20
-	maxHTML    = 1 << 20
+	maxEntry   = 1 << 20
 )
 
 // A structural check for the archived HTML document, not an HTML sanitizer.
@@ -30,9 +30,13 @@ func (r *report) inspect(data []byte) {
 		return
 	}
 	entry := reader.File[0]
-	if entry.Name != "index.html" || !entry.Mode().IsRegular() || entry.Flags&1 != 0 ||
+	name := "index.html"
+	if r.Format == "binary" {
+		name = "artifact.bin"
+	}
+	if entry.Name != name || !entry.Mode().IsRegular() || entry.Flags&1 != 0 ||
 		(entry.Method != zip.Store && entry.Method != zip.Deflate) ||
-		entry.UncompressedSize64 == 0 || entry.UncompressedSize64 > maxHTML {
+		entry.UncompressedSize64 == 0 || entry.UncompressedSize64 > maxEntry {
 		return
 	}
 	f, err := entry.Open()
@@ -40,16 +44,16 @@ func (r *report) inspect(data []byte) {
 		return
 	}
 	// Read one extra byte so an entry at the cap still reaches ZIP's CRC check.
-	html, err := io.ReadAll(io.LimitReader(f, maxHTML+1))
+	content, err := io.ReadAll(io.LimitReader(f, maxEntry+1))
 	closeErr := f.Close()
-	if err != nil || closeErr != nil || uint64(len(html)) != entry.UncompressedSize64 ||
-		crc32.ChecksumIEEE(html) != entry.CRC32 {
+	if err != nil || closeErr != nil || uint64(len(content)) != entry.UncompressedSize64 ||
+		crc32.ChecksumIEEE(content) != entry.CRC32 {
 		return
 	}
 	r.ArchiveOK = true
-	if !utf8.Valid(html) || bytes.IndexByte(html, 0) >= 0 {
+	if r.Format == "binary" || !utf8.Valid(content) || bytes.IndexByte(content, 0) >= 0 {
 		return
 	}
-	body := document.FindSubmatch(bytes.TrimSpace(html))
+	body := document.FindSubmatch(bytes.TrimSpace(content))
 	r.HTMLOK = body != nil && len(bytes.TrimSpace(body[1])) > 0
 }

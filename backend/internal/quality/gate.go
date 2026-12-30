@@ -11,7 +11,7 @@ import (
 // BuildStatusSQL is evaluated against the outer build_run. Select the latest
 // matching report before evaluating its result; a prior pass cannot mask a failure.
 const BuildStatusSQL = `COALESCE((
-    SELECT CASE WHEN c.digest_ok AND c.archive_ok AND c.html_ok THEN 'passed' ELSE 'failed' END
+    SELECT CASE WHEN c.digest_ok AND c.archive_ok AND (c.html_ok OR build_run.template_ref='local-archive@1') THEN 'passed' ELSE 'failed' END
     FROM artifact_check c
     WHERE c.project_id=build_run.project_id AND c.run_id=build_run.id
       AND c.artifact_digest=build_run.artifact_digest
@@ -25,7 +25,7 @@ const BuildStatusSQL = `COALESCE((
 func RequirePassed(ctx context.Context, tx pgx.Tx, project string, run int64, expected string) (string, error) {
 	var digest, bundle string
 	err := tx.QueryRow(ctx, `SELECT artifact_digest,bundle_status FROM build_run
-		WHERE project_id=$1 AND id=$2 AND status='succeeded'
+		WHERE project_id=$1 AND id=$2 AND status='succeeded' AND template_ref<>'local-archive@1'
 			AND ($3='' OR artifact_digest=$3) FOR SHARE`, project, run, expected).Scan(&digest, &bundle)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", api.Fail(404, "missing_artifact", "未找到可发布的成功构建")

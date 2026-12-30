@@ -22,6 +22,8 @@ import {
   taskName,
   maxTasks,
   stageSets,
+  templateNames,
+  archiveNotice,
   stageTitle,
   pipelineName,
   validGroups,
@@ -62,8 +64,9 @@ const dirty = computed(
     ),
 )
 const count = computed(() => columns.value.reduce((n, c) => n + c.tasks.length, 0))
+const instances = computed(() => columns.value.flatMap((c) => c.tasks))
 const missing = computed(() =>
-  kind === 'unbound'
+  kind === 'unbound' || kind === 'archive'
     ? []
     : stageSets[kind].filter((key) => !columns.value.some((c) => c.tasks.includes(key))),
 )
@@ -104,7 +107,10 @@ function reset() {
 reset()
 function addTemplate() {
   if (kind !== 'unbound' && !columns.value.length)
-    columns.value = stageSets[kind].map((task) => ({ name: '', tasks: [task] }))
+    columns.value = (kind === 'archive' ? ['build'] : stageSets[kind]).map((task) => ({
+      name: '',
+      tasks: [task],
+    }))
 }
 function close() {
   if (editing.value && dirty.value) discarding.value = true
@@ -274,7 +280,7 @@ onBeforeUnmount(() => {
             maxlength="64"
             :placeholder="label('例如：主分支 CI|Example: Main branch CI')"
         /></label>
-        <span class="badge">{{ kind === 'site' ? 'Site' : 'Stack' }}</span>
+        <span v-if="kind !== 'unbound'" class="badge">{{ templateNames[kind] }}</span>
         <small v-if="!creating">{{ label('版本 |Version ') }}{{ pipeline.version }}</small>
         <div class="actions">
           <button
@@ -442,13 +448,17 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div class="summary">
-        <span v-if="missing.length"
+        <span v-if="kind === 'archive' && !count">{{
+          label('请至少添加一个构建或测试任务。|Add at least one build or test task.')
+        }}</span>
+        <span v-else-if="missing.length"
           >{{ label('必须添加 |Required tasks: ') }}{{ missing.map(stageName).join(' · ') }}</span
         >
         <span v-else
           >{{ columns.length }} {{ label('个阶段|stages') }} · {{ count }}/{{ maxTasks }}
           {{ label('个任务|tasks') }}</span
         >
+        <span v-if="kind === 'archive'">{{ label(archiveNotice) }}</span>
         <span v-if="kind === 'site'">{{
           label('所有打包任务须早于浏览器测试。|All bundles must precede browser tests.')
         }}</span>
@@ -457,7 +467,7 @@ onBeforeUnmount(() => {
     <p v-if="feedback" class="error" role="alert">{{ label(feedback) }}</p>
     <p v-if="error" class="error" role="alert">{{ translateError(error) }}</p>
     <button v-if="conflict" @click="$emit('close')">{{ label('重新加载列表|Reload list') }}</button>
-    <PipelineSteps v-if="kind !== 'unbound'" :kind :stages="stageSets[kind]" />
+    <PipelineSteps v-if="instances.length" :kind :stages="instances" />
     <PipelineTaskEditor
       v-if="activeTask"
       :task="activeTask"

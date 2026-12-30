@@ -12,6 +12,7 @@ from pathlib import Path
 import selectors
 import shutil
 import secrets
+import stat
 import subprocess
 import sys
 import tarfile
@@ -19,7 +20,8 @@ import tempfile
 import time
 import zipfile
 
-from pipeline import InvalidPipeline, load_plan, run_group, stop_process, validate_tasks
+from pipeline import (InvalidPipeline, archive_commands, load_plan, isolated_command,
+                      run_group, stop_process, validate_tasks)
 
 MIB = 1 << 20
 PORT = 9091
@@ -138,18 +140,19 @@ def bundle(binary, dist):
     return 'sha256:' + sha(data)
 
 
-def package(page):
+def package(page, filename='index.html'):
     if not 0 < len(page) <= MIB:
-        raise ValueError('Page empty or oversized')
+        raise ValueError('Artifact empty or oversized')
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, 'w') as z:
-        z.writestr(zipfile.ZipInfo('index.html'), page, compress_type=zipfile.ZIP_DEFLATED)
+        z.writestr(zipfile.ZipInfo(filename), page, compress_type=zipfile.ZIP_DEFLATED)
     return buf.getvalue()
 
 
 class Stage:
     """One bounded log and at most one active command per built-in stage."""
-    def __init__(self, name, commands, repo, options=None):
+    def __init__(self, name, commands, repo, options=None, workspace=None):
+        self.workspace = workspace
         self.name = name
         self.commands = iter(commands)
         self.repo = repo
@@ -199,9 +202,24 @@ class Stage:
         cmd = next(self.commands, None)
         if cmd is None:
             return False
-        self.child = subprocess.Popen(cmd, cwd=self.repo, env={**env, **self.parameters}, start_new_session=True,
-                                      stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                      stderr=subprocess.STDOUT)
+        if self.workspace is not None:
+            # Archive scripts run with only the reviewed snapshot and declared
+            # task arguments. Deny access to sibling outputs and the relay.
+            workspace = str(self.workspace)
+            env = {'PATH': '/usr/local/go/bin:/usr/local/bin:/usr/bin:/bin', 'CI': 'true',
+                   'HOME': workspace, 'TMPDIR': workspace, 'GOPROXY': 'off',
+                   'GOTOOLCHAIN': 'local', 'CGO_ENABLED': '0',
+                   'DEVOPS_ARTIFACT': str(self.workspace / 'artifact.bin')}
+            cmd = isolated_command(self.workspace, cmd)
+        try:
+            self.child = subprocess.Popen(cmd, cwd=self.repo, env={**env, **self.parameters},
+                                          start_new_session=True,
+                                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                          stderr=subprocess.STDOUT)
+        except (OSError, subprocess.SubprocessError):
+            if self.workspace is not None:
+                self.output.extend(b'Cannot launch script. Check the Job toolchain and Landlock ABI 4.\n')
+            raise
         stream.register(self.child.stdout, selectors.EVENT_READ, self)
         return True
 
@@ -227,8 +245,6 @@ def progress(stage, status):
 
 
 def run_batch(batch, env, deadline, plan, source, elapsed):
-    # Repository checks use preexec_fn to enter Landlock. Keep the driver
-    # single-threaded and finish those checks before spawning sibling commands.
     active = {}
     with selectors.DefaultSelector() as stream:
         try:
@@ -295,8 +311,8 @@ def prepare(job, work):
     source = callback('source')
     if sha(source) != job['sha']:
         raise ValueError('Unexpected source digest')
-    repo = work / 'repo'
-    repo.mkdir()
+    repo = (work / 'product' if job['kind'] == 'archive' else work) / 'repo'
+    repo.mkdir(parents=True)
     unpack(source, repo)
     return repo, source, load_plan(repo, job['stages'])
 
@@ -324,6 +340,21 @@ def site_page(repo):
     return page.read_bytes()
 
 
+def archive_file(path):
+    # Never follow links or wait on a pipe. Read a bounded regular file through
+    # the same descriptor that was inspected, including if scripts forked.
+    try:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as f:
+            info = os.fstat(f.fileno())
+            if stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= MIB:
+                data = f.read(MIB + 1)
+                if len(data) == info.st_size:
+                    return data
+    except OSError:
+        pass
+    raise InvalidPipeline('Primary task must write a regular, nonempty DEVOPS_ARTIFACT up to 1 MiB')
+
+
 def execute(job, work):
     phases = 'groups' in job  # An older Worker only supports serial stage events.
     deadline = time.monotonic() + 1080
@@ -332,6 +363,7 @@ def execute(job, work):
     try:
         groups, options = validate_tasks(job)
         repo, source, plan = prepare(job, work)
+        scripts = archive_commands(repo, job['stages']) if job['kind'] == 'archive' else {}
     except Exception as exc:
         if phases:
             detail = str(exc) if isinstance(exc, InvalidPipeline) else type(exc).__name__
@@ -340,6 +372,7 @@ def execute(job, work):
     if phases:
         callback('log', b'\n=== prepare ===\nSource digest verified and pipeline loaded.\n')
         progress('prepare', 'succeeded')
+    primary = 'build' if 'build' in job['stages'] else 'test'
     binary = work / 'devops'
     web = repo / 'frontend'
     env = {k: v for k, v in os.environ.items()
@@ -353,6 +386,13 @@ def execute(job, work):
             batch = []
             for task in group:
                 kind = task.partition('.')[0]
+                if scripts:
+                    directory = repo if task == primary else Path(tmp) / task / 'repo'
+                    if task != primary:
+                        directory.mkdir(parents=True)
+                        unpack(source, directory)
+                    batch.append(Stage(task, scripts[kind], directory, options.get(task), directory.parent))
+                    continue
                 directory = repo
                 if task not in ('frontend', 'bundle'):
                     directory = Path(tmp) / task
@@ -371,7 +411,8 @@ def execute(job, work):
         report, artifact = archive_outputs(job, elapsed, repo, binary, web)
     except Exception as exc:
         if phases:
-            callback('log', f'\n=== archive ===\nPackaging failed: {type(exc).__name__}\n'.encode())
+            detail = str(exc) if isinstance(exc, InvalidPipeline) else type(exc).__name__
+            callback('log', f'\n=== archive ===\nPackaging failed: {detail}\n'.encode())
         raise
     if phases:
         callback('log', f"\n=== archive ===\nZIP: {report['artifact_digest']}\n".encode())
@@ -381,15 +422,17 @@ def execute(job, work):
 
 def archive_outputs(job, elapsed, repo, binary, web):
     report = {**job, 'seconds': elapsed}
-    if job['kind'] == 'site':
-        page = site_page(repo)
+    if job['kind'] == 'archive':
+        artifact = package(archive_file(repo.parent / 'artifact.bin'), 'artifact.bin')
+    elif job['kind'] == 'site':
+        artifact = package(site_page(repo))
     else:
         report['tag'] = 'ci-' + job['commit'][:12] + '-' + job['run_id'] + '-' + secrets.token_hex(3)
         report['bundle_digest'] = bundle(binary, web/'dist')
         page = ('<!doctype html><html lang="en"><meta charset="utf-8">'
                 '<title>DevOps build manifest</title><h1>DevOps build manifest</h1>'
                 '<pre>' + html.escape(json.dumps(report, indent=2)) + '</pre></html>').encode()
-    artifact = package(page)
+        artifact = package(page)
     report['artifact_digest'] = 'sha256:' + sha(artifact)
     return report, artifact
 

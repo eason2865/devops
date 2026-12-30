@@ -27,6 +27,7 @@ interface Check {
   digest_ok: boolean
   archive_ok: boolean
   html_ok: boolean
+  format?: string
 }
 
 defineOptions({ inheritAttrs: false })
@@ -34,21 +35,33 @@ const props = defineProps<{ project: Project }>()
 const text = (zh: string, en: string) => (locale.value === 'en' ? en : zh)
 const path = computed(() => '/projects/' + props.project.id)
 const canRun = computed(() => permits(props.project, 'checks.run'))
-const assertions = computed(
-  () =>
-    [
-      { key: 'digest_ok', label: text('SHA-256 摘要匹配', 'SHA-256 matches') },
+function assertions(row: Check) {
+  const digest = { key: 'digest_ok', label: text('SHA-256 摘要匹配', 'SHA-256 matches') } as const
+  if (row.format === 'binary')
+    return [
+      digest,
       {
         key: 'archive_ok',
-        label: text('ZIP 仅含可读取的 index.html', 'ZIP contains only a readable index.html'),
+        label: text('ZIP 仅含非空的 artifact.bin', 'ZIP contains only a nonempty artifact.bin'),
       },
-      {
-        key: 'html_ok',
-        label: text('UTF-8 HTML 结构完整且非空', 'Nonempty UTF-8 HTML document'),
-      },
-    ] as const,
-)
-const passed = (row: Check) => assertions.value.every((a) => row[a.key] === true)
+    ] as const
+  return [
+    digest,
+    {
+      key: 'archive_ok',
+      label: text('ZIP 仅含可读取的 index.html', 'ZIP contains only a readable index.html'),
+    },
+    {
+      key: 'html_ok',
+      label: text('UTF-8 HTML 结构完整且非空', 'Nonempty UTF-8 HTML document'),
+    },
+  ] as const
+}
+const passed = (row: Check) => assertions(row).every((a) => row[a.key] === true)
+function summary(row: Check) {
+  const items = assertions(row)
+  return items.filter((a) => row[a.key]).length + ' / ' + items.length + text(' 通过', ' passed')
+}
 const result = (ok: boolean) => (ok === true ? text('通过', 'Passed') : text('未通过', 'Failed'))
 const date = (value: string) =>
   value ? new Date(value).toLocaleString(locale.value, { hour12: false }) : '—'
@@ -131,8 +144,8 @@ onBeforeUnmount(reset)
       <p>
         {{
           text(
-            '复检流水线生成的 ZIP 制品。摘要、归档和 HTML 结构三项检查须全部通过。',
-            'Recheck ZIP artifacts from successful builds. All three checks must pass.',
+            '复检 ZIP 摘要与归档内容。包含 HTML 的模板还会检查页面结构。',
+            'Verify the ZIP digest and contents. HTML templates also check the page structure.',
           )
         }}
       </p>
@@ -205,10 +218,10 @@ onBeforeUnmount(reset)
       /></strong>
       <CellText
         class="checks-detail"
-        :text="assertions.filter((a) => row[a.key]).length + ' / 3 ' + text('通过', 'passed')"
+        :text="summary(row)"
         :detail="
           [
-            ...assertions.map((a) => a.label + ' · ' + result(row[a.key])),
+            ...assertions(row).map((a) => a.label + ' · ' + result(row[a.key])),
             text('执行人', 'Run by') + ' #' + row.created_by,
             row.artifact_digest,
           ].join('\n')

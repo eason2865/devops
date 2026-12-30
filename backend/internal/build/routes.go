@@ -232,7 +232,7 @@ func list(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 		if !slices.Contains(access, "release.create") {
 			return nil, api.Fail(403, "forbidden", "当前账号没有操作权限。")
 		}
-		query += " AND bundle_status='retained' AND " + quality.BuildStatusSQL + "='passed'"
+		query += " AND template_ref<>'local-archive@1' AND bundle_status='retained' AND " + quality.BuildStatusSQL + "='passed'"
 	}
 	args := []any{id, limit + 1}
 	if s := r.URL.Query().Get("cursor"); s != "" {

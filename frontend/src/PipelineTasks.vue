@@ -3,9 +3,9 @@ import { computed, ref } from 'vue'
 import { Search } from '@lucide/vue'
 import Modal from './Modal.vue'
 import { label } from './navigation'
-import { stageName, stageSets, maxTasks } from './stages'
+import { stageName, stageSets, maxTasks, type TemplateKind } from './stages'
 import { categories, tasks, nextTask, placeTask, type Column, type Position } from './pipelineTasks'
-const props = defineProps<{ kind: 'stack' | 'site'; columns: Column[]; target: Position }>()
+const props = defineProps<{ kind: TemplateKind; columns: Column[]; target: Position }>()
 defineEmits<{ choose: [key: string]; close: [] }>()
 const category = ref<keyof typeof categories>('all')
 const query = ref('')

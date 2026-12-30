@@ -159,7 +159,7 @@ func changeRepository(r *http.Request, tx pgx.Tx, actor api.Actor, project int64
 		return nil, err
 	}
 	in.Name = strings.TrimSpace(in.Name)
-	if in.Name == "" || utf8.RuneCountInString(in.Name) > 64 || strings.IndexFunc(in.Name, unicode.IsControl) >= 0 || len(in.URL) > 512 || !remoteURL.MatchString(in.URL) || strings.Contains(in.URL, "..") || in.Enabled == nil || (in.Kind != "stack" && in.Kind != "site") {
+	if in.Name == "" || utf8.RuneCountInString(in.Name) > 64 || strings.IndexFunc(in.Name, unicode.IsControl) >= 0 || len(in.URL) > 512 || !remoteURL.MatchString(in.URL) || strings.Contains(in.URL, "..") || in.Enabled == nil || !validSourceKind(in.Kind) {
 		return nil, api.Fail(422, "invalid_repository", "请检查仓库名称、HTTPS 地址和构建类型")
 	}
 	if in.Version != old.Version {
