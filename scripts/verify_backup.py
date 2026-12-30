@@ -249,6 +249,7 @@ def restore_database(directory, delivery):
             SELECT 'deployments', count(*) FROM deployment_record;
             SELECT 'production_claims', count(*) FROM production_claim;
             SELECT 'test_reports', count(*) FROM build_test_report;
+            SELECT 'coverage_reports', count(*) FROM build_coverage_report;
             SET LOCAL ROLE devops_worker;
             SELECT 'builds', count(*) FROM build_run;
             SELECT 'repositories', count(*) FROM project_repository;

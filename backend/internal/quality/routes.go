@@ -1,4 +1,4 @@
-// Package quality serves CI test results and checks stored artifacts without executing them.
+// Package quality serves CI test and coverage results and checks stored artifacts without executing them.
 package quality
 
 import (
@@ -16,6 +16,7 @@ func Register(m *http.ServeMux) {
 	api.Handle(m, "POST /api/projects/{id}/checks", create)
 	api.Handle(m, "GET /api/projects/{id}/test_reports", listTestReports)
 	api.Handle(m, "GET /api/projects/{id}/test_reports/{report}", getTestReport)
+	api.Handle(m, "GET /api/projects/{id}/coverage_reports", listCoverageReports)
 }
 
 type report struct {
@@ -57,7 +58,7 @@ func list(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	}, func(x report) int64 { return x.ID })
 }
 
-// Both report lists use the report ID as a cursor, but # searches target
+// Report lists use the report ID as a cursor, but # searches target
 // the build number, even when a build produced multiple task reports.
 func reportPage[T any](r *http.Request, tx pgx.Tx, actor api.Actor, query, searchField string, scan pgx.RowToFunc[T], key func(T) int64) (any, error) {
 	if err := authorize(r, tx, actor); err != nil {

@@ -68,6 +68,7 @@ type taskOption struct {
 	SourceAlias string            `json:"source_alias,omitempty"`
 	Path        string            `json:"path,omitempty"`
 	Inputs      taskInputs        `json:"inputs,omitempty"`
+	MinCoverage coverageThreshold `json:"min_coverage,omitzero"`
 }
 type taskOptions map[string]taskOption
 type taskInputs []string
@@ -125,6 +126,9 @@ var atoms = map[string]string{
 
 func (opt taskOption) validTarget(id string) bool {
 	kind, _, _ := strings.Cut(id, ".")
+	if opt.MinCoverage.enabled && !canReportTests(kind) {
+		return false
+	}
 	ext, portable := atoms[kind]
 	if !portable {
 		return opt.SourceAlias == "" && opt.Path == ""

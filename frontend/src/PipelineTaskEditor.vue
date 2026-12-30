@@ -31,6 +31,17 @@ const inputs = ref([...(props.options?.inputs ?? [])])
 const pathValid = computed(() => !rule || validTaskPath(type, path.value))
 const name = ref(props.options?.name ?? stageName(type))
 const timeout = ref<number | ''>(props.options?.timeout_seconds ?? 900)
+const automaticTests = ['unit', 'nodetest', 'gotest'].includes(type)
+const collectCoverage = ref(props.options?.min_coverage !== undefined)
+const minimum = ref<number | ''>(props.options?.min_coverage ?? 0)
+const coverageValid = computed(
+  () =>
+    !collectCoverage.value ||
+    (typeof minimum.value === 'number' &&
+      Number.isInteger(minimum.value) &&
+      minimum.value >= 0 &&
+      minimum.value <= 100),
+)
 let seq = 0
 const params = ref(
   Object.entries(props.options?.parameters ?? {}).map(([key, value]) => ({
@@ -72,6 +83,7 @@ const valid = computed(
   () =>
     nameValid.value &&
     timeValid.value &&
+    coverageValid.value &&
     pathValid.value &&
     inputs.value.length <= maxInputs &&
     inputs.value.every((id, i, ids) => props.upstream.includes(id) && ids.indexOf(id) === i) &&
@@ -92,6 +104,7 @@ function apply() {
     ...(rule && source.value ? { source_alias: source.value } : {}),
     ...(rule && path.value ? { path: path.value } : {}),
     ...(inputs.value.length ? { inputs: inputs.value } : {}),
+    ...(collectCoverage.value ? { min_coverage: Number(minimum.value) } : {}),
     name: name.value.trim(),
     timeout_seconds: Number(timeout.value),
     parameters: Object.fromEntries(params.value.map((row) => [row.key, row.value])),
@@ -215,7 +228,7 @@ function apply() {
               )
             }}
           </small>
-          <small v-else-if="['unit', 'nodetest', 'gotest'].includes(type)">{{
+          <small v-else-if="automaticTests">{{
             label(
               '自动收集测试用例，运行后可在「质量报告 → 测试结果」查看。|Test cases appear automatically in Quality reports → Test results.',
             )
@@ -239,6 +252,55 @@ function apply() {
           <small :class="{ danger: !timeValid }">{{
             label('请输入 1 至 900 的整数。|Enter a whole number from 1 to 900.')
           }}</small>
+          <div v-if="automaticTests || producesFile(task)" class="coverage-setting">
+            <label>
+              <input
+                type="checkbox"
+                name="collect_coverage"
+                :disabled="readonly"
+                v-model="collectCoverage"
+              />
+              {{ label('检查覆盖率|Check coverage') }}
+            </label>
+            <label v-if="collectCoverage">
+              {{ label('最低覆盖率 (%)|Minimum (%)') }}
+              <input
+                name="min_coverage"
+                type="number"
+                required
+                min="0"
+                max="100"
+                step="1"
+                :readonly
+                :aria-invalid="!coverageValid"
+                v-model.number="minimum"
+              />
+            </label>
+            <small v-if="!coverageValid" class="danger" role="alert">{{
+              label('请输入 0 至 100 的整数。|Enter a whole number from 0 to 100.')
+            }}</small>
+            <small v-if="collectCoverage">
+              <template v-if="automaticTests">{{
+                label(
+                  type === 'gotest'
+                    ? '自动采集 Go 语句覆盖率。|Go statement coverage is collected automatically.'
+                    : '自动采集 LCOV 行覆盖率。|LCOV line coverage is collected automatically.',
+                )
+              }}</template>
+              <template v-else>
+                {{
+                  label(
+                    '脚本须将 Go profile、LCOV、Cobertura XML 或 JaCoCo XML 写入 |Write a Go profile, LCOV, Cobertura XML or JaCoCo XML report to ',
+                  )
+                }}<code>$DEVOPS_COVERAGE</code>{{ label('，上限 4 MiB。| (up to 4 MiB).') }}
+              </template>
+              {{
+                label(
+                  '覆盖率未达标或报告无效时任务失败。设为 0 仍须提供报告。|Low coverage or an invalid report fails the task. A report is required even at 0%.',
+                )
+              }}
+            </small>
+          </div>
           <TaskArtifacts
             v-model="inputs"
             :task
@@ -382,11 +444,29 @@ code {
   flex-wrap: wrap;
 }
 .params-heading,
-.task-artifacts {
+.task-artifacts,
+.coverage-setting {
   justify-content: space-between;
   margin: 16px 0 4px;
   border-top: 1px solid var(--line);
   padding-top: 12px;
+}
+.coverage-setting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 14px;
+  overflow-wrap: anywhere;
+}
+.coverage-setting label {
+  display: flex;
+  align-items: center;
+}
+.coverage-setting input[type='number'] {
+  width: 82px;
+}
+.coverage-setting small {
+  flex-basis: 100%;
 }
 .params-heading .text {
   font-size: 13px;

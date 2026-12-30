@@ -753,6 +753,9 @@ onBeforeUnmount(() => {
                               {{ label('参数|params') }}</template
                             ></small
                           >
+                          <small v-if="options[key]?.min_coverage !== undefined">
+                            {{ label('覆盖率|Coverage') }} ≥ {{ options[key].min_coverage }}%
+                          </small>
                           <small
                             v-if="options[key]?.inputs?.length"
                             class="file-inputs"

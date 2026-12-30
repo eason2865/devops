@@ -89,6 +89,10 @@ function displayValue(key: string, value: string) {
               : label('跟随构建总时限|Build time limit')
           }}
         </dd>
+        <template v-if="option?.min_coverage !== undefined">
+          <dt>{{ label('最低覆盖率|Min. coverage') }}</dt>
+          <dd>{{ option.min_coverage }}% · {{ label('必须上报|Report required') }}</dd>
+        </template>
       </template>
     </dl>
     <TaskArtifacts

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ChevronRight, FlaskConical, RefreshCw, Search } from '@lucide/vue'
+import { ChartPie, ChevronRight, FlaskConical, RefreshCw, Search } from '@lucide/vue'
 import { explain, permits, request, type Project } from './api'
 import { locale, t, translateError } from './i18n'
 import { label } from './navigation'
@@ -27,10 +27,29 @@ interface Report {
   task_status: 'failed' | 'succeeded' | 'unknown'
   created_at: string
   total: number
+}
+interface Tests extends Report {
   failed: number
   errors: number
   skipped: number
   duration_ms: number
+}
+const formats = { go: 'Go', lcov: 'LCOV', jacoco: 'JaCoCo', cobertura: 'Cobertura' }
+interface Coverage extends Report {
+  min_coverage: number
+  covered: number
+  passed: boolean
+  format: keyof typeof formats
+}
+function percent(row: Coverage) {
+  // Rounding up could show 95% next to a failed 95% gate. The server
+  // evaluates the exact fraction, independent of this display precision.
+  const value = Math.floor((row.covered * 10000) / row.total) / 100
+  return row.covered && value === 0 ? '<0.01%' : value + '%'
+}
+function measurement(row: Coverage) {
+  const unit = row.format === 'go' ? label('语句|statements') : label('行|lines')
+  return row.covered + ' / ' + row.total + ' ' + unit
 }
 const statuses = {
   failed: '失败|Failed',
@@ -45,15 +64,21 @@ interface Case {
   status: Status
   duration_ms: number
 }
-type Details = Report & { cases: Case[] }
+type Details = Tests & { cases: Case[] }
 
 const props = defineProps<{ project: Project }>()
 const router = useRouter()
 const route = useRoute()
-const path = '/projects/' + props.project.id + '/test_reports'
+// Checks remounts this list on tab, permission or project changes.
+const coverage = route.query.tab === 'coverage'
+const path = '/projects/' + props.project.id + (coverage ? '/coverage_reports' : '/test_reports')
 const { query, search } = useRecordSearch()
 const { pipelineId, scoped } = usePipelineFilter()
-const reports = usePages<Report>(() => withSearch(scoped(path), search.value), undefined, 'tests')
+const reports = usePages<Tests | Coverage>(
+  () => withSearch(scoped(path), search.value),
+  undefined,
+  coverage ? 'coverage' : 'tests',
+)
 const { items, loading, error } = reports
 watch(
   [pipelineId, search],
@@ -76,8 +101,10 @@ function taskStatus(row: Report) {
   if (row.task_status === 'succeeded') return label('任务成功|Task passed')
   return label('状态未知|Unknown')
 }
-function needsLog(row: Report) {
-  return row.task_status === 'failed' && !row.failed && !row.errors
+function needsLog(row: Tests | Coverage) {
+  return (
+    row.task_status === 'failed' && ('covered' in row ? row.passed : !row.failed && !row.errors)
+  )
 }
 const showLogHint = computed(
   () => permits(props.project, 'pipeline.view') && items.value.some(needsLog),
@@ -88,7 +115,7 @@ const logHint = computed(() =>
 function taskTitle(row: Report) {
   return row.task_name && row.task_name !== row.stage ? row.task_name : stageName(row.stage)
 }
-function counts(row: Report) {
+function counts(row: Tests) {
   return [
     [label('通过|Passed'), row.total - row.failed - row.errors - row.skipped],
     [label('失败|Failed'), row.failed],
@@ -102,6 +129,7 @@ function duration(ms: number) {
   return ms < 1000 ? ms + ' ms' : (ms / 1000).toLocaleString(locale.value) + ' s'
 }
 const selected = computed(() => {
+  if (coverage) return ''
   const id = route.query.report
   return typeof id === 'string' && /^[1-9]\d*$/.test(id) ? id : ''
 })
@@ -173,7 +201,9 @@ watch([pageNumber, keyword, status], () => {
     <slot />
     <button
       :disabled="loading"
-      :aria-label="label('刷新测试结果|Refresh test results')"
+      :aria-label="
+        label(coverage ? '刷新覆盖率|Refresh coverage' : '刷新测试结果|Refresh test results')
+      "
       @click="reports.load()"
     >
       <RefreshCw />
@@ -183,7 +213,13 @@ watch([pageNumber, keyword, status], () => {
     v-model:search="query"
     :project
     :snapshots="items"
-    :placeholder="label('#构建号、任务 ID、流水线名|#Build ID, task ID, pipeline')"
+    :placeholder="
+      label(
+        coverage
+          ? '#构建号、任务、流水线、格式|#Build ID, task, pipeline, format'
+          : '#构建号、任务 ID、流水线名|#Build ID, task ID, pipeline',
+      )
+    "
     v-model="pipelineId"
   />
   <p v-if="error" class="error" role="alert">
@@ -192,15 +228,41 @@ watch([pageNumber, keyword, status], () => {
   </p>
   <p v-else-if="loading" role="status">{{ t('runs.loading') }}</p>
   <section v-else-if="!items.length" class="card empty" role="status">
-    <FlaskConical />
+    <ChartPie v-if="coverage" />
+    <FlaskConical v-else />
     <h2>
       {{
         search || pipelineId
-          ? label('未找到匹配的测试结果|No matching test results')
-          : label('暂无测试结果|No test results yet')
+          ? label(
+              coverage
+                ? '未找到匹配的覆盖率报告|No matching coverage reports'
+                : '未找到匹配的测试结果|No matching test results',
+            )
+          : label(
+              coverage
+                ? '暂无覆盖率报告|No coverage reports yet'
+                : '暂无测试结果|No test results yet',
+            )
       }}
     </h2>
-    <button v-if="search" @click="query = ''">{{ t('projects.clear') }}</button>
+    <template v-if="search">
+      <p v-if="/^#[1-9]\d*$/.test(search) && permits(project, 'pipeline.view')">
+        {{
+          label(
+            '可检查构建日志，确认是否已生成有效报告。|Check the build log for a missing or invalid report.',
+          )
+        }}
+        <RecordLink :project :record="search.slice(1)" />
+      </p>
+      <button @click="query = ''">{{ t('projects.clear') }}</button>
+    </template>
+    <p v-else-if="coverage">
+      {{
+        label(
+          '在测试或脚本任务中启用「检查覆盖率」，运行后即可查看报告。|Enable Check coverage on a test or script task, then run the pipeline to collect a report.',
+        )
+      }}
+    </p>
     <p v-else>
       {{
         label(
@@ -212,15 +274,21 @@ watch([pageNumber, keyword, status], () => {
         label('。仅显示运行时已收集的报告。|. Only reports collected during a run appear here.')
       }}
     </p>
+    <RouterLink
+      v-if="!search && permits(project, 'pipeline.edit') && permits(project, 'pipeline.view')"
+      :to="'/projects/' + project.id + '/pipelines'"
+    >
+      {{ label('前往 CI 流水线|Open CI pipelines') }}
+    </RouterLink>
   </section>
-  <section v-else class="card records-list reports">
+  <section v-else class="card records-list reports" :class="{ coverage }">
     <div class="record labels">
       <span>{{ label('任务状态|Task status') }}</span>
       <span>{{ label('构建 / 流水线|Build / Pipeline') }}</span>
-      <span>{{ label('测试任务|Task') }}</span>
-      <span>{{ label('用例统计|Cases') }}</span>
+      <span>{{ label(coverage ? '任务|Task' : '测试任务|Task') }}</span>
+      <span>{{ label(coverage ? '覆盖率|Coverage' : '用例统计|Cases') }}</span>
       <span>{{ label('上报时间|Reported') }}</span>
-      <span>{{ t('workspace.actions') }}</span>
+      <span>{{ coverage ? label('覆盖率门禁|Coverage gate') : t('workspace.actions') }}</span>
     </div>
     <article v-for="row in items" :key="row.id" class="record">
       <span class="badge" :class="row.task_status">{{ taskStatus(row) }}</span>
@@ -232,7 +300,11 @@ watch([pageNumber, keyword, status], () => {
         <CellText :text="taskTitle(row)" />
         <code>{{ row.stage }}</code>
       </div>
-      <div>
+      <div v-if="'covered' in row">
+        <strong>{{ percent(row) }}</strong> · {{ formats[row.format] }}
+        <CellText :text="measurement(row)" />
+      </div>
+      <div v-else>
         <strong
           >{{ row.total }} {{ label(row.total === 1 ? '个用例|test' : '个用例|tests') }}</strong
         >
@@ -250,7 +322,14 @@ watch([pageNumber, keyword, status], () => {
       <time :datetime="row.created_at">{{
         new Date(row.created_at).toLocaleString(locale, { hour12: false })
       }}</time>
+      <div v-if="'covered' in row" class="gate">
+        <span class="badge" :class="row.passed ? 'succeeded' : 'failed'">
+          {{ label(row.passed ? '达标|Met' : '未达标|Not met') }}
+        </span>
+        <small>{{ label('最低|Min.') }} {{ row.min_coverage }}%</small>
+      </div>
       <button
+        v-else
         class="text"
         @click="show(row.id)"
         :aria-label="label('查看用例|View tests') + ' #' + row.run_id + ' · ' + row.stage"
@@ -261,7 +340,9 @@ watch([pageNumber, keyword, status], () => {
     <p v-if="showLogHint" class="log-hint">
       {{
         label(
-          '部分任务失败，但上报用例中没有失败或错误。|Some tasks failed without reporting failed tests or errors.',
+          coverage
+            ? '部分任务覆盖率达标，但任务执行失败。|Some tasks met the coverage threshold but still failed.'
+            : '部分任务失败，但上报用例中没有失败或错误。|Some tasks failed without reporting failed tests or errors.',
         )
       }}
       {{ logHint }}
@@ -369,10 +450,14 @@ watch([pageNumber, keyword, status], () => {
   margin-right: 6px;
 }
 .reports code,
+.coverage .cell-wrap:last-child,
 .cell-wrap + .cell-wrap,
 strong + .cell-wrap {
   color: var(--muted);
   font-size: 12px;
+}
+.gate .badge {
+  margin-left: auto;
 }
 .test-detail {
   width: min(780px, 96vw);

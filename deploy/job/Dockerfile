@@ -18,5 +18,5 @@ COPY frontend/package.json frontend/pnpm-lock.yaml ./
 RUN pnpm install --frozen-lockfile --ignore-scripts --store-dir=/opt/cache/pnpm && rm -rf node_modules
 RUN mkdir /opt/cache/.cache && cp -R /root/.cache/pnpm /opt/cache/.cache/pnpm
 ENV GOMODCACHE=/work/go GOPROXY=off PNPM_CONFIG_STORE_DIR=/work/pnpm PNPM_CONFIG_OFFLINE=true
-COPY deploy/job/task.py deploy/job/pipeline.py ./
+COPY deploy/job/task.py deploy/job/pipeline.py deploy/job/coverage_report.py ./
 USER 10001:10001

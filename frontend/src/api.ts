@@ -57,6 +57,7 @@ export interface Member {
 }
 export interface TaskOptions {
   inputs?: string[]
+  min_coverage?: number
   source_alias?: string
   path?: string
   name: string

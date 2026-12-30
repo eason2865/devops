@@ -28,7 +28,7 @@ func external(r *http.Request, m *http.ServeMux) *http.Request {
 			valid = read
 		} else {
 			switch parts[2] {
-			case "git", "environments", "test_reports":
+			case "git", "environments", "test_reports", "coverage_reports":
 				valid = read
 			case "pipelines", "cd_pipelines":
 				valid = read || r.Method == "POST" || r.Method == "PATCH"

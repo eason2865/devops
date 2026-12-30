@@ -156,8 +156,14 @@ def validate_tasks(job):
         validate_target(task, item, job.get('extra_sources', []))
         if task not in options:
             continue
-        require(item.keys() - {'source_alias', 'path', 'inputs'} == {'name', 'timeout_seconds', 'parameters'},
+        require(item.keys() - {'source_alias', 'path', 'inputs', 'min_coverage'} == {'name', 'timeout_seconds', 'parameters'},
                 'Invalid task option fields')
+        if 'min_coverage' in item:
+            threshold = item['min_coverage']
+            require(type(threshold) is int and 0 <= threshold <= 100,
+                    'Minimum coverage must be an integer from 0 to 100')
+            require(task.partition('.')[0] in set(SCRIPTS) | set(TESTS) | TASKS['archive'] | {'unit'},
+                    'Expected a test or script task for coverage')
         require(single_line(item['name'], 64) and item['name'].strip(), 'Invalid task name')
         timeout = item['timeout_seconds']
         require(type(timeout) is int and 1 <= timeout <= 900, 'Task timeout must be 1 to 900 seconds')

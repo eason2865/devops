@@ -9,7 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-type testSummary struct {
+type taskResult struct {
 	PipelineSnapshot
 	ID         int64     `json:"id,string"`
 	RunID      int64     `json:"run_id,string"`
@@ -17,11 +17,24 @@ type testSummary struct {
 	TaskName   string    `json:"task_name,omitempty"`
 	TaskStatus string    `json:"task_status"`
 	CreatedAt  time.Time `json:"created_at"`
-	Total      int       `json:"total"`
-	Failed     int       `json:"failed"`
-	Errors     int       `json:"errors"`
-	Skipped    int       `json:"skipped"`
-	DurationMS int64     `json:"duration_ms"`
+}
+
+type testSummary struct {
+	taskResult
+	Total      int   `json:"total"`
+	Failed     int   `json:"failed"`
+	Errors     int   `json:"errors"`
+	Skipped    int   `json:"skipped"`
+	DurationMS int64 `json:"duration_ms"`
+}
+
+type coverageSummary struct {
+	taskResult
+	Format  string `json:"format"`
+	Minimum int    `json:"min_coverage"`
+	Covered int    `json:"covered"`
+	Total   int    `json:"total"`
+	Passed  bool   `json:"passed"`
 }
 
 type testDetails struct {
@@ -35,21 +48,36 @@ type testDetails struct {
 }
 
 // Match the active attempt even after a failure. A failed run may have no ZIP.
-// The list never fetches the larger case arrays.
+// Task status is independent of both test counts and the coverage gate.
 const taskName = "coalesce(b.task_options->c.stage->>'name','')"
-
-// A nonzero exit can fail the task even if every recorded case passed.
-// The report and terminal task status are persisted by the same transaction.
-const testFields = "SELECT c.id,c.run_id,c.stage," + taskName + `,
-    coalesce(b.stage_status->>c.stage,'unknown'),c.created_at,c.total,c.failed,c.errors,c.skipped,c.duration_ms,` + PipelineSQL
-const testFrom = ` FROM build_test_report c JOIN build_run b
+const taskFields = "SELECT c.id,c.run_id,c.stage," + taskName + `,
+    coalesce(b.stage_status->>c.stage,'unknown'),c.created_at,` + PipelineSQL
+const activeAttempt = ` c JOIN build_run b
 	ON (b.project_id,b.id,b.attempt) = (c.project_id,c.run_id,c.attempt)`
+const testFields = taskFields + ",c.total,c.failed,c.errors,c.skipped,c.duration_ms"
+const testFrom = " FROM build_test_report" + activeAttempt
 
-func (s *testSummary) scan(row pgx.Row, extra ...any) error {
-	fields := []any{&s.ID, &s.RunID, &s.Stage, &s.TaskName, &s.TaskStatus, &s.CreatedAt, &s.Total, &s.Failed, &s.Errors, &s.Skipped, &s.DurationMS, &s.PipelineSnapshot}
+func (s *taskResult) scanTask(row pgx.Row, extra ...any) error {
+	fields := []any{&s.ID, &s.RunID, &s.Stage, &s.TaskName, &s.TaskStatus, &s.CreatedAt, &s.PipelineSnapshot}
 	err := row.Scan(append(fields, extra...)...)
 	s.CreatedAt = s.CreatedAt.UTC()
 	return err
+}
+
+func (s *testSummary) scan(row pgx.Row, extra ...any) error {
+	fields := []any{&s.Total, &s.Failed, &s.Errors, &s.Skipped, &s.DurationMS}
+	return s.scanTask(row, append(fields, extra...)...)
+}
+
+func listCoverageReports(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
+	const query = taskFields + `,c.format,c.min_coverage,c.covered,c.total,
+		c.covered::bigint*100 >= c.total::bigint*c.min_coverage
+		FROM build_coverage_report` + activeAttempt
+	return reportPage(r, tx, actor, query, "c.stage,c.format,"+taskName, func(row pgx.CollectableRow) (coverageSummary, error) {
+		var summary coverageSummary
+		err := summary.scanTask(row, &summary.Format, &summary.Minimum, &summary.Covered, &summary.Total, &summary.Passed)
+		return summary, err
+	}, func(s coverageSummary) int64 { return s.ID })
 }
 
 func listTestReports(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {

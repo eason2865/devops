@@ -26,6 +26,7 @@ from threading import Event, Lock
 import time
 import zipfile
 
+from coverage_report import parse_coverage
 from pipeline import (ATOMS, SCRIPTS, GoTestEvents, InvalidPipeline, archive_commands, atom_commands,
                       isolated_command, load_plan, parse_junit, run_group, stop_process,
                       validate_atom_sources, validate_tasks)
@@ -228,12 +229,19 @@ class Stage:
         self.parameters = (options or {}).get('parameters', {})
         self.inputs = (options or {}).get('inputs', [])
         self.timeout = (options or {}).get('timeout_seconds')
-        kind = name.partition('.')[0]
+        self.kind = name.partition('.')[0]
+        self.min_coverage = (options or {}).get('min_coverage')
+        self.coverage_report = None
+        self.coverage_file = None
+        if self.min_coverage is not None:
+            self.coverage_file = (workspace or repo.parent) / 'coverage.out'
+        self.node_test = self.kind in ('unit', 'nodetest')
+        self.script = self.kind in SCRIPTS or self.kind in ('build', 'test')
         self.test_report = None
-        self.go_tests = GoTestEvents() if test_reports and kind == 'gotest' else None
-        self.auto_junit = test_reports and kind in ('unit', 'nodetest')
+        self.go_tests = GoTestEvents() if test_reports and self.kind == 'gotest' else None
+        self.auto_junit = test_reports and self.node_test
         self.junit = None
-        if self.auto_junit or test_reports and (kind in SCRIPTS or kind in ('build', 'test')):
+        if self.auto_junit or test_reports and self.script:
             # Always outside of the checkout, in this instance's fresh directory.
             self.junit = (workspace or repo.parent) / 'junit.xml'
         self.child = None
@@ -276,7 +284,40 @@ class Stage:
 
     def report_success(self):
         self.upload(final=True)
-        progress(self.name, 'succeeded', self.test_report)
+        progress(self.name, 'succeeded', self.test_report, self.coverage_report)
+
+    def collect_coverage(self):
+        try:
+            data = read_regular(self.coverage_file, 4 * MIB)
+        except OSError:
+            raise InvalidPipeline('Expected a nonempty regular coverage report up to 4 MiB') from None
+        report = parse_coverage(data, node=self.node_test)
+        if (self.kind == 'gotest' and report['format'] != 'go' or
+                self.node_test and report['format'] != 'lcov'):
+            raise InvalidPipeline('Unexpected automatic coverage format')
+        self.coverage_report = report
+        covered, total = report['covered'], report['total']
+        unit = 'statements' if report['format'] == 'go' else 'lines'
+        passed = 100 * covered >= total * self.min_coverage
+        self.output.extend(f'\nCoverage ({report["format"]}): {covered}/{total} {unit}, '
+                           f'minimum {self.min_coverage}%.\n'.encode())
+        if not passed:
+            raise InvalidPipeline('Coverage below the configured minimum')
+
+    def collect_reports(self, exit_code):
+        # A bad report cannot discard a valid sibling result for this task.
+        errors = []
+        if self.coverage_file:
+            try:
+                self.collect_coverage()
+            except InvalidPipeline as exc:
+                errors.append(f'Coverage: {exc}')
+        try:
+            self.collect_tests(exit_code)
+        except InvalidPipeline as exc:
+            errors.append(str(exc))
+        if errors:
+            raise InvalidPipeline('\n'.join(errors))
 
     def read_junit(self):
         try:
@@ -297,7 +338,8 @@ class Stage:
             report = self.go_tests.report() if self.go_tests else self.read_junit()
             if report is None:
                 return
-            if len(encode(dict(stage=self.name, status='succeeded', test_report=report))) > LIMITS['progress']:
+            payload = progress_data(self.name, 'succeeded', report, self.coverage_report)
+            if len(encode(payload)) > LIMITS['progress']:
                 raise InvalidPipeline('Test results exceed the 512 KiB progress limit')
         except InvalidPipeline as exc:
             # Automatic instrumentation must not break previously valid suites.
@@ -332,9 +374,15 @@ class Stage:
         cmd = next(self.commands, None)
         if cmd is None:
             return False
-        if self.auto_junit:
-            cmd = [*cmd, '--test-reporter=spec', '--test-reporter-destination=stdout',
-                   '--test-reporter=junit', f'--test-reporter-destination={self.junit}']
+        if self.node_test and (self.junit or self.coverage_file):
+            cmd = [*cmd, '--test-reporter=spec', '--test-reporter-destination=stdout']
+            if self.auto_junit:
+                cmd.extend(['--test-reporter=junit', f'--test-reporter-destination={self.junit}'])
+            if self.coverage_file:
+                cmd.extend(['--experimental-test-coverage', '--test-reporter=lcov',
+                            f'--test-reporter-destination={self.coverage_file}'])
+        if self.coverage_file and self.kind == 'gotest':
+            cmd = [*cmd[:2], f'-coverprofile={self.coverage_file}', *cmd[2:]]
         if self.go_tests:
             cmd = [*cmd[:2], '-json', *cmd[2:]]
         if self.workspace is not None:
@@ -352,6 +400,8 @@ class Stage:
                 env['DEVOPS_INPUT_DIR'] = str(self.workspace / 'inputs')
             if self.junit and not self.auto_junit:
                 env['DEVOPS_JUNIT'] = str(self.junit)
+            if self.coverage_file and self.script:
+                env['DEVOPS_COVERAGE'] = str(self.coverage_file)
             cmd = isolated_command(self.workspace, cmd)
         try:
             self.child = subprocess.Popen(cmd, cwd=self.repo, env={**env, **self.parameters},
@@ -383,11 +433,18 @@ class Stage:
             self.child = None
 
 
-def progress(stage, status, test_report=None):
+def progress_data(stage, status, test_report=None, coverage_report=None):
     data = {'stage': stage, 'status': status}
-    if test_report and status in ('succeeded', 'failed'):
-        data['test_report'] = test_report
-    callback('progress', data)
+    if status in ('succeeded', 'failed'):
+        if test_report:
+            data['test_report'] = test_report
+        if coverage_report:
+            data['coverage_report'] = coverage_report
+    return data
+
+
+def progress(stage, status, test_report=None, coverage_report=None):
+    callback('progress', progress_data(stage, status, test_report, coverage_report))
 
 
 def run_task(stage, env, deadline, checks, source, reporter, check_canceled):
@@ -418,7 +475,7 @@ def run_task(stage, env, deadline, checks, source, reporter, check_canceled):
                         stage.upload(reporter=reporter)
                 exit_code, args = stage.child.returncode, stage.child.args
                 stage.stop()
-                stage.collect_tests(exit_code)
+                stage.collect_reports(exit_code)
                 if exit_code:
                     if stage.name.partition('.')[0] == 'files':
                         stage.output.extend(b'Expected a nonempty file in the selected repository.\n')
@@ -489,7 +546,7 @@ def run_batch(batch, env, deadline, plan, source, elapsed, *, setup=nullcontext,
                     stage.output.extend(f'\n{exc}\n'.encode())
                 stage.output.extend(f'\n[{stage.name}] {status}\n'.encode())
                 stage.upload(final=True)
-                progress(stage.name, status, stage.test_report)
+                progress(stage.name, status, stage.test_report, stage.coverage_report)
         raise failures[0][1]
 
 
@@ -600,6 +657,9 @@ def execute(job, work):
     try:
         # Old executors must reject unsupported schedules or inputs rather
         # than silently skipping them. Reports always use the template kind.
+        with_coverage = str(job.get('kind')).endswith('+coverage')
+        if with_coverage:
+            job = {**job, 'kind': job['kind'].removesuffix('+coverage')}
         with_inputs = str(job.get('kind')).endswith('+inputs')
         if with_inputs:
             job = {**job, 'kind': job['kind'].removesuffix('+inputs')}
@@ -610,6 +670,8 @@ def execute(job, work):
         phases_plan, options = validate_tasks(job)
         if with_inputs != any(opt.get('inputs') for opt in options.values()) or (with_inputs and not phases):
             raise InvalidPipeline('Task inputs do not match the assignment marker')
+        if with_coverage != any('min_coverage' in opt for opt in options.values()) or (with_coverage and not phases):
+            raise InvalidPipeline('Coverage options do not match the assignment marker')
         repo, source, plan = prepare(job, work)
         validate_atom_sources(repo, options)
         scripts = archive_commands(repo, job['stages']) if job['kind'] == 'archive' else {}
@@ -626,7 +688,8 @@ def execute(job, work):
     binary = work / 'devops'
     web = repo / 'frontend'
     env = {k: v for k, v in os.environ.items()
-           if k not in ('ASSIGNMENT', 'CALLBACK_TOKEN', 'DEVOPS_INPUT_DIR', 'DEVOPS_JUNIT') and not k.startswith('CI_')}
+           if k not in ('ASSIGNMENT', 'CALLBACK_TOKEN', 'DEVOPS_INPUT_DIR', 'DEVOPS_JUNIT', 'DEVOPS_COVERAGE')
+           and not k.startswith('CI_')}
     env.update(CGO_ENABLED='0', CI='true')
     elapsed = {}
 

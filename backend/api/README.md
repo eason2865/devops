@@ -26,7 +26,7 @@ The [cluster profile](../../docs/cluster.zh-CN.md) serves the same routes at the
 
 Create a personal access token in the console and configure it in the adapter's secret store as a Bearer token. The server checks the token owner's current grants on each request. Use only the external `/openapi/` routes in the generated document. The internal browser endpoints require a session and reject Bearer credentials.
 
-The exported operations cover identity, project lookup, build options, Git trigger settings (read only), OCI image registration and lookup, pipeline configuration, runs, stage logs, test results, artifact downloads, checks, releases, deployment reports and monitoring. Administration, membership, token issuance and session endpoints are excluded. Access rules can further restrict the available operations. A deny rule wins and unmatched requests are denied. A single `*` matches one path segment. A trailing `/**` includes the named path and its descendants.
+The exported operations cover identity, project lookup, build options, Git trigger settings (read only), OCI image registration and lookup, pipeline configuration, runs, stage logs, test results, coverage reports, artifact downloads, checks, releases, deployment reports and monitoring. Administration, membership, token issuance and session endpoints are excluded. Access rules can further restrict the available operations. A deny rule wins and unmatched requests are denied. A single `*` matches one path segment. A trailing `/**` includes the named path and its descendants.
 
 For writes, send one unique `Idempotency-Key` per command. Retry a lost response with the original key and identical request body. Submission of a build returns HTTP 202. Poll the project's runs for completion. A release approval records a decision. Deployment reporting records an outcome from a separate executor. ZIP downloads require binary response support in the client.
 
@@ -44,7 +44,7 @@ Send `POST /api/projects/{id}/runs` with the saved `template_ref`, `source_ref`,
 
 The response pins the chosen commits. A pending run with `runtime_sources` and an empty `sha` is waiting for the connector. Poll using the run ID. Search by branch or tag using `q`. If a ref moved, probe again and confirm a new selection. A failed fetch never falls back to the saved sources. One-off runs cannot be rerun, registered as deployment images or released. To promote a change, sync the reviewed refs to the binding and run a regular build.
 
-Before enabling this flow, drain builds and apply migrations through 044 with updated grants. Upgrade the Worker and Git connector, then all API replicas and the UI. Never leave an older Worker consuming this queue. Allow for source archives on the delivery volume. When enabled, stack bundle retention reserves separate slots for regular and one-off builds.
+Before enabling this flow, drain builds and apply migrations through 045 with updated grants. Upgrade the Job image, Worker and Git connector, then all API replicas and the UI. Never leave an older Worker consuming this queue. Allow for source archives on the delivery volume. When enabled, stack bundle retention reserves separate slots for regular and one-off builds.
 
 ## Pipelines and sources
 
@@ -52,7 +52,7 @@ The examples below use the external API prefix for pipeline operations. Use the 
 
 ### Find a delivery record
 
-Pass `q=%2319` to match ID 19 exactly across pages. The ID refers to the build for `runs` (including `view=artifacts`) and `checks`, the release request for `releases`, and the deployment record for `deployments`. Combine it with whitespace-separated literal terms, pipeline filters and a cursor. The server matches all terms case-insensitively. The query accepts up to 200 characters.
+Pass `q=%2319` to match ID 19 exactly across pages. The ID refers to the build for `runs` (including `view=artifacts`), `checks`, `test_reports` and `coverage_reports`, the release request for `releases`, and the deployment record for `deployments`. Combine it with whitespace-separated literal terms, pipeline filters and a cursor. The server matches all terms case-insensitively. The query accepts up to 200 characters.
 
 For deployments, `environment_id` matches a release environment across its historical versions. The environment ID is scoped to the project.
 
@@ -70,7 +70,23 @@ The Job collects Go tests, Node.js tests and Site unit tests automatically. Go p
 
 Limits per task are 1 MiB of XML, 32 levels, 500 cases, 200 characters per case name or suite, 86,400 seconds per case and 512 KiB for the progress message. Go events have a 64 KiB limit per line. If automatic collection is empty, invalid or over the limit, check the task log for a warning. The command exit code still applies. Absence of a report does not establish success. Keep secrets out of names and logs. Only the case name, suite, outcome and duration are stored per case.
 
-Drain builds before applying migration 044 and its grants. Roll out matching Job and Worker images, then update the API and console. Test with a new run. Older images do not collect reports and historical results are not backfilled. Drain again before reverting the application. A database backup includes the reports and the restore check prints the report count.
+### Task coverage gates
+
+Set `min_coverage` in the options of a task instance, as in the [Go example](#configure-tasks). Provide an integer percentage from 0 to 100. Omit the field to disable the gate. Even a threshold of 0 requires a valid report. Missing, invalid, empty or below-threshold coverage fails the task and blocks the build.
+
+| Task | Report source | Unit |
+| --- | --- | --- |
+| `gotest` | Automatic Go coverprofile | Statements |
+| `nodetest`, Site `unit` | Automatic LCOV | Lines |
+| `shell`, `python`, `node`, Archive `build` and `test` | Script writes a Go coverprofile, LCOV, Cobertura XML or JaCoCo XML to `$DEVOPS_COVERAGE` | Statements for Go, lines otherwise |
+
+Use a single UTF-8 regular file up to 4 MiB with no additional links. The report must cover a nonempty set of up to 1,000,000,000 measurable units. Merge LCOV records per source before submitting. Cobertura must include the root line counts and JaCoCo must include the report-level `LINE` counter. Keep the JUnit output in a separate file. Only aggregate coverage counts and the format are retained. Review the pipeline and its source before relying on script-generated results.
+
+Read `GET /openapi/projects/{id}/coverage_reports` with `checks.view`. Migration 045 adds no allow rule. To grant PAT access, allow `GET /openapi/projects/*/coverage_reports` or the equivalent path for one project. Use `pipeline_id`, `q` and `cursor` to select up to 20 reports per page, newest ID first. For example, `?q=%2319+lcov` finds LCOV reports for build 19. Only valid reports from the current attempt appear, including those from failed tasks. The API computes `passed` using `covered × 100 ≥ total × min_coverage` without rounding. Read `task_status` separately because a test or command can still fail after meeting the threshold.
+
+### Upgrading report collection
+
+Drain builds and apply migrations through 045 with updated grants. Deploy matching Job and Worker images, then update all API replicas and the console. Verify both report types with a new run. Earlier runs keep their original results without backfilling. A database backup includes both report tables and the restore check prints their counts. Before reverting to a version without coverage support, remove coverage settings from active pipelines and drain builds. Avoid rerunning builds with a saved coverage gate on older versions.
 
 ### Select a pipeline and run it
 
@@ -94,6 +110,12 @@ On a project with a bound source, use `POST /openapi/projects/{id}/pipelines` to
       "name": "Verify inputs",
       "path": "ci/check.sh",
       "timeout_seconds": 60,
+      "parameters": {}
+    },
+    "gotest": {
+      "name": "Go unit tests",
+      "min_coverage": 80,
+      "timeout_seconds": 300,
       "parameters": {}
     }
   }

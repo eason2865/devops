@@ -81,10 +81,10 @@ func (p progress) advance(groups [][]string, plan branchPlan, states map[string]
 }
 
 func (p progress) report(ctx context.Context, db *pgxpool.Pool) error {
-	return p.reportWithTests(ctx, db, nil)
+	return p.reportResults(ctx, db, nil, nil)
 }
 
-func (p progress) reportWithTests(ctx context.Context, db *pgxpool.Pool, tests *taskTestReport) error {
+func (p progress) reportResults(ctx context.Context, db *pgxpool.Pool, tests *taskTestReport, coverage *coverageReport) error {
 	if p.Attempt <= 0 || p.Stage == "" || p.Status == "" {
 		return errors.New("missing stage or attempt")
 	}
@@ -95,10 +95,12 @@ func (p progress) reportWithTests(ctx context.Context, db *pgxpool.Pool, tests *
 		var statuses map[string]string
 		var author int64
 		var rerun, temporary bool
-		err := tx.QueryRow(ctx, `SELECT stages,stage_groups,stage_branches,stage_status,created_by,rerun_of IS NOT NULL,runtime_sources IS NOT NULL FROM build_run
+		var minimum *int64
+		err := tx.QueryRow(ctx, `SELECT stages,stage_groups,stage_branches,stage_status,created_by,rerun_of IS NOT NULL,runtime_sources IS NOT NULL,
+			(task_options->$4::text->>'min_coverage')::bigint FROM build_run
 			WHERE project_id=$1 AND id=$2 AND status='running' AND attempt=$3
 			AND template_ref IN `+supportedTemplatesSQL+` AND lease_until>clock_timestamp()
-			FOR UPDATE`, p.Project, p.Run, p.Attempt).Scan(&stages, &groups, &branches, &statuses, &author, &rerun, &temporary)
+			FOR UPDATE`, p.Project, p.Run, p.Attempt, p.Stage).Scan(&stages, &groups, &branches, &statuses, &author, &rerun, &temporary, &minimum)
 		if err != nil {
 			return err
 		}
@@ -115,7 +117,10 @@ func (p progress) reportWithTests(ctx context.Context, db *pgxpool.Pool, tests *
 		if err = p.advance(groups, branches, statuses); err != nil {
 			return err
 		}
-		// A stale callback or expired lease must roll back both writes.
+		// A stale callback or expired lease must roll back every result.
+		if err := coverage.record(ctx, tx, p, minimum); err != nil {
+			return err
+		}
 		if tests != nil {
 			if err := tests.save(ctx, tx, p); err != nil {
 				return err

@@ -254,9 +254,10 @@ func (c *controller) callback(w http.ResponseWriter, r *http.Request) {
 		return
 	case "progress":
 		var change struct {
-			Stage  string          `json:"stage"`
-			Status string          `json:"status"`
-			Tests  *taskTestReport `json:"test_report"`
+			Stage    string          `json:"stage"`
+			Status   string          `json:"status"`
+			Tests    *taskTestReport `json:"test_report"`
+			Coverage *coverageReport `json:"coverage_report"`
 		}
 		if err = readCommand(http.MaxBytesReader(w, r.Body, 512<<10), &change); err == nil {
 			p := progress{key, attempt, change.Stage, change.Status}
@@ -264,7 +265,7 @@ func (c *controller) callback(w http.ResponseWriter, r *http.Request) {
 				err = change.Tests.validate(c, p)
 			}
 			if err == nil {
-				err = p.reportWithTests(r.Context(), c.db, change.Tests)
+				err = p.reportResults(r.Context(), c.db, change.Tests, change.Coverage)
 			}
 		}
 	case "bundle":

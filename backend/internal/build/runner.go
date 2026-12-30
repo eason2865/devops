@@ -55,11 +55,16 @@ func (a assignment) forExecutor() assignment {
 	if len(a.Branches) > 0 {
 		a.Kind += "+branches"
 	}
+	var inputs, coverage bool
 	for _, task := range a.TaskOptions {
-		if len(task.Inputs) > 0 {
-			a.Kind += "+inputs"
-			break
-		}
+		inputs = inputs || len(task.Inputs) > 0
+		coverage = coverage || task.MinCoverage.enabled
+	}
+	if inputs {
+		a.Kind += "+inputs"
+	}
+	if coverage {
+		a.Kind += "+coverage"
 	}
 	return a
 }

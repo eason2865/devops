@@ -24,10 +24,14 @@ type taskTestCase struct {
 	Duration *int64 `json:"duration_ms"`
 }
 
+func canReportTests(kind string) bool {
+	return artifactProducer(kind) || kind == "unit" || kind == "nodetest" || kind == "gotest"
+}
+
 func (r *taskTestReport) validate(c *controller, p progress) error {
 	invalid := errors.New("invalid task test report")
 	task, _, _ := strings.Cut(p.Stage, ".")
-	if !artifactProducer(task) && task != "unit" && task != "nodetest" && task != "gotest" ||
+	if !canReportTests(task) ||
 		p.Status != "succeeded" && p.Status != "failed" || len(r.Cases) == 0 || len(r.Cases) > 500 {
 		return invalid
 	}
