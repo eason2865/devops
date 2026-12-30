@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, nextTick, ref, useId, watch } from 'vue'
 import {
   Logs,
+  ChevronRight,
   CircleCheck,
   CircleX,
   Clock,
@@ -15,9 +16,16 @@ import type { Run } from './api'
 import { label } from './navigation'
 import { translateError } from './i18n'
 import { taskName, stageTitle } from './stages'
+import RunNode from './RunNode.vue'
 import CellText from './CellText.vue'
 
-const props = defineProps<{ run: Run; showLogs?: boolean; compact?: boolean }>()
+const props = defineProps<{
+  run: Run
+  path?: string
+  pauseLogs?: boolean
+  showLogs?: boolean
+  compact?: boolean
+}>()
 defineEmits<{ logs: [stage: string] }>()
 const states = {
   pending: { name: '等待|Waiting', icon: Clock },
@@ -65,6 +73,47 @@ const groups = computed(() => {
   return rows
 })
 const tasks = computed(() => groups.value.flatMap((group) => group.tasks))
+const detailId = useId()
+const timeline = ref<HTMLOListElement>()
+const chosen = ref('')
+const selected = computed<string>((previous) => {
+  if (!props.path || !props.showLogs) return ''
+  const list = tasks.value
+  return (
+    (
+      list.find((t) => t.id === chosen.value) ??
+      list.find((t) => t.state === 'failed') ??
+      list.find((t) => t.state === 'running') ??
+      list.find((t) => t.id === previous) ??
+      list.find((t) => t.id !== 'prepare' && t.id !== 'archive') ??
+      list[0]
+    )?.id ?? ''
+  )
+})
+async function selectNode(id: string, event: MouseEvent) {
+  const button = event.currentTarget as HTMLElement
+  chosen.value = id
+  await nextTick()
+  // On small screens the old detail panel may have been above the new selection.
+  if (button.getBoundingClientRect().top < 0) button.scrollIntoView({ block: 'center' })
+}
+watch(
+  selected,
+  (id) => {
+    if (!id) {
+      chosen.value = ''
+      return
+    }
+    // Keep the active node visible inside a long timeline without scrolling the page.
+    const list = timeline.value
+    const item = list?.querySelector('[aria-pressed="true"]')
+    if (!list || !item || !list.clientHeight) return
+    const box = list.getBoundingClientRect()
+    const row = item.getBoundingClientRect()
+    if (row.top < box.top || row.bottom > box.bottom) list.scrollTop += row.top - box.top - 24
+  },
+  { flush: 'post' },
+)
 const passed = computed(() => tasks.value.filter((item) => item.state === 'succeeded').length)
 const progress = computed(() => {
   const run = props.run
@@ -109,7 +158,10 @@ const progress = computed(() => {
     </span>
     <CellText
       class="run-progress"
-      :class="{ danger: run.status === 'failed', live: run.status === 'running' }"
+      :class="{
+        danger: run.status === 'failed',
+        live: run.status === 'running',
+      }"
       :text="progress"
     />
   </span>
@@ -120,42 +172,62 @@ const progress = computed(() => {
         >{{ label('版本|Version') }} {{ run.pipeline_version }}</small
       >
     </div>
-    <ol>
-      <li v-for="group in groups" :key="group.tasks[0].id">
-        <div class="stage-name">
-          <strong>{{ group.title }}</strong>
-          <small v-if="group.tasks.length > 1"
-            ><GitFork />{{ label('并行|Parallel') }} × {{ group.tasks.length }}</small
-          >
-        </div>
-        <div class="tasks">
-          <div
-            v-for="item in group.tasks"
-            :key="item.id"
-            :data-stage="item.id"
-            :data-state="item.state"
-          >
-            <span class="task-name"
-              >{{ item.name }}<small v-if="item.target">{{ item.target }}</small></span
+    <div class="stage-layout" :class="{ inspecting: selected }">
+      <ol ref="timeline">
+        <li v-for="group in groups" :key="group.tasks[0].id">
+          <div class="stage-name">
+            <strong>{{ group.title }}</strong>
+            <small v-if="group.tasks.length > 1"
+              ><GitFork />{{ label('并行|Parallel') }} × {{ group.tasks.length }}</small
             >
-            <span :class="['badge', item.state]"
-              ><component :is="item.icon" />{{ item.caption }}</span
-            >
-            <button
-              v-if="showLogs && item.state !== 'skipped'"
-              type="button"
-              class="text"
-              :aria-label="label('查看日志|View logs') + ' · ' + item.name"
-              :title="label('查看日志|View logs') + ' · ' + item.name"
-              aria-haspopup="dialog"
-              @click="$emit('logs', item.id)"
-            >
-              <Logs />
-            </button>
           </div>
-        </div>
-      </li>
-    </ol>
+          <div class="tasks">
+            <div
+              v-for="item in group.tasks"
+              :key="item.id"
+              :data-stage="item.id"
+              :data-state="item.state"
+            >
+              <component
+                :is="selected ? 'button' : 'div'"
+                class="select-node"
+                :type="selected ? 'button' : undefined"
+                :aria-pressed="selected ? selected === item.id : undefined"
+                :aria-controls="selected ? detailId : undefined"
+                @click="selectNode(item.id, $event)"
+              >
+                <span class="task-name"
+                  >{{ item.name }}<small v-if="item.target">{{ item.target }}</small></span
+                >
+                <span :class="['badge', item.state]"
+                  ><component :is="item.icon" />{{ item.caption }}</span
+                >
+                <ChevronRight v-if="selected" class="indicator" />
+              </component>
+              <button
+                v-if="showLogs && item.state !== 'skipped'"
+                type="button"
+                class="text"
+                :aria-label="label('查看日志|View logs') + ' · ' + item.name"
+                :title="label('查看日志|View logs') + ' · ' + item.name"
+                aria-haspopup="dialog"
+                @click="$emit('logs', item.id)"
+              >
+                <Logs />
+              </button>
+            </div>
+          </div>
+        </li>
+      </ol>
+      <RunNode
+        v-if="path && selected"
+        :id="detailId"
+        :run="run"
+        :path="path"
+        :stage="selected"
+        :pause-logs="pauseLogs"
+      />
+    </div>
   </section>
 </template>
 <style scoped>
@@ -339,7 +411,8 @@ li:not(:last-child)::before {
 }
 [data-stage] {
   border: 1px solid var(--line);
-  padding: 5px 9px 5px 12px;
+  padding: 3px 6px;
+  gap: 2px;
   min-height: 42px;
   border-radius: 7px;
   min-width: 0;
@@ -366,43 +439,100 @@ li:not(:last-child)::before {
   padding: 2px 7px;
   flex: none;
 }
-[data-stage] button {
+[data-stage] button.text {
   min-height: 30px;
   padding: 5px;
   position: static;
 }
-@container stage-list (min-width: 840px) {
-  .tasks {
-    grid-template-columns: repeat(auto-fit, minmax(212px, 1fr));
+.select-node {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  font-weight: 500;
+  padding: 4px;
+  white-space: normal;
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+}
+.select-node:hover,
+.select-node[aria-pressed='true'] {
+  color: var(--link);
+}
+[data-stage]:has([aria-pressed='true']) {
+  border-color: var(--accent);
+  background: var(--subtle);
+}
+.indicator {
+  width: 14px;
+  color: var(--muted);
+}
+[aria-pressed='true'] .indicator {
+  color: var(--link);
+}
+.inspecting {
+  display: grid;
+  grid-template-columns: minmax(268px, 36%) minmax(0, 1fr);
+  gap: 18px;
+}
+.inspecting ol {
+  max-height: clamp(340px, 56dvh, 640px);
+  overflow-y: auto;
+  padding-right: 5px;
+  min-width: 0;
+}
+.inspecting li {
+  display: block;
+  padding-left: 18px;
+}
+.inspecting .stage-name {
+  padding: 0 0 5px;
+  overflow-wrap: anywhere;
+}
+.inspecting .stage-name::before {
+  left: -18px;
+  top: 6px;
+}
+.inspecting li:not(:last-child)::before {
+  top: 13px;
+  bottom: -14px;
+}
+.inspecting .stage-name small {
+  display: inline-flex;
+  margin: 0 0 0 7px;
+}
+@container stage-list (max-width: 719px) {
+  .inspecting {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+  }
+  .inspecting ol {
+    display: contents;
+  }
+  .inspecting li:has([aria-pressed='true']) ~ li {
+    order: 1;
+  }
+  .inspecting .inspector {
+    width: 100%;
+    margin: 4px 0 12px;
+  }
+  .indicator {
+    transform: rotate(90deg);
   }
 }
-@container stage-list (max-width: 520px) {
-  li {
-    display: block;
-    padding-left: 18px;
-  }
-  .stage-name {
-    padding: 0 0 5px;
-  }
-  .stage-name::before {
-    left: -18px;
-    top: 6px;
-  }
-  li:not(:last-child)::before {
-    top: 13px;
-    bottom: -14px;
-  }
-  .stage-name small {
-    display: inline-flex;
-    margin: 0 0 0 7px;
-  }
-  [data-stage] {
-    padding: 5px;
-    gap: 5px;
+@container stage-list (max-width: 380px) {
+  .select-node {
     flex-wrap: wrap;
   }
   .task-name {
     flex: 1 1 80px;
+  }
+  .indicator {
+    display: none;
   }
 }
 </style>

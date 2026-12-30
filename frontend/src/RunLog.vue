@@ -3,7 +3,6 @@ import { ArrowDownToLine, RefreshCw, WrapText } from '@lucide/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError, explain, request, type Run } from './api'
 import { locale, t, translateError } from './i18n'
-import Modal from './Modal.vue'
 import { label } from './navigation'
 import { taskName } from './stages'
 import { transientReadError } from './usePages'
@@ -23,12 +22,14 @@ const props = defineProps<{
   path: string
   runId: string
   initialStage?: string
+  fixedStage?: string
+  paused?: boolean
   taskOptions?: Run['task_options']
 }>()
-defineEmits<{ close: [] }>()
 
 const log = ref<RunLogs>()
-const stage = ref(props.initialStage || '')
+const choice = ref(props.initialStage || '')
+const stage = computed(() => props.fixedStage ?? choice.value)
 const loading = ref(false)
 const error = ref('')
 const wrap = ref(true)
@@ -51,14 +52,12 @@ const updated = computed(() => {
 const text = computed(() =>
   selected.value
     .map((item) => {
-      const notes = [taskName(item.stage, props.taskOptions)]
+      const notes = props.fixedStage ? [] : [taskName(item.stage, props.taskOptions)]
       if (item.truncated) notes.push(label('仅显示末尾 16 KiB|Last 16 KiB only'))
       if (!item.complete)
         notes.push(active.value ? label('实时片段|Live snapshot') : label('未完整回传|Partial log'))
       return (
-        '── ' +
-        notes.join(' · ') +
-        ' ──\n' +
+        (notes.length ? '── ' + notes.join(' · ') + ' ──\n' : '') +
         (item.content || label('此阶段无输出|No output from this stage'))
       )
     })
@@ -85,7 +84,7 @@ watch(
 )
 
 async function load() {
-  if (loading.value || controller.signal.aborted) return
+  if (loading.value || controller.signal.aborted || props.paused) return
   window.clearTimeout(timer)
   loading.value = true
   try {
@@ -110,7 +109,7 @@ async function load() {
   } finally {
     loading.value = false
     const delay = error.value ? retryDelay.value : active.value ? 3 : 0
-    if (delay && !controller.signal.aborted && !document.hidden) {
+    if (delay && !controller.signal.aborted && !document.hidden && !props.paused) {
       timer = window.setTimeout(load, delay * 1000)
     }
   }
@@ -119,6 +118,13 @@ function visibilityChanged() {
   window.clearTimeout(timer)
   if (!document.hidden) void load()
 }
+watch(
+  () => props.paused,
+  (paused) => {
+    if (paused) window.clearTimeout(timer)
+    else if (!document.hidden && (!log.value || active.value || retryDelay.value)) void load()
+  },
+)
 onMounted(() => {
   void load()
   document.addEventListener('visibilitychange', visibilityChanged)
@@ -131,17 +137,13 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <Modal
-    class="run-log"
-    :title="label('运行日志|Run logs') + ' #' + runId"
-    :busy="false"
-    error=""
-    @close="$emit('close')"
-  >
+  <div :class="{ inline: fixedStage }">
     <div class="toolbar">
+      <strong v-if="fixedStage">{{ label('节点日志|Task log') }}</strong>
       <select
+        v-else
         v-searchable
-        v-model="stage"
+        v-model="choice"
         :aria-label="label('执行阶段|Stage')"
         :disabled="!log?.items.length"
       >
@@ -195,20 +197,17 @@ onBeforeUnmount(() => {
       >{{ text }}</pre>
     <p v-else-if="!error" class="empty" role="status">{{ empty }}</p>
     <div v-if="log" class="meta">
-      <span class="badge" :class="log.status">{{ t(`runs.${log.status}`) }}</span>
+      <span v-if="!fixedStage" class="badge" :class="log.status">{{
+        t(`runs.${log.status}`)
+      }}</span>
       <span v-if="updated">{{ label('更新于|Updated') }} {{ updated }}</span>
       <span v-if="error">{{ label('显示上次成功读取的日志|Showing the last available log') }}</span>
       <span v-else-if="active">{{ label('每 3 秒刷新|Refreshes every 3 s') }}</span>
     </div>
-  </Modal>
+  </div>
 </template>
 
 <style scoped>
-.run-log {
-  width: min(920px, 96vw);
-  padding: clamp(14px, 3vw, 22px);
-  max-height: 94dvh;
-}
 .toolbar,
 .meta {
   display: flex;
@@ -248,6 +247,32 @@ pre {
   overflow: auto;
   tab-size: 4;
   overscroll-behavior: contain;
+}
+.inline .toolbar {
+  margin-bottom: 6px;
+}
+.inline .actions button {
+  padding: 5px;
+  min-height: 30px;
+}
+.inline .actions svg {
+  width: 16px;
+  height: 16px;
+}
+.inline pre {
+  height: auto;
+  max-height: clamp(148px, 32dvh, 320px);
+  padding: 10px 12px;
+  font-size: 12px;
+}
+.inline .empty {
+  text-align: left;
+  margin: 0;
+  padding: 8px 0;
+  color: var(--muted);
+}
+.inline .meta {
+  margin-top: 6px;
 }
 pre.wrap {
   white-space: pre-wrap;

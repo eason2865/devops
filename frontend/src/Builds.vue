@@ -24,7 +24,7 @@ import {
 import { ApiError, explain, mutation, page, request, type Project, type Run } from './api'
 import Modal from './Modal.vue'
 import StageStatus from './StageStatus.vue'
-import RunLog from './RunLog.vue'
+import RunLogDialog from './RunLogDialog.vue'
 import { label } from './navigation'
 import { archiveNotice, archiveRef, pipelineName, type Pipeline } from './stages'
 import { useVisibleRefresh } from './useVisibleRefresh'
@@ -41,6 +41,16 @@ const canCancel = computed(() => permits(props.project, 'pipeline.cancel'))
 const canDownload = computed(() => permits(props.project, 'artifact.download'))
 const path = '/projects/' + props.project.id
 const rows = ref<Run[]>([])
+const expanded = ref(new Set<string>())
+function toggleDetails(id: string, event: Event) {
+  if ((event.currentTarget as HTMLDetailsElement).open) expanded.value.add(id)
+  else expanded.value.delete(id)
+}
+watch(rows, (items) => {
+  for (const id of expanded.value) {
+    if (!items.some((row) => row.id === id)) expanded.value.delete(id)
+  }
+})
 const { pipelineId, scoped, consumeStart } = usePipelineFilter()
 const logRun = ref<Run>()
 const logStage = ref('')
@@ -321,7 +331,11 @@ onBeforeUnmount(() => {
     }}
   </p>
   <p v-if="receipt?.id" class="success" role="status">
-    {{ t(receipt.canceled ? 'runs.cancelledNotice' : 'runs.accepted', { id: receipt.id }) }}
+    {{
+      t(receipt.canceled ? 'runs.cancelledNotice' : 'runs.accepted', {
+        id: receipt.id,
+      })
+    }}
     <button
       v-if="!receipt.canceled && query.trim() && !rows.some((r) => r.id === receipt?.id)"
       class="text"
@@ -331,7 +345,8 @@ onBeforeUnmount(() => {
     </button>
   </p>
   <p v-if="error" class="error" role="alert">
-    {{ translateError(error) }} <span v-if="rows.length">{{ t('runs.stale') }}</span>
+    {{ translateError(error) }}
+    <span v-if="rows.length">{{ t('runs.stale') }}</span>
     <button :disabled="loading" @click="load()">{{ t('shell.retry') }}</button>
   </p>
   <section class="card history" v-if="rows.length" :aria-label="t('runs.title')">
@@ -343,7 +358,7 @@ onBeforeUnmount(() => {
       <span>{{ t('workspace.actions') }}</span>
     </div>
     <article v-for="r in rows" :key="r.id" class="run-row">
-      <details>
+      <details @toggle="toggleDetails(r.id, $event)">
         <summary>
           <span class="badge" :class="r.status"
             ><component :is="status[r.status][1]" />{{ t(status[r.status][0]) }}</span
@@ -369,7 +384,9 @@ onBeforeUnmount(() => {
           <time :datetime="r.created_at">
             <span>{{ new Date(r.created_at).toLocaleDateString(locale) }}</span>
             <span>{{
-              new Date(r.created_at).toLocaleTimeString(locale, { hourCycle: 'h23' })
+              new Date(r.created_at).toLocaleTimeString(locale, {
+                hourCycle: 'h23',
+              })
             }}</span>
           </time>
         </summary>
@@ -377,8 +394,15 @@ onBeforeUnmount(() => {
           <CircleX /><span>{{ translateError(r.reason) }}</span>
         </div>
         <StageStatus
-          v-if="r.stages?.length || r.groups?.length || r.stage_status?.prepare"
+          v-if="
+            r.stages?.length ||
+            r.groups?.length ||
+            r.stage_status?.prepare ||
+            r.stage_status?.archive
+          "
           :run="r"
+          :path="expanded.has(r.id) ? path : undefined"
+          :pause-logs="!!logRun"
           :show-logs="permits(project, 'pipeline.view')"
           @logs="showLog(r, $event)"
         />
@@ -482,7 +506,7 @@ onBeforeUnmount(() => {
     @update:model-value="navigate"
     :disabled="loading || busy"
   />
-  <RunLog
+  <RunLogDialog
     v-if="logRun && permits(project, 'pipeline.view')"
     :key="logRun.id"
     :path="path"
@@ -493,7 +517,11 @@ onBeforeUnmount(() => {
   />
   <Modal
     v-if="action"
-    :title="t(action.kind === 'cancel' ? 'runs.cancelTitle' : 'runs.rerunTitle', { id: action.id })"
+    :title="
+      t(action.kind === 'cancel' ? 'runs.cancelTitle' : 'runs.rerunTitle', {
+        id: action.id,
+      })
+    "
     :busy
     :error="actionError"
     @close="action = undefined"

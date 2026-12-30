@@ -133,7 +133,7 @@ In a second terminal at the repository root, bind the current Git HEAD. Replace 
 python3 scripts/runner.py bind 1 stack
 ```
 
-1. As `dev01`, open **Pipelines → CI pipelines** and run the default Kubernetes CI pipeline. Inspect the stages under **Runs**. The console keeps the last 16 KiB of each task's logs for the current attempt.
+1. As `dev01`, open **Pipelines → CI pipelines** and run the default Kubernetes CI pipeline. Expand a build under **Runs** and select a task to inspect its saved configuration, effective parameters and logs. The console keeps the last 16 KiB of each task's logs for the current attempt.
 2. As `qa01`, open **Pipelines → Quality reports** to verify the ZIP digest, archive structure and HTML.
 3. As `dev01`, request a staging release for that build. As `qa01`, review the request. The latest check for the artifact must pass at request, approval, staging download and successful deployment reporting.
 
@@ -169,7 +169,7 @@ Administrators can create users and rotate sign-in credentials. Resetting a cred
 
 ## Release and upgrades
 
-Use an annotated tag for a reproducible source version. Release 1.3.0 requires migrations 001–038. Migration 038 adds per-pipeline source bindings. Existing pipelines inherit the project source until you configure a separate binding.
+Use an annotated tag for a reproducible source version. Release 1.3.1 requires migrations 001–038. Migration 038 adds per-pipeline source bindings. Existing pipelines inherit the project source until you configure a separate binding.
 
 Pause repository syncs and production releases during the upgrade. Update the console, all API replicas, worker, build Job toolchain, optional Git connector and production drivers together. Back up each operator’s production claim journal. Before upgrading, [rehearse a database restore](docs/operations.zh-CN.md#验证备份) and review the [migration notes](docs/migrations.zh-CN.md). On Docker Desktop, [back up delivery data](docs/operations.zh-CN.md#同时备份交付文件) with `python3 scripts/backup.py --include-delivery`. Back up secrets, images and external storage separately.
 

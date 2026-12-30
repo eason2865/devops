@@ -19,7 +19,7 @@ import { t, locale, translateError } from './i18n'
 import { label } from './navigation'
 import CellText from './CellText.vue'
 import StageStatus from './StageStatus.vue'
-import RunLog from './RunLog.vue'
+import RunLogDialog from './RunLogDialog.vue'
 import { pipelineName } from './stages'
 
 interface Summary {
@@ -295,7 +295,7 @@ const metrics = computed(() => {
         </button>
       </div>
     </section>
-    <RunLog
+    <RunLogDialog
       v-if="logRun && canReadRuns"
       :key="logRun.id"
       :path="base"
