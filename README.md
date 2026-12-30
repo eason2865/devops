@@ -1,69 +1,177 @@
 # DevOps
 
-[中文](README.zh-CN.md) · [Kubernetes operations](docs/operations.zh-CN.md) · [HTTP API](backend/api/README.md)
+[简体中文](README.zh-CN.md) · [Architecture](#architecture) · [CI workflow](#ci-workflow) · [Production CD workflow](#production-cd-workflow) · [Quick start](#quick-start) · [HTTP API](backend/api/README.md)
 
-DevOps is a bilingual CI/CD console for trusted Kubernetes environments. A project connects pinned Git revisions with versioned CI pipelines, artifacts, quality reports, review decisions and deployment history. Effective permissions determine access to menus and actions. The API enforces the same grants on every request.
+DevOps is an open-source, self-hosted CI/CD console for Kubernetes with English and Chinese interfaces. Trace a deployment back to its image, reviewer, build artifact and Git commits, or open a failed build to inspect the logs for the task that failed.
 
-For a separate cluster, see the [HTTPS gateway and external PostgreSQL installation](docs/cluster.zh-CN.md). The default installer targets Docker Desktop.
+A project can have multiple CI and CD pipelines. **CI defines the build, CD selects an environment, and a release request pins the version to deploy.** Teams can promote the same build to several environments through separate requests. A named production CD pipeline can also deploy a permitted external OCI image independently of CI.
 
-## Release and upgrades
+| Workflow | What you can do in the console |
+| --- | --- |
+| Build | Select Git repositories, arrange sequential and parallel tasks, inspect stage status, logs and artifacts |
+| Release | Verify artifacts, register image digests, request and review releases, track deployment and rollback results |
+| Troubleshoot | Check 24-hour build results and queue depth, inspect Pods by service or node, and review warning events |
+| Manage access | Assign project roles, configure variables, manage personal access tokens and OpenAPI rules, and search the audit log |
 
-Use an annotated tag for a reproducible source version. Release 1.3.0 requires migrations 001–038. Migration 038 adds per-pipeline source bindings. Existing pipelines inherit the project source until you configure a separate binding.
+## Architecture
 
-Pause repository syncs and production releases during the upgrade. Update the console, all API replicas, worker, build Job toolchain, optional Git connector and production drivers together. Back up each operator’s production claim journal. Before upgrading, [rehearse a database restore](docs/operations.zh-CN.md#验证备份) and review the [migration notes](docs/migrations.zh-CN.md). On Docker Desktop, [back up delivery data](docs/operations.zh-CN.md#同时备份交付文件) with `python3 scripts/backup.py --include-delivery`. Back up secrets, images and external storage separately.
+The default installation runs in the `devops` Kubernetes namespace. Browsers and API clients reach the API through Nginx. Builds run inside the cluster. A trusted operator host initiates deployments.
 
-## Start locally
+```mermaid
+flowchart TB
+    UI["Browser · Vue console"] -->|/api/| Web["Nginx gateway"]
+    Client["API clients · PAT"] -->|/openapi/| Web
+    Operator["Operator host"] -->|/openapi/| Web
+    Operator -->|Deploy or roll back| Target["Target environment"]
+    Web --> API["Go API"]
+    API <--> DB[("PostgreSQL")]
+    Git["Optional Git connector"] <--> Worker["Go worker"]
+    Worker <--> DB
+    Worker <--> Job["Build Job"]
+    Worker <--> PVC[("Delivery volume")]
+    classDef core fill:#e4f6fc,stroke:#1987a7,color:#0b425a
+    class API,Worker core
+```
+
+- **API and worker** run the same Go image with separate `server` and `worker` commands and database credentials. The API checks permissions and records requests. The worker claims builds from PostgreSQL. An optional Git connector fetches source from authorized remote repositories.
+- **Build Jobs** run once per attempt. A sidecar fetches source from the worker and sends back progress, logs and results. PostgreSQL stores run records, log tails and downloadable ZIPs. The worker's persistent volume holds source archives, build bundles and log files.
+- **Release operators** run a driver that reads an approved plan, updates the target and reports the outcome to the API. Approval alone never starts a deployment. Build Jobs do not need deployment credentials.
+
+## CI workflow
+
+This example uses the Kubernetes CI template for this repository. Group the three checks in one stage, then build the backend and frontend in parallel in the next stage. Every task in a stage must succeed before the next stage starts.
+
+```mermaid
+flowchart LR
+    Source["Source snapshot"] --> Verify["Go and TypeScript"]
+    Source --> Contract["API contracts"]
+    Source --> Guards["Script syntax"]
+    Verify --> Gate{"All pass?"}
+    Contract --> Gate
+    Guards --> Gate
+    Gate -->|Yes| Backend["Build backend"]
+    Gate -->|Yes| Frontend["Build frontend"]
+    Gate -->|No| Failed["Record failure"]
+    Backend --> Archive["Archive outputs"]
+    Frontend --> Archive
+    classDef task fill:#e4f6fc,stroke:#1987a7,color:#0b425a
+    class Verify,Contract,Guards,Backend,Frontend task
+```
+
+Each run pins the Git commits, source archive digest and pipeline version. A saved, named CI pipeline can inherit the project sources or pin a primary repository and up to eight additional repositories. Drag tasks into a stage to run up to three in parallel. Double-click a task to configure its inputs, timeout and non-secret parameters.
+
+| Template | Use case | Output |
+| --- | --- | --- |
+| Kubernetes CI (`stack`) | Build the Go backend and Vue frontend in this repository | Application bundle and ZIP manifest |
+| Site (`site`) | Test, build and verify a single-page site | ZIP containing `index.html` |
+| [Archive CI](docs/archive.zh-CN.md) (`archive`) | Combine Shell, Python and Node.js scripts, Go and Node.js tests, and file checks | ZIP with a run receipt or a single file, for verification and download only |
+
+All three templates support the six reusable tasks listed under Archive CI. Each reusable task runs on its own copy of the selected repository. See [pipeline configuration](docs/pipeline.zh-CN.md) and [Job execution](docs/jobs.zh-CN.md).
+
+## Production CD workflow
+
+The built-in Kubernetes driver deploys a canary before updating the stable replicas. An internal build needs a passing artifact check and a registered image. An external image needs a valid permit. Both paths pin an OCI digest and require a reviewer other than the requester.
+
+```mermaid
+sequenceDiagram
+    participant P as Publisher
+    participant A as DevOps API
+    participant R as Reviewer
+    participant D as Operator host
+    participant K as Kubernetes
+    P->>A: Submit target and OCI digest
+    R->>A: Review and approve
+    D->>A: Validate target and claim approved plan
+    D->>K: Start canary
+    K-->>D: Pod readiness and service endpoints
+    opt Canary passes
+        D->>K: Promote, verify and scale down canary
+    end
+    opt Canary or stable verification fails
+        D->>K: Attempt rollback and verify
+    end
+    D->>A: Report outcome
+```
+
+Prepare stable and canary Deployments behind one Service. The driver checks Pod readiness and service endpoints and attempts to restore the previous version if verification fails. After an interruption, retry the same command as the original publisher to reconcile live state and saved receipts. See [production rollouts and rollback](docs/production.zh-CN.md).
+
+For staging, the `stack` driver updates DevOps on the local Docker Desktop cluster. The `site` driver can publish to a single VM through Ansible. Other site targets require a trusted adapter.
+
+## Quick start
+
+The steps below target Docker Desktop. For a separate cluster, follow the [HTTPS gateway and external PostgreSQL installation guide](docs/cluster.zh-CN.md).
+
+### Start the console
 
 Use a single-node Docker Desktop Kubernetes cluster with context `docker-desktop`, node `desktop-control-plane`, native sidecar support, a default StorageClass and the local Docker engine. Install Git, Bash, Make, OpenSSL, Python 3.10+, Go as specified in [go.mod](backend/go.mod), Node.js 24, pnpm 11 and kubectl with Kustomize. The local driver requires macOS or Linux.
 
 ```sh
+git clone https://github.com/eason2865/devops.git
+cd devops
 make verify contract guards manifests
 make up
 make status
 make forward
 ```
 
-Open [the console](http://127.0.0.1:18180). The foreground port forward binds to loopback. Initial sign-in credentials are private files under `.local/k8s/secrets/`. Use `admin` to create a project and assign a maintainer. Use the separate `maintainer`, `developer` and `tester` identities to manage membership, build or review according to their assigned roles. The built-in platform administrator has full access to all projects. Ordinary users need membership. Nobody can approve their own release. No projects are seeded.
+Leave the port forward running and open [the console](http://127.0.0.1:18180). A fresh installation has no projects. Sign in using the contents of the token files under `.local/k8s/secrets/`.
 
-## Run a pipeline
+| Console name | Token file | Suggested setup for the first project |
+| --- | --- | --- |
+| `admin` | `admin` | Create the project and select `ops01` as its first maintainer |
+| `ops01` | `maintainer` | Add the two members below and assign their roles |
+| `dev01` | `developer` | Developer and publisher |
+| `qa01` | `tester` | Tester and approver |
 
-After creating a project, assign the developer the developer and publisher roles, and assign the reviewer the tester and approver roles. Replace the numeric arguments with actual project and release IDs.
+The built-in administrator has full access to every project. Other accounts need project membership. Nobody can approve their own release.
+
+### Run your first pipeline
+
+In a second terminal at the repository root, bind the current Git HEAD. Replace `1` with your project ID. Bind only trusted repositories and rebind after a commit.
 
 ```sh
 python3 scripts/runner.py bind 1 stack
 ```
 
-Binding snapshots the current Git HEAD. Rebind after a commit. The worker dispatches Kubernetes Jobs from PostgreSQL. No workstation daemon is required.
+1. As `dev01`, open **Pipelines → CI pipelines** and run the default Kubernetes CI pipeline. Inspect the stages under **Runs**. The console keeps the last 16 KiB of each task's logs for the current attempt.
+2. As `qa01`, open **Pipelines → Quality reports** to verify the ZIP digest, archive structure and HTML.
+3. As `dev01`, request a staging release for that build. As `qa01`, review the request. The latest check for the artifact must pass at request, approval, staging download and successful deployment reporting.
 
-Open CI from the project list or choose **Pipelines → CI pipelines**. The list previews task order and parallel branches. Select a workflow to edit it.
+**For a checks-only workflow**, create a named **Custom · Archive CI** pipeline, add a **File check** for `README.md`, save and run. Download the ZIP to inspect the JSON receipt in `artifact.bin`. A build or test script can also produce a single file of up to 1 MiB.
 
-- To deploy this repository, run the default Kubernetes CI pipeline. Inspect stage results, verify the artifact under **Pipelines → Quality reports**, submit a staging request and obtain a separate review. Kubernetes CI and Site retain their required build and validation tasks.
-- For a checks-only workflow, create a named pipeline and choose **Custom · Archive CI**. Add a **File check** for `README.md`, save and run. Download the ZIP to inspect the JSON receipt in `artifact.bin`. [Archive CI](docs/archive.zh-CN.md) also supports a custom file of up to 1 MiB through its build or test script. These artifacts cannot be released.
+### Deploy this repository locally
 
-To deploy an approved staging release, open the account menu at the bottom of the sidebar and select **Personal access tokens**. Use a publisher's personal access token on standard input to promote the approved images. Keep the forward running. The second command restores the recorded previous images.
+Keep the port forward running. Open the account menu at the bottom of the sidebar and choose **Personal access tokens**. Create a publisher's PAT, store it in a private file and set `PUBLISHER_TOKEN_FILE` to its path. Replace the two numbers with your project and approved release IDs.
 
 ```sh
 python3 scripts/deliver.py 1 1 < "$PUBLISHER_TOKEN_FILE"
+```
+
+For rollback, retain the previous images and the operator's receipts. Run the following command as the same publisher. It restores workloads only. Database migrations require separate handling.
+
+```sh
 python3 scripts/deliver.py 1 1 --rollback < "$PUBLISHER_TOKEN_FILE"
 ```
 
-## Operating model
+## Guides
 
-- Kubernetes runs the Vue/Nginx gateway, Go API, worker, PostgreSQL StatefulSet and migration Jobs in namespace `devops`. Only the gateway needs port forwarding.
-- The API and worker run the same backend image with different commands and database credentials. Ephemeral build Jobs use a separate toolchain image. The operator binds trusted sources and promotes the approved artifacts using Docker and kubectl. Never bind an untrusted repository. Keep the local archives, build receipts and Docker images for as long as rollback is required.
-- Admins can create ordinary accounts and rotate their console credentials in Users. New accounts have no project access until a maintainer assigns roles. Resetting a credential revokes all active sessions and personal tokens for that user.
-- From Projects, edit a project to rename it or pause new builds and reruns. Existing jobs continue and remain cancelable.
-- Each project can have multiple CI and CD pipelines. Filter runs, artifacts and checks by CI pipeline. Filter releases and deployments by both CI and CD. A single build can have pending requests for different environments.
-- A saved, named CI pipeline can inherit project sources or pin its own primary repository and up to eight additional repositories. Use **Sources** on the [pipeline canvas](docs/pipeline.zh-CN.md) to select branches or tags. Review the commits and combined archive digest before starting a build.
-- Drag stages, duplicate task settings and group up to three parallel tasks per stage. All templates support Shell, Python and Node.js scripts, Go and Node.js tests, and file checks. Each of these tasks runs on an independent copy of one selected repository. Double-click a task to edit its path, timeout and non-secret parameters.
-- Paste or import a Kubeconfig under Resources. By default only the context name is saved. Optionally encrypt the selected credentials in the browser for [production rollouts](docs/production.zh-CN.md). Back up the operator key in `.local/k8s/secrets/deployment.pem` separately from the database.
-- Register clusters or VMs under Resources. Configure environments under Releases and assign each named CD pipeline an environment. Select an eligible build at release time. Under **Resources → Service health**, switch between services, Pods, nodes and warning events. Node counts cover observed Pods in authorized namespaces.
-- Run history includes the last 16 KiB per stage for new builds. Release requests, approval, staging downloads and successful deployment reports require the latest check of the exact artifact to pass. Retrying an interrupted rollout reconciles the saved Pod templates before reporting the outcome.
-- Use the local staging driver or an operator-run [Kubernetes production rollout](docs/production.zh-CN.md) with an approved OCI digest, a canary replica and readiness-based rollback.
-- Optional operator tools include [Jenkins, Redis, S3 and BuildKit](docs/tools.zh-CN.md).
-- Manage [remote Git repositories](docs/git.zh-CN.md) and [project variables](docs/variables.zh-CN.md). Named production CD pipelines can also deploy [operator-approved external OCI digests](docs/production.zh-CN.md) independently of CI.
-- Optional integrations include [OIDC and OCI registries](docs/integrations.zh-CN.md), [signed GitHub push triggers](docs/git.zh-CN.md) and [versioned pipeline steps](docs/pipeline.zh-CN.md).
-- Overview shows 24-hour build results, duration including queue time, and the current queue. An optional Grafana link carries the project and time range. The bell opens the searchable message center. Announcements support Markdown formatting and preview. The account menu lets users manage multiple personal tokens. Administrators can search the audit log by actor, operation, request ID, status and time range. The [external API](backend/api/README.md) can be exported for an MCP adapter.
+| Task | Documentation |
+| --- | --- |
+| Connect a project | [Git repositories and GitHub push triggers](docs/git.zh-CN.md) · [Project variables](docs/variables.zh-CN.md) · [Pipeline configuration](docs/pipeline.zh-CN.md) |
+| Build and release | [Job troubleshooting](docs/jobs.zh-CN.md) · [Kubernetes operations](docs/operations.zh-CN.md) · [Production canaries and VM staging](docs/production.zh-CN.md) |
+| Integrate external tools | [OIDC and OCI registries](docs/integrations.zh-CN.md) · [Jenkins, Redis, S3, BuildKit, Harbor and Grafana](docs/tools.zh-CN.md) · [OpenAPI and MCP](backend/api/README.md) |
+
+Edit a project in **Projects** to rename it or pause new builds and reruns. Existing builds continue. Register clusters and VMs under **Resources**, then configure environments under **Releases**. Importing Kubeconfig saves only the context name by default. You can encrypt selected credentials in the browser. Back up the operator key `.local/k8s/secrets/deployment.pem` separately from the database.
+
+**Service health** shows workloads in authorized namespaces. Node counts reflect observed Pods. The optional Grafana link in **Overview** carries the project and time range. The bell opens the searchable message center with read tracking and rich-text announcements.
+
+Administrators can create users and rotate sign-in credentials. Resetting a credential revokes the user's active sessions and personal tokens. New accounts require a project role before accessing project data.
+
+## Release and upgrades
+
+Use an annotated tag for a reproducible source version. Release 1.3.0 requires migrations 001–038. Migration 038 adds per-pipeline source bindings. Existing pipelines inherit the project source until you configure a separate binding.
+
+Pause repository syncs and production releases during the upgrade. Update the console, all API replicas, worker, build Job toolchain, optional Git connector and production drivers together. Back up each operator’s production claim journal. Before upgrading, [rehearse a database restore](docs/operations.zh-CN.md#验证备份) and review the [migration notes](docs/migrations.zh-CN.md). On Docker Desktop, [back up delivery data](docs/operations.zh-CN.md#同时备份交付文件) with `python3 scripts/backup.py --include-delivery`. Back up secrets, images and external storage separately.
 
 This is a single-node installation. A public ingress, a hosted identity provider, highly available database and remote build isolation are outside this deployment. See [Security](SECURITY.md) before use.
 
