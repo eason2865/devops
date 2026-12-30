@@ -42,9 +42,8 @@ const canDownload = computed(() => permits(props.project, 'artifact.download'))
 const path = '/projects/' + props.project.id
 const rows = ref<Run[]>([])
 const expanded = ref(new Set<string>())
-function toggleDetails(id: string, event: Event) {
-  if ((event.currentTarget as HTMLDetailsElement).open) expanded.value.add(id)
-  else expanded.value.delete(id)
+function toggleDetails(id: string) {
+  if (!expanded.value.delete(id)) expanded.value.add(id)
 }
 watch(rows, (items) => {
   for (const id of expanded.value) {
@@ -358,8 +357,8 @@ onBeforeUnmount(() => {
       <span>{{ t('workspace.actions') }}</span>
     </div>
     <article v-for="r in rows" :key="r.id" class="run-row">
-      <details @toggle="toggleDetails(r.id, $event)">
-        <summary>
+      <details :open="expanded.has(r.id)">
+        <summary @click.prevent="toggleDetails(r.id)">
           <span class="badge" :class="r.status"
             ><component :is="status[r.status][1]" />{{ t(status[r.status][0]) }}</span
           >
@@ -395,13 +394,11 @@ onBeforeUnmount(() => {
         </div>
         <StageStatus
           v-if="
-            r.stages?.length ||
-            r.groups?.length ||
-            r.stage_status?.prepare ||
-            r.stage_status?.archive
+            expanded.has(r.id) &&
+            (r.stages?.length || r.groups?.length || r.stage_status?.prepare || r.stage_status?.archive)
           "
           :run="r"
-          :path="expanded.has(r.id) ? path : undefined"
+          :path="path"
           :pause-logs="!!logRun"
           :show-logs="permits(project, 'pipeline.view')"
           @logs="showLog(r, $event)"

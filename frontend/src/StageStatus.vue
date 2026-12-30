@@ -98,14 +98,13 @@ async function selectNode(id: string, event: MouseEvent) {
   if (button.getBoundingClientRect().top < 0) button.scrollIntoView({ block: 'center' })
 }
 watch(
-  selected,
-  (id) => {
+  [selected, timeline],
+  ([id, list]) => {
     if (!id) {
       chosen.value = ''
       return
     }
     // Keep the active node visible inside a long timeline without scrolling the page.
-    const list = timeline.value
     const item = list?.querySelector('[aria-pressed="true"]')
     if (!list || !item || !list.clientHeight) return
     const box = list.getBoundingClientRect()
