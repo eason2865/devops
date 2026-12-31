@@ -116,7 +116,7 @@ python3 scripts/deliver.py 1 1 --rollback < "$PUBLISHER_TOKEN_FILE"
 
 - `batch_blocked` 时检查所有审批与前序回执。失败、回退和其他申请覆盖都会阻断后续批次。核实现场后，在准入有效时可重试预发布。生产操作中断按原日志恢复，已上报最终失败的生产操作需重新申请。
 - `batch_stale` 表示首次准入后前序服务已重新部署。停止启动新操作，先核对现场、用原操作标识补报或回退，再重新申请。迟到的成功回执保留在历史中，不能恢复已经失效的批次关系。
-- PAT 调用需要为新路径及相应的单项申请接口配置白名单，见[接口与示例](../backend/api/README.md#multi-service-release-plans)。升级前先排空旧 API 并[迁移到 056](migrations.zh-CN.md#升级到-056)。
+- PAT 调用需要为新路径及相应的单项申请接口配置白名单，见[接口与示例](../backend/api/README.md#multi-service-release-plans)。升级前先排空旧 API 并[迁移到 057](migrations.zh-CN.md#升级到-057)。
 
 ## 部署窗口
 
@@ -128,7 +128,7 @@ python3 scripts/deliver.py 1 1 --rollback < "$PUBLISHER_TOKEN_FILE"
 - 以数据库时钟为准。在申请详情查看实际时段。遇到 `deployment_window_not_open`，等窗口开启再执行。遇到 `deployment_window_closed`，新部署须重新提交申请。窗口不会延长镜像许可或替代质量复检。
 - 预发布时，操作机用发布账号调用本次申请的下载接口。只有窗口内成功的 GET 才为该账号记录准入。HEAD 和普通构建制品下载均无效。遇到 `admission_required`，用原领取账号和原回执补报，勿重复部署。准入只表示服务端允许领取，实际落地由受信操作机负责。
 - 生产占用每次重试均检查窗口。Helm 预检可能耗时，须给实际变更前的最后一次占用留出时间。预发布工具多次重新下载制品时，每次都要在窗口内。已准入的 VM 操作按原操作机账本恢复。
-- 接口使用带时区的整秒时间，见[部署窗口接口](../backend/api/README.md#deployment-windows)。使用前先按[迁移手册](migrations.zh-CN.md#升级到-056)完整切换所有 API 副本。
+- 接口使用带时区的整秒时间，见[部署窗口接口](../backend/api/README.md#deployment-windows)。使用前先按[迁移手册](migrations.zh-CN.md#升级到-057)完整切换所有 API 副本。
 
 ## 审批时限与撤回
 
