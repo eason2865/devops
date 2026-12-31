@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DevOps Kubernetes API",
-    "version": "1.18.0",
+    "version": "1.19.0",
     "description": "通过 Kubernetes 的 web 服务访问控制台 API，默认使用 kubectl port-forward 转发至回环地址。独立集群使用 HTTPS 域名和 __Secure-devops 会话 Cookie。所有写请求使用 X-Requested-With，除会话登录和退出外，写请求都需提供幂等键。请求体最大 64 KiB。错误结构描述 Go API 响应，网关拦截请求时可能直接返回非 JSON 内容。"
   },
   "servers": [
@@ -4467,7 +4467,7 @@
           "Builds"
         ],
         "summary": "更新默认流水线阶段与分组",
-        "description": "需要 pipeline.view 和 pipeline.edit。仅已绑定的项目允许更新。必须提交当前版本，版本不符返回 409 pipeline_changed。任务可指定仓库内文件或目录，不接受任意命令。任务引用的附加仓库不存在时返回 409 source_alias_missing。合并项目变量与任务参数后每个任务超过 16 项或任务配置合计超过 64 KiB 时返回 409 variables_conflict。",
+        "description": "需要 pipeline.view 和 pipeline.edit。仅已绑定的项目允许更新。必须提交当前版本，版本不符返回 409 pipeline_changed。任务可指定仓库内文件或目录，不接受任意命令。任务引用的附加仓库不存在时返回 409 source_alias_missing。合并项目变量与任务参数后每个任务超过 16 项或任务配置合计超过 64 KiB 时返回 409 variables_conflict。设置编辑名单后还需在名单中，平台管理员除外。名单拒绝返回 403 ci_edit_forbidden，幂等重试也会复核。",
         "responses": {
           "200": {
             "description": "成功",
@@ -5287,7 +5287,7 @@
           "Builds"
         ],
         "summary": "列出项目流水线",
-        "description": "需要 pipeline.view。活跃目录包含默认项及最多 96 条命名流水线，展示模板与项目相同、类型为 archive 或具有独立源码绑定的流水线。未绑定项目的默认项只读。archived=true 时跨模板查询归档记录，按 ID 升序每页最多 32 条，此时才可传 cursor。",
+        "description": "需要 pipeline.view。活跃目录包含默认项及最多 96 条命名流水线，展示模板与项目相同、类型为 archive 或具有独立源码绑定的流水线。未绑定项目的默认项只读。archived=true 时跨模板查询归档记录，按 ID 升序每页最多 32 条，此时才可传 cursor。can_edit 仅反映项目权限和当前编辑名单，归档、未绑定等业务限制仍然生效。",
         "responses": {
           "200": {
             "description": "成功",
@@ -5352,7 +5352,7 @@
           "Builds"
         ],
         "summary": "创建命名流水线",
-        "description": "需要 pipeline.view 和 pipeline.edit。默认使用项目源码。每个项目的每种模板最多 32 条活跃命名流水线，超限返回 409 pipeline_limit。同类型活跃名称重复返回 409 pipeline_name_taken。任务引用的附加仓库不存在时返回 409 source_alias_missing。合并项目变量与任务参数后每个任务超过 16 项或任务配置合计超过 64 KiB 时返回 409 variables_conflict。",
+        "description": "需要 pipeline.view 和 pipeline.edit。默认使用项目源码。每个项目的每种模板最多 32 条活跃命名流水线，超限返回 409 pipeline_limit。同类型活跃名称重复返回 409 pipeline_name_taken。任务引用的附加仓库不存在时返回 409 source_alias_missing。合并项目变量与任务参数后每个任务超过 16 项或任务配置合计超过 64 KiB 时返回 409 variables_conflict。新建和复制的流水线按项目权限运行和编辑，不继承原流水线的名单。",
         "responses": {
           "400": {
             "$ref": "#/components/responses/Error400"
@@ -5447,7 +5447,7 @@
           "Builds"
         ],
         "summary": "编辑或归档命名流水线",
-        "description": "需要 pipeline.view 和 pipeline.edit，必须提交当前版本。归档后禁止新建运行，保留原记录，并移除独立绑定。若独立绑定仍有未结束的构建或同步，返回 409 source_busy。重跑须满足原快照仍然可用。任务引用的附加仓库不存在时返回 409 source_alias_missing。合并项目变量与任务参数后每个任务超过 16 项或任务配置合计超过 64 KiB 时返回 409 variables_conflict。",
+        "description": "需要 pipeline.view 和 pipeline.edit，必须提交当前版本。归档后禁止新建运行，保留原记录，并移除独立绑定。若独立绑定仍有未结束的构建或同步，返回 409 source_busy。重跑须满足原快照仍然可用。任务引用的附加仓库不存在时返回 409 source_alias_missing。合并项目变量与任务参数后每个任务超过 16 项或任务配置合计超过 64 KiB 时返回 409 variables_conflict。设置编辑名单后还需在名单中，平台管理员除外。名单拒绝返回 403 ci_edit_forbidden，幂等重试也会复核。",
         "responses": {
           "200": {
             "description": "成功",
@@ -8772,6 +8772,239 @@
         ],
         "description": "需要 project.manage 和 pipeline.view。仅限控制台会话。传入 1 至 20 个有效成员关系编号，或传空数组解除限制。版本冲突返回 409 ci_access_changed，成员无效返回 422 invalid_ci_members。"
       }
+    },
+    "/api/projects/{id}/ci_edit_candidates": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "get": {
+        "operationId": "listCIEditCandidates",
+        "tags": [
+          "Projects"
+        ],
+        "summary": "查询可编辑 CI 的项目成员",
+        "description": "需要 project.manage 和 pipeline.view。仅限控制台会话。按成员关系编号倒序分页，返回具备 pipeline.view 和 pipeline.edit 的有效普通成员。平台管理员不受名单限制。",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "description": "按显示名模糊查找或用 #成员编号精确查找。"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/CIMemberPage"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          }
+        }
+      }
+    },
+    "/api/projects/{id}/ci_edit_access/{ci}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        },
+        {
+          "name": "ci",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^(default|[1-9][0-9]{0,18})$"
+          },
+          "description": "默认流水线使用 default，命名流水线使用流水线编号。"
+        }
+      ],
+      "get": {
+        "operationId": "getCIEditPolicy",
+        "tags": [
+          "Builds"
+        ],
+        "summary": "查看 CI 编辑名单",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/CIEditPolicy"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          }
+        },
+        "description": "需要 project.manage 和 pipeline.view。仅限控制台会话。空名单沿用项目权限。名单只约束编辑、改名和归档，独立于运行名单和编排版本。"
+      },
+      "patch": {
+        "operationId": "updateCIEditPolicy",
+        "tags": [
+          "Builds"
+        ],
+        "summary": "按版本替换 CI 编辑名单",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/CIEditPolicy"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeCIEditPolicy"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Fetch"
+          },
+          {
+            "$ref": "#/components/parameters/Key"
+          }
+        ],
+        "description": "需要 project.manage 和 pipeline.view。仅限控制台会话。传入 1 至 20 个有效成员关系编号，或传空数组解除限制。版本冲突返回 409 ci_access_changed，成员无效返回 422 invalid_ci_members。"
+      }
     }
   },
   "components": {
@@ -11916,6 +12149,14 @@
           "run_restricted": {
             "type": "boolean",
             "description": "是否限定运行成员。"
+          },
+          "can_edit": {
+            "type": "boolean",
+            "description": "当前账号是否具备项目及本条 CI 的编排编辑权限。仅列表返回。"
+          },
+          "edit_restricted": {
+            "type": "boolean",
+            "description": "是否启用了编辑名单。仅列表返回。"
           }
         },
         "required": [
@@ -12471,7 +12712,9 @@
                   "type": "object",
                   "required": [
                     "can_run",
-                    "run_restricted"
+                    "run_restricted",
+                    "can_edit",
+                    "edit_restricted"
                   ]
                 }
               ]
@@ -14557,6 +14800,22 @@
           }
         },
         "additionalProperties": false
+      },
+      "CIEditPolicy": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/CIRunPolicy"
+          }
+        ],
+        "description": "编辑名单与运行名单结构相同，版本和成员相互独立。"
+      },
+      "ChangeCIEditPolicy": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ChangeCIRunPolicy"
+          }
+        ],
+        "description": "编辑名单与运行名单结构相同，版本和成员相互独立。"
       }
     }
   }

@@ -298,6 +298,7 @@ def restore_database(directory, delivery):
             SET LOCAL ROLE devops_api;
             SELECT 'projects', count(*) FROM project;
             SELECT 'restricted_ci', count(*) FROM ci_run_policy WHERE cardinality(member_ids)>0;
+            SELECT 'restricted_edit_ci', count(*) FROM ci_edit_policy WHERE cardinality(member_ids)>0;
             SELECT 'releases', count(*) FROM release_plan;
             SELECT 'release_plans', count(*) FROM release_batch;
             SELECT 'deployments', count(*) FROM deployment_record;

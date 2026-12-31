@@ -33,23 +33,57 @@ func ProjectGrants(ctx context.Context, tx pgx.Tx, project, user int64) ([]strin
 
 // Require checks all permissions against one role snapshot, including replays.
 func Require(r *http.Request, tx pgx.Tx, a Actor, permission string, additional ...string) error {
+	_, _, err := requireProject(r, tx, a, permission, additional...)
+	return err
+}
+
+func requireProject(r *http.Request, tx pgx.Tx, a Actor, permission string, additional ...string) (int64, []string, error) {
 	project, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || project < 1 {
-		return Fail(404, "not_found", "项目不存在或不可见")
+		return 0, nil, Fail(404, "not_found", "项目不存在或不可见")
 	}
 	permissions, err := ProjectGrants(r.Context(), tx, project, a.ID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return Fail(404, "not_found", "项目不存在或不可见")
+		return 0, nil, Fail(404, "not_found", "项目不存在或不可见")
 	}
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
 	for _, required := range append([]string{permission}, additional...) {
 		if !slices.Contains(permissions, required) {
-			return Fail(403, "forbidden", "操作权限已变更")
+			return 0, nil, Fail(403, "forbidden", "操作权限已变更")
 		}
 	}
-	return nil
+	return project, permissions, nil
+}
+
+// CIWriteAccess checks a definition write or its replay. A new pipeline
+// starts with project grants, independently of any template it was copied from.
+func CIWriteAccess(r *http.Request, tx pgx.Tx, a Actor) (int64, []string, error) {
+	if r.Method == http.MethodPost {
+		return requireProject(r, tx, a, "pipeline.view", "pipeline.edit")
+	}
+	// Read both grants and the list after waiting for a concurrent policy
+	// change. Take this lock before the binding and configuration locks.
+	if _, err := tx.Exec(r.Context(), "SELECT lock_ci_edit_access($1)", r.PathValue("id")); err != nil {
+		return 0, nil, err
+	}
+	id, permissions, err := requireProject(r, tx, a, "pipeline.view", "pipeline.edit")
+	if err != nil {
+		return 0, nil, err
+	}
+	// Only the default route has no pipeline_id. Archived IDs must remain
+	// addressable for retries after a lost archive response.
+	var allowed bool
+	err = tx.QueryRow(r.Context(), "SELECT ci_edit_allowed($1,nullif($2,'')::bigint,$3)",
+		id, r.PathValue("pipeline_id"), a.ID).Scan(&allowed)
+	if err != nil {
+		return 0, nil, err
+	}
+	if !allowed {
+		return 0, nil, Fail(403, "ci_edit_forbidden", "当前账号不在此流水线的编辑名单中")
+	}
+	return id, permissions, nil
 }
 
 // LockCIRun must precede role and policy reads. A role may have changed

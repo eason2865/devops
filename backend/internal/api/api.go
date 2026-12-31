@@ -13,6 +13,7 @@ import (
 	"log"
 
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -277,7 +278,7 @@ func canReplay(r *http.Request, tx pgx.Tx, a Actor) error {
 	}
 	var permission string
 	switch r.Pattern {
-	case "PATCH /api/projects/{id}/ci_access/{ci}":
+	case "PATCH /api/projects/{id}/ci_access/{ci}", "PATCH /api/projects/{id}/ci_edit_access/{ci}":
 		return Require(r, tx, a, "project.manage", "pipeline.view")
 	case "POST /api/projects/{id}/runs", "POST /api/projects/{id}/runs/{run_id}/rerun":
 		if err := LockCIRun(r, tx); err != nil {
@@ -296,7 +297,21 @@ func canReplay(r *http.Request, tx pgx.Tx, a Actor) error {
 		"POST /api/projects/{id}/resources/{resource_id}/probe", "POST /api/projects/{id}/resources", "PATCH /api/projects/{id}/resources/{resource_id}", "POST /api/projects/{id}/environments", "PATCH /api/projects/{id}/environments/{environment_id}", "PATCH /api/projects/{id}", "PATCH /api/projects/{id}/git":
 		permission = "project.manage"
 	case "PATCH /api/projects/{id}/pipeline", "POST /api/projects/{id}/pipelines", "PATCH /api/projects/{id}/pipelines/{pipeline_id}":
-		permission = "pipeline.edit"
+		_, permissions, err := CIWriteAccess(r, tx, a)
+		if err != nil || r.Method != http.MethodPost {
+			return err
+		}
+		// Only creation can also reserve independent repository sources.
+		var input struct {
+			Source json.RawMessage `json:"source"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			return Fail(409, "idempotency_conflict", "同一请求键的内容已改变")
+		}
+		if input.Source != nil && !slices.Contains(permissions, "project.manage") {
+			return Fail(403, "forbidden", "当前账号没有仓库管理权限。")
+		}
+		return nil
 	case "POST /api/projects/{id}/checks":
 		permission = "checks.run"
 	case "POST /api/projects/{id}/release_plans", "POST /api/projects/{id}/releases", "POST /api/projects/{id}/releases/{release_id}/withdraw", "POST /api/projects/{id}/release_plans/{plan_id}/withdraw":

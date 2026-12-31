@@ -38,7 +38,7 @@ interface Rule {
 const rules: Record<string, Rule> = {
   'project.manage': {
     title:
-      '管理项目设置、CI 运行名单、Git 仓库与触发器、变量、集群、主机和环境|Manage project settings, CI run lists, Git repositories and triggers, variables, clusters, hosts and environments',
+      '管理项目设置、CI 运行和编辑名单、Git 仓库与触发器、变量、集群、主机和环境|Manage project settings, CI run and edit lists, Git repositories and triggers, variables, clusters, hosts and environments',
   },
   'members.view': { title: '查看项目成员|View project members' },
   'members.manage': {
@@ -50,7 +50,7 @@ const rules: Record<string, Rule> = {
   },
   'pipeline.edit': {
     title:
-      '编辑 CI 编排，配合发布查看权限管理 CD 流水线|Edit CI pipelines and manage CD pipelines with release viewing access',
+      '新建或复制 CI，按编辑名单修改和归档 CI，配合发布查看权限管理 CD 流水线|Create or copy CI pipelines. Edit and archive them subject to their edit lists. Manage CD pipelines with release viewing access.',
   },
   'pipeline.run': { title: '运行构建|Start builds' },
   'pipeline.cancel': { title: '取消本人发起的构建|Cancel own builds' },

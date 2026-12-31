@@ -18,10 +18,18 @@ import {
   Search,
   Workflow,
 } from '@lucide/vue'
-import { explain, mutation, page, permits, type Project, type User } from './api'
+import { ApiError, explain, mutation, page, permits, type Project, type User } from './api'
 import { t, translateError } from './i18n'
 import { label } from './navigation'
-import { pipelineName, runAccessNote, taskName, templateNames, type Pipeline } from './stages'
+import {
+  editAccessNote,
+  mayEditPipeline,
+  pipelineName,
+  runAccessNote,
+  taskName,
+  templateNames,
+  type Pipeline,
+} from './stages'
 import PipelineAccess from './PipelineAccess.vue'
 import { useLocalPages } from './useLocalPages'
 import ListPager from './ListPager.vue'
@@ -40,7 +48,6 @@ const router = inject(routerKey, null)
 const route = inject(routeLocationKey, null)
 const path = '/projects/' + props.project.id
 const endpoint = path + '/pipelines'
-const canEdit = computed(() => permits(props.project, 'pipeline.edit'))
 const projectRun = computed(() => permits(props.project, 'pipeline.run'))
 const canRun = computed(() => projectRun.value && !props.project.builds_paused)
 const archived = ref(route?.query.archived === 'true')
@@ -48,18 +55,23 @@ const canSelectSource = computed(() => permits(props.project, 'project.manage'))
 const canManageAccess = computed(
   () => canSelectSource.value && permits(props.project, 'pipeline.view'),
 )
-const accessTarget = ref<Pipeline>()
+const accessTarget = ref<{ pipeline: Pipeline; action: 'run' | 'edit' }>()
 watch(canManageAccess, (allowed) => {
   if (!allowed) accessTarget.value = undefined
 })
 function accessSaved() {
+  notice.value =
+    accessTarget.value?.action === 'edit'
+      ? '已更新编辑权限。|Edit access updated.'
+      : '已更新运行权限。|Run access updated.'
   accessTarget.value = undefined
-  notice.value = '已更新运行权限。|Run access updated.'
   void load('poll')
 }
 const canCreate = computed(
   () =>
-    canEdit.value && !!source.value && (source.value.kind !== 'unbound' || canSelectSource.value),
+    permits(props.project, 'pipeline.edit') &&
+    !!source.value &&
+    (source.value.kind !== 'unbound' || canSelectSource.value),
 )
 const query = useSearchQuery()
 const pages = usePages<Pipeline>(
@@ -102,11 +114,11 @@ function canCopy(p: Pipeline) {
   )
 }
 function staleDraft(p: Pipeline) {
-  const stored = p.id && canEdit.value && !p.archived ? drafts.read(p.id) : undefined
+  const stored = p.id && mayEditPipeline(p, props.project) ? drafts.read(p.id) : undefined
   if (stored && stored.original.version !== p.version) return stored
 }
 function draftFor(p: Pipeline) {
-  if (!canEdit.value || p.archived) return
+  if (!mayEditPipeline(p, props.project)) return
   const draft = drafts.read(p.id)
   if (
     draft?.original.version === p.version &&
@@ -131,8 +143,9 @@ const selectedID = computed(() =>
 let detailLoad: AbortController | undefined
 const starting = ref(false)
 const more = ref<Pipeline>()
-function configureAccess() {
-  accessTarget.value = more.value
+function configureAccess(action: 'run' | 'edit') {
+  if (!more.value || !canManageAccess.value) return
+  accessTarget.value = { pipeline: more.value, action }
   more.value = undefined
 }
 const older = computed(() => more.value && staleDraft(more.value))
@@ -249,6 +262,8 @@ function duplicate(stored?: PipelineDraft) {
     name: '',
     run_restricted: false,
     can_run: undefined,
+    edit_restricted: false,
+    can_edit: undefined,
   }
   if (stored) {
     copy.branches = stored.columns.map((c) => c.branches)
@@ -320,7 +335,7 @@ function confirmArchive() {
 }
 async function retire() {
   const p = retiring.value
-  if (!p || !canEdit.value || p.id === 'default' || busy.value) return
+  if (!p || !mayEditPipeline(p, props.project) || p.id === 'default' || busy.value) return
   busy.value = true
   formError.value = ''
   try {
@@ -331,6 +346,10 @@ async function retire() {
     notice.value = '已归档流水线，执行历史已保留。|Pipeline archived. Run history is preserved.'
     reload()
   } catch (e) {
+    if (e instanceof ApiError && e.code === 'ci_edit_forbidden') {
+      retiring.value = { ...p, can_edit: false }
+      void load('poll')
+    }
     formError.value = explain(e)
   } finally {
     busy.value = false
@@ -453,6 +472,9 @@ onBeforeUnmount(() => {
             class="pending"
             >{{ runAccessNote(item, projectRun) }}</small
           >
+          <small v-if="editAccessNote(item, project)" class="pending">{{
+            editAccessNote(item, project)
+          }}</small>
         </div>
         <PipelinePath class="shape" role="cell" :pipeline="item" />
         <span role="cell" class="version">v{{ item.version }}</span>
@@ -472,7 +494,7 @@ onBeforeUnmount(() => {
             ><History /><span>{{ label('记录|Runs') }}</span></RouterLink
           >
           <button
-            v-if="canEdit && !item.archived"
+            v-if="mayEditPipeline(item, project)"
             class="text"
             @click="inspect(item)"
             :title="label('编辑|Edit')"
@@ -523,9 +545,18 @@ onBeforeUnmount(() => {
           type="button"
           class="text"
           name="ci_access"
-          @click="configureAccess"
+          @click="configureAccess('run')"
         >
           <Shield />{{ label('运行权限|Run access') }}
+        </button>
+        <button
+          v-if="canManageAccess && !more.archived"
+          type="button"
+          class="text"
+          name="ci_edit_access"
+          @click="configureAccess('edit')"
+        >
+          <Shield />{{ label('编辑权限|Edit access') }}
         </button>
         <button v-if="canCopy(more)" type="button" class="text copy-pipeline" @click="duplicate()">
           <Copy />{{ label('复制流水线|Copy pipeline') }}
@@ -549,7 +580,7 @@ onBeforeUnmount(() => {
           ><FileCheck />{{ label('质量报告|Quality reports') }}</RouterLink
         >
         <button
-          v-if="canEdit && !more.archived && more.id !== 'default'"
+          v-if="mayEditPipeline(more, project) && more.id !== 'default'"
           class="text danger"
           @click="confirmArchive"
         >
@@ -560,7 +591,8 @@ onBeforeUnmount(() => {
     <PipelineAccess
       v-if="accessTarget && canManageAccess"
       :project-id="project.id"
-      :pipeline="accessTarget"
+      :pipeline="accessTarget.pipeline"
+      :action="accessTarget.action"
       @close="accessTarget = undefined"
       @saved="accessSaved"
     />
@@ -581,7 +613,12 @@ onBeforeUnmount(() => {
       </p>
       <div class="actions paging">
         <button :disabled="busy" @click="retiring = undefined">{{ t('workspace.cancel') }}</button>
-        <button class="destructive" :disabled="busy" @click="retire">
+        <button
+          v-if="mayEditPipeline(retiring, project)"
+          class="destructive"
+          :disabled="busy"
+          @click="retire"
+        >
           {{ label('确认归档|Archive') }}
         </button>
       </div>

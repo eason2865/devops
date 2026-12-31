@@ -5,17 +5,19 @@ export const staleBatch = '前序批次已重新部署，请重新申请发布'
 export const protectedTarget = '此发布通道已有受限环境，请选择命名的 CD 流水线'
 export const actionErrors: Record<string, string> = {
   variables_conflict: variablesConflict,
-  ci_access_changed: '运行权限已变更，请核对最新名单后再保存。',
-  invalid_ci_members: '有成员已失效或无运行权限，请核对名单后再保存。',
+  ci_access_changed: '权限已变更，请核对最新名单后再保存。',
+  invalid_ci_members: '有成员已失效或缺少相应项目权限，请核对名单后再保存。',
   ci_run_forbidden: '你不在运行名单中，请联系项目维护者。',
+  ci_edit_forbidden: '你不在编辑名单中，请联系项目维护者。',
 }
 
 export const errorMessages: Record<string, string> = {
   流水线不存在或不可见: 'Pipeline not found or inaccessible.',
-  [actionErrors.ci_access_changed]: 'Run access changed. Review the current list before saving.',
+  [actionErrors.ci_access_changed]: 'Access changed. Review the current list before saving.',
   [actionErrors.invalid_ci_members]:
-    'A member is unavailable or lacks run permission. Check the list before saving.',
+    'A member is unavailable or lacks the required project permission. Check the list before saving.',
   [actionErrors.ci_run_forbidden]: 'You are not on the run list. Contact a project maintainer.',
+  [actionErrors.ci_edit_forbidden]: 'You are not on the edit list. Contact a project maintainer.',
   [variablesConflict]:
     'Merged project variables and task parameters exceed the limit of 16 parameters per task or 64 KiB of task settings per pipeline. Remove parameters or shorten values and retry.',
   请检查构建搜索条件: 'Check the build filters.',

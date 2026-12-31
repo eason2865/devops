@@ -2,6 +2,7 @@ package build
 
 import (
 	"net/http"
+	"slices"
 
 	"devops/internal/api"
 	"github.com/jackc/pgx/v5"
@@ -17,6 +18,47 @@ type runAccess struct {
 type pipelineEntry struct {
 	pipeline
 	runAccess
+	CanEdit        bool `json:"can_edit"`
+	EditRestricted bool `json:"edit_restricted"`
+}
+
+// The directory needs both actions. Build options and run history only
+// need execution rights, so those paths never consult the editor list.
+func directoryEntries(r *http.Request, tx pgx.Tx, actor api.Actor, access grants, items []pipeline) ([]pipelineEntry, error) {
+	ids := make([]string, len(items))
+	for i, item := range items {
+		ids[i] = item.ID
+	}
+	rights, err := runPermissions(r, tx, actor, access, ids)
+	if err != nil {
+		return nil, err
+	}
+	canEdit := slices.Contains(access, "pipeline.edit")
+	page := make([]pipelineEntry, len(items))
+	for i, item := range items {
+		page[i] = pipelineEntry{pipeline: item, runAccess: rights[item.ID], CanEdit: canEdit}
+	}
+	if len(items) == 0 {
+		return page, nil
+	}
+	rows, err := tx.Query(r.Context(), `SELECT pos-1,ci_edit_allowed(project_id,pipeline_id,$2)
+ FROM unnest($3::text[]) WITH ORDINALITY AS entries(id,pos)
+ JOIN ci_edit_policy ON coalesce(pipeline_id,0)=coalesce(nullif(entries.id,'default')::bigint,0)
+ WHERE project_id=$1 AND cardinality(member_ids)>0`, r.PathValue("id"), actor.ID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var i int
+		var allowed bool
+		if err = rows.Scan(&i, &allowed); err != nil {
+			return nil, err
+		}
+		page[i].CanEdit = canEdit && allowed
+		page[i].EditRestricted = true
+	}
+	return page, rows.Err()
 }
 
 func runPermissions(r *http.Request, tx pgx.Tx, actor api.Actor, access grants, ids []string) (map[string]runAccess, error) {

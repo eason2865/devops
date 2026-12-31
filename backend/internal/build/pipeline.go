@@ -383,15 +383,20 @@ func (o *order) valid(p pipeline) bool {
 }
 
 func configuration(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
-	id, access, source, err := authorize(r, tx, actor)
+	if r.Method != http.MethodPatch {
+		id, _, source, err := authorize(r, tx, actor)
+		if err != nil {
+			return nil, err
+		}
+		return loadPipeline(r, tx, id, source.Template)
+	}
+	id, _, err := api.CIWriteAccess(r, tx, actor)
 	if err != nil {
 		return nil, err
 	}
-	if r.Method != http.MethodPatch {
-		return loadPipeline(r, tx, id, source.Template)
-	}
-	if !slices.Contains(access, "pipeline.edit") {
-		return nil, api.Fail(403, "forbidden", "当前账号没有操作权限。")
+	source, err := current(r.Context(), tx, id)
+	if err != nil {
+		return nil, err
 	}
 	var in struct {
 		Version string `json:"version"`
@@ -466,28 +471,17 @@ func directory(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 		names = names[:32]
 	}
 	items = append(items, names...)
-	ids := make([]string, len(items))
-	for i, item := range items {
-		ids[i] = item.ID
-	}
-	rights, err := runPermissions(r, tx, actor, access, ids)
+	page, err := directoryEntries(r, tx, actor, access, items)
 	if err != nil {
 		return nil, err
-	}
-	page := make([]pipelineEntry, len(items))
-	for i, item := range items {
-		page[i] = pipelineEntry{item, rights[item.ID]}
 	}
 	return api.Page(page, next), nil
 }
 
 func saveNamed(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
-	id, access, err := projectAccess(r, tx, actor)
+	id, access, err := api.CIWriteAccess(r, tx, actor)
 	if err != nil {
 		return nil, err
-	}
-	if !slices.Contains(access, "pipeline.edit") {
-		return nil, api.Fail(403, "forbidden", "当前账号没有操作权限。")
 	}
 	var in struct {
 		Kind     string          `json:"kind"`

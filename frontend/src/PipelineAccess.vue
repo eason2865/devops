@@ -7,6 +7,7 @@ import { pipelineName, type Pipeline } from './stages'
 import { useChoicePages } from './useChoicePages'
 import MemberMultiSelect from './MemberMultiSelect.vue'
 import Modal from './Modal.vue'
+import PipelineLeave from './PipelineLeave.vue'
 
 interface Member extends Principal {
   eligible?: boolean
@@ -15,12 +16,18 @@ interface Policy {
   version: string
   members: Member[]
 }
-const props = defineProps<{ projectId: string; pipeline: Pipeline }>()
+const props = defineProps<{
+  projectId: string
+  pipeline: Pipeline
+  action: 'run' | 'edit'
+}>()
 const emit = defineEmits<{ close: []; saved: [] }>()
-const base = '/projects/' + props.projectId
-const path = base + '/ci_access/' + props.pipeline.id
+const edit = props.action === 'edit'
+const base = '/projects/' + props.projectId + (edit ? '/ci_edit_' : '/ci_')
+const path = base + 'access/' + props.pipeline.id
 const submit = mutation()
 const controller = new AbortController()
+const leave = ref<InstanceType<typeof PipelineLeave>>()
 const policy = ref<Policy>()
 const members = ref<Member[]>([])
 const restricted = ref(false)
@@ -30,24 +37,34 @@ const reviewed = ref(false)
 const reading = ref(false)
 const saving = ref(false)
 const error = ref('')
-const candidates = useChoicePages<Member>(() => base + '/ci_candidates')
+const candidates = useChoicePages<Member>(() => base + 'candidates')
 const selected = computed(() => new Set(members.value.map((m) => m.id)))
 const clearing = computed(() => !restricted.value && !!policy.value?.members.length)
 const invalid = computed(() => members.value.some((m) => m.eligible === false))
-const canSave = computed(() => {
-  if (!policy.value || conflict.value || saving.value || reading.value) return false
-  if (!restricted.value) return clearing.value && clearConfirmed.value
+const changed = computed(() => {
+  if (!policy.value) return false
+  if (!restricted.value) return clearing.value
   const previous = policy.value.members
   return (
-    !invalid.value &&
-    selected.value.size > 0 &&
-    selected.value.size <= 20 &&
-    (previous.length !== selected.value.size || previous.some((m) => !selected.value.has(m.id)))
+    !previous.length ||
+    previous.length !== selected.value.size ||
+    previous.some((m) => !selected.value.has(m.id))
   )
+})
+const canSave = computed(() => {
+  if (!changed.value || conflict.value || saving.value || reading.value) return false
+  if (!restricted.value) return clearConfirmed.value
+  return !invalid.value && selected.value.size > 0 && selected.value.size <= 20
 })
 
 function display(m: Member) {
   return principalName(m) + (m.eligible === false ? label(' · 已失效| · Ineligible') : '')
+}
+
+function close() {
+  if (saving.value) return
+  if (changed.value) void leave.value?.ask('close')
+  else emit('close')
 }
 
 function refreshCandidates() {
@@ -108,7 +125,12 @@ onBeforeUnmount(() => controller.abort())
 </script>
 
 <template>
-  <Modal :title="label('运行权限|Run access')" :busy="saving" :error @close="emit('close')">
+  <Modal
+    :title="label(edit ? '编辑权限|Edit access' : '运行权限|Run access')"
+    :busy="saving"
+    :error
+    @close="close"
+  >
     <form class="ci-access" @submit.prevent="save">
       <strong>{{ pipelineName(pipeline.id, pipeline.name) }}</strong>
       <p v-if="reading" role="status">{{ t('shell.loading') }}</p>
@@ -131,14 +153,24 @@ onBeforeUnmount(() => controller.abort())
           }}
         </p>
         <label class="toggle"
-          ><input type="checkbox" name="restrict_runs" v-model="restricted" />
-          {{ label('仅允许指定成员运行|Limit runs to selected members') }}</label
+          ><input
+            type="checkbox"
+            :name="edit ? 'restrict_edits' : 'restrict_runs'"
+            v-model="restricted"
+          />
+          {{
+            label(
+              edit
+                ? '仅允许指定成员编辑|Limit edits to selected members'
+                : '仅允许指定成员运行|Limit runs to selected members',
+            )
+          }}</label
         >
         <template v-if="restricted">
           <MemberMultiSelect
             v-model="members"
             name="ci_member"
-            :title="label('运行名单|Run list')"
+            :title="label(edit ? '编辑名单|Edit list' : '运行名单|Run list')"
             :items="candidates.items.value"
             :selected
             :remote="candidates.remote"
@@ -162,7 +194,9 @@ onBeforeUnmount(() => controller.abort())
           >
             {{
               label(
-                '暂无可选成员。请先授予项目运行权限。|No eligible members. Grant run permission in the project first.',
+                edit
+                  ? '暂无可选成员。请先授予项目流水线编辑权限。|No eligible members. Grant pipeline edit permission in the project first.'
+                  : '暂无可选成员。请先授予项目运行权限。|No eligible members. Grant run permission in the project first.',
               )
             }}
           </small>
@@ -182,21 +216,25 @@ onBeforeUnmount(() => controller.abort())
           <input type="checkbox" name="confirm_unrestrict" v-model="clearConfirmed" />
           {{
             label(
-              '确认解除限制，恢复按项目权限运行|Remove the restriction and restore project run permissions',
+              edit
+                ? '确认解除限制，恢复按项目权限编辑|Remove the restriction and restore project edit permissions'
+                : '确认解除限制，恢复按项目权限运行|Remove the restriction and restore project run permissions',
             )
           }}
         </label>
         <small class="hint">
           {{
             label(
-              '运行和重跑仍须具备对应项目权限。名单同样适用于个人令牌和 Git 触发账号，平台管理员不受名单限制。|Starting and rerunning builds still requires project permissions. The list also applies to personal token owners and Git trigger accounts. Platform administrators are exempt.',
+              edit
+                ? '仅限制编排修改、重命名和归档，仍须具备项目编辑权限。运行、复制和源码绑定权限不变。名单同样适用于个人令牌，平台管理员不受名单限制。|Editing, renaming and archiving still require project edit permission. Running, copying and source binding are unaffected. The list applies to token owners. Platform administrators are exempt.'
+                : '运行和重跑仍须具备对应项目权限。名单同样适用于个人令牌和 Git 触发账号，平台管理员不受名单限制。|Starting and rerunning builds still requires project permissions. The list also applies to personal token owners and Git trigger accounts. Platform administrators are exempt.',
             )
           }}
         </small>
       </fieldset>
       <div class="actions">
         <button type="button" :disabled="saving" @click="emit('close')">
-          {{ t('workspace.cancel') }}
+          {{ changed ? label('放弃修改|Discard changes') : t('workspace.cancel') }}
         </button>
         <button name="save_ci_access" class="primary" :disabled="!canSave">
           {{ label('保存权限|Save access') }}
@@ -204,6 +242,15 @@ onBeforeUnmount(() => controller.abort())
       </div>
     </form>
   </Modal>
+  <PipelineLeave
+    ref="leave"
+    :title="label('权限修改尚未保存|Unsaved access changes')"
+    :dirty="changed"
+    :busy="saving"
+    :config-open="false"
+    :can-keep="false"
+    @discard="emit('close')"
+  />
 </template>
 
 <style scoped>

@@ -32,6 +32,8 @@ import {
   archiveNotice,
   stageTitle,
   pipelineName,
+  editAccessNote,
+  mayEditPipeline,
   runAccessNote,
   branchesFor,
   validBranches,
@@ -82,7 +84,9 @@ const restored = ref(false)
 const kind = props.pipeline.kind
 const aliases = ref<string[]>([])
 const original = branchesFor(props.pipeline)
-const canEdit = computed(() => !props.pipeline.archived && permits(props.project, 'pipeline.edit'))
+const revoked = ref(false)
+const canEdit = computed(() => !revoked.value && mayEditPipeline(props.pipeline, props.project))
+const editNote = computed(() => editAccessNote(props.pipeline, props.project))
 const editing = computed(() => canEdit.value && checkout.value !== 'pending')
 const creating = !props.pipeline.id
 const fixed = props.pipeline.id === 'default'
@@ -187,6 +191,7 @@ onMounted(() => {
 })
 const submit = mutation()
 let disposed = false
+let settled = false
 function reset() {
   if (restored.value) emit('discard')
   restored.value = false
@@ -221,7 +226,12 @@ watch(dirty, (modified) => {
 function structuredCloneDraft(draft: PipelineDraft): PipelineDraft {
   return JSON.parse(JSON.stringify(draft))
 }
+function discardDraft() {
+  settled = true
+  emit('discard')
+}
 function keepDraft() {
+  settled = true
   emit(
     'keep',
     structuredCloneDraft({
@@ -459,8 +469,16 @@ async function save() {
   busy.value = true
   try {
     await submit(path, body, creating ? 'POST' : 'PATCH')
-    if (!disposed) emit('saved', !!source.value || checkout.value === 'failed')
+    if (!disposed) {
+      settled = true
+      emit('saved', !!source.value || checkout.value === 'failed')
+    }
   } catch (e) {
+    if (e instanceof ApiError && e.code === 'ci_edit_forbidden') {
+      revoked.value = true
+      error.value = explain(e)
+      return
+    }
     conflict.value =
       e instanceof ApiError &&
       (e.code === 'pipeline_changed' || e.code === 'pipeline_unavailable' || e.status === 412)
@@ -479,6 +497,9 @@ async function save() {
   }
 }
 onBeforeUnmount(() => {
+  // A permissions refresh can remount the page without a navigation guard.
+  // Only preserve confirmed canvas changes in the current tab's session.
+  if (props.canKeep && dirty.value && !settled) keepDraft()
   observer?.disconnect()
   disposed = true
 })
@@ -516,14 +537,23 @@ onBeforeUnmount(() => {
     </div>
     <PipelineLeave
       ref="leave"
-      :dirty="canEdit && dirty"
+      :dirty
       :busy
       :config-open="editingSource || (editing && !!activeTask)"
       :can-keep="!!canKeep"
       @keep="keepDraft"
-      @discard="$emit('discard')"
+      @discard="discardDraft"
     />
-    <p v-if="restored" class="draft-status" role="status">
+    <p v-if="revoked" class="error" role="alert">{{ translateError(error) }}</p>
+    <p v-else-if="editNote" class="draft-status">{{ editNote }}</p>
+    <p v-if="dirty && !canEdit && canKeep" class="draft-status" role="status">
+      {{
+        label(
+          '编排尚未保存。返回列表时可保留草稿，恢复权限后重新打开。|Your changes are unsaved. Keep a draft when returning to the list and reopen it once access is restored.',
+        )
+      }}
+    </p>
+    <p v-else-if="restored" class="draft-status" role="status">
       {{
         label(
           '已恢复本标签页的草稿，保存编排后生效。|Draft restored in this tab. Save the pipeline to apply it.',
@@ -546,7 +576,7 @@ onBeforeUnmount(() => {
     <p v-if="copyName || draft?.copied" class="draft-status">
       {{
         label(
-          '已复制阶段、任务和参数。请确认流水线名称和源码，原流水线的独立仓库绑定和运行名单不会复制。|Stages, tasks and parameters copied. Check the name and source. Independent source bindings and run lists are not copied.',
+          '已复制阶段、任务和参数。请确认流水线名称和源码，原流水线的独立仓库绑定、编辑和运行名单不会复制。|Stages, tasks and parameters copied. Check the name and source. Independent source bindings, edit lists and run lists are not copied.',
         )
       }}
     </p>
@@ -924,7 +954,7 @@ onBeforeUnmount(() => {
       {{ inputIssue.consumer }}
     </p>
     <p v-if="feedback" class="error canvas-feedback" role="alert">{{ label(feedback) }}</p>
-    <p v-if="error" class="error" role="alert">{{ translateError(error) }}</p>
+    <p v-if="error && !revoked" class="error" role="alert">{{ translateError(error) }}</p>
     <button v-if="conflict" @click="close()">{{ label('重新加载列表|Reload list') }}</button>
     <PipelineMove
       v-if="moving && editing"
@@ -951,7 +981,7 @@ onBeforeUnmount(() => {
       @close="closeTask"
     />
     <PipelineTasks
-      v-if="target && kind !== 'unbound'"
+      v-if="target && editing && kind !== 'unbound'"
       :kind
       :target
       :columns

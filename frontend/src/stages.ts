@@ -1,4 +1,4 @@
-import type { RunAccess, TaskOptions } from './api'
+import { permits, type Project, type RunAccess, type TaskOptions } from './api'
 import { actionErrors } from './errorMessages'
 import { translateError } from './i18n'
 import { label } from './navigation'
@@ -87,6 +87,8 @@ export function taskName(stage: string, options?: Record<string, TaskOptions>) {
 }
 
 export interface Pipeline extends RunAccess {
+  can_edit?: boolean
+  edit_restricted?: boolean
   task_options?: Record<string, TaskOptions>
   id: string
   name: string
@@ -98,6 +100,16 @@ export interface Pipeline extends RunAccess {
   groups: string[][]
   branches?: string[][][]
   group_names: string[]
+}
+
+export function mayEditPipeline(p: Pipeline, project: Project) {
+  return !p.archived && p.can_edit !== false && permits(project, 'pipeline.edit')
+}
+
+export function editAccessNote(p: Pipeline, project: Project) {
+  if (!p.id || p.archived || !permits(project, 'pipeline.edit')) return ''
+  if (p.can_edit === false) return translateError(actionErrors.ci_edit_forbidden)
+  return p.edit_restricted ? label('仅限指定成员编辑|Restricted edit access') : ''
 }
 
 export function runAccessNote(access: RunAccess, projectRun: boolean) {

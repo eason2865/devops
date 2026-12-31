@@ -9,19 +9,36 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+// The SQL identifiers are fixed at route registration. No part of the
+// request selects a table or a candidate function.
+type ciList struct {
+	table, directory, action string
+}
+
+func registerCIAccess(m *http.ServeMux) {
+	run := ciList{"ci_run_policy", "ci_run_members", "运行"}
+	edit := ciList{"ci_edit_policy", "ci_edit_members", "编辑"}
+	api.Handle(m, "GET /api/projects/{id}/ci_candidates", run.candidates)
+	api.Handle(m, "GET /api/projects/{id}/ci_access/{ci}", run.access)
+	api.Handle(m, "PATCH /api/projects/{id}/ci_access/{ci}", run.access)
+	api.Handle(m, "GET /api/projects/{id}/ci_edit_candidates", edit.candidates)
+	api.Handle(m, "GET /api/projects/{id}/ci_edit_access/{ci}", edit.access)
+	api.Handle(m, "PATCH /api/projects/{id}/ci_edit_access/{ci}", edit.access)
+}
+
 type ciMember struct {
 	ID       int64  `json:"id,string"`
 	Name     string `json:"display_name"`
 	Eligible bool   `json:"eligible"`
 }
 
-func ciCandidates(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
+func (list ciList) candidates(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	q, err := directoryQuery(r, tx, actor, "pipeline.view")
 	if err != nil {
 		return nil, err
 	}
 	return page(r, tx, 100, func(c ciMember) int64 { return c.ID },
-		"SELECT * FROM (SELECT * FROM ci_run_members($3) WHERE eligible) candidates"+directoryFilter, positive(r.PathValue("id")), q)
+		"SELECT * FROM (SELECT * FROM "+list.directory+"($3) WHERE eligible) candidates"+directoryFilter, positive(r.PathValue("id")), q)
 }
 
 type ciPolicy struct {
@@ -29,11 +46,11 @@ type ciPolicy struct {
 	Members []ciMember `json:"members"`
 }
 
-func ciAccess(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
+func (list ciList) access(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	ctx, project := r.Context(), positive(r.PathValue("id"))
 	if r.Method == http.MethodPatch {
 		// Read grants after the wait, so revoked editors cannot save drafts.
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock('ci_run_policy'::regclass::oid::int,hashint8($1))`, project); err != nil {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($2::text::regclass::oid::int,hashint8($1))`, project, list.table); err != nil {
 			return nil, err
 		}
 	}
@@ -56,7 +73,7 @@ func ciAccess(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 		pipeline = &id
 	}
 	if r.Method == http.MethodPatch {
-		if err := saveCIList(r, tx, project, pipeline); err != nil {
+		if err := list.save(r, tx, project, pipeline); err != nil {
 			return nil, err
 		}
 	}
@@ -64,8 +81,8 @@ func ciAccess(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	// Silently dropping the last entry would turn a closed list into open access.
 	policy := ciPolicy{Members: []ciMember{}}
 	rows, err := tx.Query(ctx, `SELECT a.version,entry.id,coalesce(c.display_name,''),coalesce(c.eligible,false)
-        FROM ci_run_policy a LEFT JOIN LATERAL unnest(a.member_ids) WITH ORDINALITY AS entry(id,position) ON true
-        LEFT JOIN ci_run_members($1) c ON c.id=entry.id
+        FROM `+list.table+` a LEFT JOIN LATERAL unnest(a.member_ids) WITH ORDINALITY AS entry(id,position) ON true
+        LEFT JOIN `+list.directory+`($1) c ON c.id=entry.id
         WHERE a.project_id=$1 AND a.pipeline_id IS NOT DISTINCT FROM $2 ORDER BY entry.position`, project, pipeline)
 	if err != nil {
 		return nil, err
@@ -85,7 +102,7 @@ func ciAccess(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	return policy, rows.Err()
 }
 
-func saveCIList(r *http.Request, tx pgx.Tx, project int64, pipeline *int64) error {
+func (list ciList) save(r *http.Request, tx pgx.Tx, project int64, pipeline *int64) error {
 	var input struct {
 		Version string   `json:"version"`
 		IDs     []string `json:"member_ids"`
@@ -93,7 +110,7 @@ func saveCIList(r *http.Request, tx pgx.Tx, project int64, pipeline *int64) erro
 	if err := api.Decode(r, &input); err != nil {
 		return err
 	}
-	invalid := api.Fail(422, "invalid_ci_members", "请检查运行成员的项目权限或重新选择")
+	invalid := api.Fail(422, "invalid_ci_members", "请检查"+list.action+"成员的项目权限或重新选择")
 	version := positive(input.Version)
 	if input.IDs == nil || version == 0 && input.Version != "0" {
 		return invalid
@@ -103,10 +120,10 @@ func saveCIList(r *http.Request, tx pgx.Tx, project int64, pipeline *int64) erro
 		return err
 	}
 	ctx := r.Context()
-	conflict := api.Fail(409, "ci_access_changed", "运行权限已变更，请刷新后重试")
+	conflict := api.Fail(409, "ci_access_changed", list.action+"权限已变更，请刷新后重试")
 	if len(ids) > 0 {
 		// A concurrent account or role edit can hold a conflicting lock.
-		// Fail without waiting while holding the admission lock.
+		// Fail without waiting while holding the policy lock.
 		for _, query := range []string{
 			`SELECT m.id FROM member m JOIN principal p ON m.principal_id=p.id
             WHERE m.project_id=$1 AND m.id=ANY($2) ORDER BY p.id FOR SHARE OF p,m NOWAIT`,
@@ -122,7 +139,7 @@ func saveCIList(r *http.Request, tx pgx.Tx, project int64, pipeline *int64) erro
 			}
 		}
 		var count int
-		if err = tx.QueryRow(ctx, "SELECT count(*) FROM ci_run_members($1) WHERE id=ANY($2) AND eligible", project, ids).Scan(&count); err != nil {
+		if err = tx.QueryRow(ctx, "SELECT count(*) FROM "+list.directory+"($1) WHERE id=ANY($2) AND eligible", project, ids).Scan(&count); err != nil {
 			return err
 		}
 		if count != len(ids) {
@@ -131,10 +148,10 @@ func saveCIList(r *http.Request, tx pgx.Tx, project int64, pipeline *int64) erro
 	}
 	var tag pgconn.CommandTag
 	if version == 0 {
-		tag, err = tx.Exec(ctx, `INSERT INTO ci_run_policy(project_id,pipeline_id,member_ids)
+		tag, err = tx.Exec(ctx, `INSERT INTO `+list.table+`(project_id,pipeline_id,member_ids)
             VALUES($1,$2,$3) ON CONFLICT DO NOTHING`, project, pipeline, ids)
 	} else {
-		tag, err = tx.Exec(ctx, `UPDATE ci_run_policy SET version=version+1,member_ids=$3
+		tag, err = tx.Exec(ctx, `UPDATE `+list.table+` SET version=version+1,member_ids=$3
             WHERE project_id=$1 AND pipeline_id IS NOT DISTINCT FROM $2 AND version=$4`, project, pipeline, ids, version)
 	}
 	if err != nil {
