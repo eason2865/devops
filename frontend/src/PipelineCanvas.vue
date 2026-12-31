@@ -32,6 +32,7 @@ import {
   archiveNotice,
   stageTitle,
   pipelineName,
+  runAccessNote,
   branchesFor,
   validBranches,
   validTaskPath,
@@ -536,10 +537,16 @@ onBeforeUnmount(() => {
         )
       }}
     </p>
+    <p
+      v-if="pipeline.id && (pipeline.run_restricted || pipeline.can_run === false)"
+      class="draft-status"
+    >
+      {{ runAccessNote(pipeline, permits(project, 'pipeline.run')) }}
+    </p>
     <p v-if="copyName || draft?.copied" class="draft-status">
       {{
         label(
-          '已复制阶段、任务和参数。请确认流水线名称和源码，原流水线的独立仓库绑定不会复制。|Stages, tasks and parameters copied. Check the name and source. Independent source bindings are not copied.',
+          '已复制阶段、任务和参数。请确认流水线名称和源码，原流水线的独立仓库绑定和运行名单不会复制。|Stages, tasks and parameters copied. Check the name and source. Independent source bindings and run lists are not copied.',
         )
       }}
     </p>

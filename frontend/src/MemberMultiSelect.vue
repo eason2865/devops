@@ -13,6 +13,7 @@ const props = defineProps<{
   display: (person: Principal) => string
   chips: string
   hideTitle?: boolean
+  placeholder?: string
 }>()
 const people = defineModel<Principal[]>({ required: true })
 
@@ -37,7 +38,7 @@ function add(event: Event) {
       @change="add"
     >
       <option value="" disabled selected>
-        {{ label('按名称或 #账号 ID 搜索添加|Search by name or #user ID') }}
+        {{ placeholder || label('按名称或 #账号 ID 搜索添加|Search by name or #user ID') }}
       </option>
       <option
         v-for="person in items"

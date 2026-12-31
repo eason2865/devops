@@ -12,6 +12,7 @@ import {
   History,
   Pencil,
   Play,
+  Shield,
   Plus,
   RefreshCw,
   Search,
@@ -20,7 +21,8 @@ import {
 import { explain, mutation, page, permits, type Project, type User } from './api'
 import { t, translateError } from './i18n'
 import { label } from './navigation'
-import { pipelineName, taskName, templateNames, type Pipeline } from './stages'
+import { pipelineName, runAccessNote, taskName, templateNames, type Pipeline } from './stages'
+import PipelineAccess from './PipelineAccess.vue'
 import { useLocalPages } from './useLocalPages'
 import ListPager from './ListPager.vue'
 import { usePages } from './usePages'
@@ -39,11 +41,22 @@ const route = inject(routeLocationKey, null)
 const path = '/projects/' + props.project.id
 const endpoint = path + '/pipelines'
 const canEdit = computed(() => permits(props.project, 'pipeline.edit'))
-const canRun = computed(
-  () => permits(props.project, 'pipeline.run') && !props.project.builds_paused,
-)
+const projectRun = computed(() => permits(props.project, 'pipeline.run'))
+const canRun = computed(() => projectRun.value && !props.project.builds_paused)
 const archived = ref(route?.query.archived === 'true')
 const canSelectSource = computed(() => permits(props.project, 'project.manage'))
+const canManageAccess = computed(
+  () => canSelectSource.value && permits(props.project, 'pipeline.view'),
+)
+const accessTarget = ref<Pipeline>()
+watch(canManageAccess, (allowed) => {
+  if (!allowed) accessTarget.value = undefined
+})
+function accessSaved() {
+  accessTarget.value = undefined
+  notice.value = '已更新运行权限。|Run access updated.'
+  void load('poll')
+}
 const canCreate = computed(
   () =>
     canEdit.value && !!source.value && (source.value.kind !== 'unbound' || canSelectSource.value),
@@ -118,6 +131,10 @@ const selectedID = computed(() =>
 let detailLoad: AbortController | undefined
 const starting = ref(false)
 const more = ref<Pipeline>()
+function configureAccess() {
+  accessTarget.value = more.value
+  more.value = undefined
+}
 const older = computed(() => more.value && staleDraft(more.value))
 const retiring = ref<Pipeline>()
 const busy = ref(false)
@@ -224,7 +241,15 @@ function duplicate(stored?: PipelineDraft) {
     const suffix = label(' 副本| copy') + (++count > 1 ? ' ' + count : '')
     copyName.value = [...baseName].slice(0, 64 - suffix.length).join('') + suffix
   } while (items.value.some((p) => p.name === copyName.value))
-  const copy = { ...from, id: '', version: '0', source_required: false, name: '' }
+  const copy = {
+    ...from,
+    id: '',
+    version: '0',
+    source_required: false,
+    name: '',
+    run_restricted: false,
+    can_run: undefined,
+  }
   if (stored) {
     copy.branches = stored.columns.map((c) => c.branches)
     copy.groups = copy.branches.map((stage) => stage.flat())
@@ -386,6 +411,7 @@ onBeforeUnmount(() => {
       </select>
     </div>
     <p v-if="notice" role="status" class="success">{{ label(notice) }}</p>
+    <p v-if="!projectRun && !archived" role="status">{{ runAccessNote({}, projectRun) }}</p>
     <p v-if="error" class="error" role="alert">{{ translateError(error) }}</p>
     <p v-else-if="source?.kind === 'unbound' && !visible.length && !canCreate" class="card empty">
       {{ t('runs.noOptions') }}
@@ -422,12 +448,17 @@ onBeforeUnmount(() => {
           <small v-if="item.source_required" class="pending">{{
             label('源码待同步 · 打开编排查看|Source pending · Open pipeline')
           }}</small>
+          <small
+            v-if="item.run_restricted || (projectRun && item.can_run === false)"
+            class="pending"
+            >{{ runAccessNote(item, projectRun) }}</small
+          >
         </div>
         <PipelinePath class="shape" role="cell" :pipeline="item" />
         <span role="cell" class="version">v{{ item.version }}</span>
         <div role="cell" class="actions">
           <RouterLink
-            v-if="canRun && !item.archived && !item.source_required"
+            v-if="canRun && item.can_run !== false && !item.archived && !item.source_required"
             class="run"
             :to="records(item, true)"
             :aria-label="label('运行|Run') + ' ' + pipelineName(item.id, item.name)"
@@ -487,6 +518,15 @@ onBeforeUnmount(() => {
       @close="more = undefined"
     >
       <div class="more-actions">
+        <button
+          v-if="canManageAccess"
+          type="button"
+          class="text"
+          name="ci_access"
+          @click="configureAccess"
+        >
+          <Shield />{{ label('运行权限|Run access') }}
+        </button>
         <button v-if="canCopy(more)" type="button" class="text copy-pipeline" @click="duplicate()">
           <Copy />{{ label('复制流水线|Copy pipeline') }}
         </button>
@@ -517,6 +557,13 @@ onBeforeUnmount(() => {
         </button>
       </div>
     </Modal>
+    <PipelineAccess
+      v-if="accessTarget && canManageAccess"
+      :project-id="project.id"
+      :pipeline="accessTarget"
+      @close="accessTarget = undefined"
+      @saved="accessSaved"
+    />
     <Modal
       v-if="retiring"
       :title="label('归档流水线|Archive pipeline')"

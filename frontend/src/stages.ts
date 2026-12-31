@@ -1,4 +1,6 @@
-import type { TaskOptions } from './api'
+import type { RunAccess, TaskOptions } from './api'
+import { actionErrors } from './errorMessages'
+import { translateError } from './i18n'
 import { label } from './navigation'
 
 export const stageSets = {
@@ -84,7 +86,7 @@ export function taskName(stage: string, options?: Record<string, TaskOptions>) {
   return custom + (type === stage ? '' : ' #' + stage.slice(type.length + 1))
 }
 
-export interface Pipeline {
+export interface Pipeline extends RunAccess {
   task_options?: Record<string, TaskOptions>
   id: string
   name: string
@@ -96,6 +98,12 @@ export interface Pipeline {
   groups: string[][]
   branches?: string[][][]
   group_names: string[]
+}
+
+export function runAccessNote(access: RunAccess, projectRun: boolean) {
+  if (projectRun && access.can_run === false) return translateError(actionErrors.ci_run_forbidden)
+  if (access.run_restricted) return label('仅限指定成员运行|Restricted run access')
+  return projectRun ? '' : label('缺少项目运行权限|Project run permission required')
 }
 
 export function pipelineName(id?: string, name?: string) {

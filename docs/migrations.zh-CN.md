@@ -39,9 +39,12 @@ kubectl --context docker-desktop -n devops exec db-0 -- psql -X -U postgres -d d
 - 使用能在事务中执行的普通 SQL，禁止自行提交事务、执行 psql 元命令或使用 `CREATE INDEX CONCURRENTLY`。索引构建可能阻塞写入，先在相近规模的备份副本演练并确认时限与维护窗口。
 - 优先添加可选列、表或索引。在安装脚本的授权段列出角色所需的最小权限。若新程序依赖新增结构，同步更新安装脚本和[后端启动检查](../backend/internal/service/database.go)中的最低版本。先验证新旧镜像均可读写，再切换应用。
 
-## 升级到 054
+## 升级到 055
 
-当前 API 和 Worker 要求至少 054。升级前暂停新构建、仓库同步和发布，等待队列排空，使用原版本备份并验证数据库与交付文件。停用旧版 API 及存量连接，按本机或[外部集群](cluster.zh-CN.md)流程完成迁移。先准备新版 Job 工具链镜像，再更新 Worker、Git 连接器、全部 API 副本、前端和操作机。确认 Worker 引用新镜像后再恢复触发器和发布。
+当前 API 和 Worker 要求至少 055。升级前暂停新构建、仓库同步和发布，等待队列排空，使用原版本备份并验证数据库与交付文件。停用旧版 API 及存量连接，按本机或[外部集群](cluster.zh-CN.md)流程完成迁移。先准备新版 Job 工具链镜像，再更新 Worker、Git 连接器、全部 API 副本、前端和操作机。确认 Worker 引用新镜像后再恢复触发器和发布。
+
+- [055](../backend/migrations/055_ci_run_policy.sql) 增加 [CI 运行名单](pipeline.zh-CN.md#运行权限)。历史流水线沿用项目权限，构建快照不变。重新执行授权脚本，确保 API 能读取和写入 `ci_run_policy`，Worker 能读取。启用名单前先停用旧 Git 接收器、旧版 API 及 Worker，避免旧实例继续按项目权限触发或执行任务。
+  - 核对恢复校验中的 `restricted_ci` 和原库 `SELECT count(*) FROM ci_run_policy WHERE cardinality(member_ids)>0`。名单非空时禁止降级到忽略名单的版本。先停写并排空构建，优先向前修复。需要整套恢复时核对备份之后的授权变更，在恢复触发器前逐条确认名单。
 
 - [054](../backend/migrations/054_release_batches.sql) 新增[多服务发布计划](operations.zh-CN.md#多服务发布计划)及分批放行条件。`release_batch` 保存计划，`release_plan` 继续保存每个服务的申请。历史申请的批次字段为空，原有审批和准入继续有效。需要重跑授权脚本，为 API 增加计划表查询、插入和序列使用权限。旧 API 可能放行尚未轮到的制品或集群密文。启用前确保所有请求都已切到新版。
   - 回退前暂停申请与部署，执行 `SELECT count(*) FROM release_batch`。有记录时保留 054 及兼容应用，优先向前修复。确需回到旧版时，核对升级后的部署和未完成操作，从演练过的升级前备份整套恢复。不要删除计划或单独清空准入记录。

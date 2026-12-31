@@ -311,16 +311,15 @@ func transitionRun(ctx context.Context, db *pgxpool.Pool, requested *jobKey, r *
 		var author int64
 		var state string
 		var attempt int
-		var rerun bool
 		var snapshot run
 		var raw storedSnapshot
 		var version int64
 		var pid, name, baseSHA string
 		var runtimeJSON json.RawMessage
-		err = tx.QueryRow(ctx, `SELECT created_by,status,attempt,template_ref,source_ref,sha,extra_sources,rerun_of IS NOT NULL,stages,pipeline_version,stage_status,stage_groups,stage_branches,task_options,coalesce(pipeline_id::text,'default'),pipeline_name,
+		err = tx.QueryRow(ctx, `SELECT created_by,status,attempt,template_ref,source_ref,sha,extra_sources,stages,pipeline_version,stage_status,stage_groups,stage_branches,task_options,coalesce(pipeline_id::text,'default'),pipeline_name,
             source_base_sha,runtime_sources
             FROM build_run WHERE project_id=$1 AND id=$2 FOR UPDATE`, key.Project, key.Run).
-			Scan(&author, &state, &attempt, &actual.Template, &actual.Source, &actual.sha, &raw.extras, &rerun, &snapshot.Stages, &version, &raw.states, &raw.groups, &raw.branches, &raw.options, &pid, &name, &baseSHA, &runtimeJSON)
+			Scan(&author, &state, &attempt, &actual.Template, &actual.Source, &actual.sha, &raw.extras, &snapshot.Stages, &version, &raw.states, &raw.groups, &raw.branches, &raw.options, &pid, &name, &baseSHA, &runtimeJSON)
 		if err != nil {
 			return err
 		}
@@ -339,8 +338,8 @@ func transitionRun(ctx context.Context, db *pgxpool.Pool, requested *jobKey, r *
 			return err
 		}
 		actual.extras = snapshot.Extras
-		access, err := membership(ctx, tx, key.Project, author)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		allowed, err := key.canExecute(ctx, tx, author)
+		if err != nil {
 			return err
 		}
 		// An independent pipeline may be the project's only source. If no
@@ -353,7 +352,7 @@ func transitionRun(ctx context.Context, db *pgxpool.Pool, requested *jobKey, r *
 			validSource = actual.Template == src.Template && src.sha == baseSHA && sourceDigest.MatchString(actual.sha) &&
 				json.Unmarshal(runtimeJSON, &selection) == nil && selection.matches(actual.Source, actual.extras)
 		}
-		if !access.canExecute(rerun, temporary) || !src.bound() || !validSource {
+		if !allowed || !src.bound() || !validSource {
 			rejected = errRejectedRun
 			_, err = tx.Exec(ctx, `UPDATE build_run SET status='failed',reason='当前开发者权限或项目绑定已失效',lease_until=NULL,
                 stage_status=coalesce((SELECT jsonb_object_agg(key,CASE WHEN value='running' THEN 'canceled' ELSE value END)

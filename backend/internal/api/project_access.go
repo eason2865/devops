@@ -31,8 +31,8 @@ func ProjectGrants(ctx context.Context, tx pgx.Tx, project, user int64) ([]strin
 	return permissions, err
 }
 
-// Require checks effective permissions again on idempotent replays.
-func Require(r *http.Request, tx pgx.Tx, a Actor, permission string) error {
+// Require checks all permissions against one role snapshot, including replays.
+func Require(r *http.Request, tx pgx.Tx, a Actor, permission string, additional ...string) error {
 	project, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || project < 1 {
 		return Fail(404, "not_found", "项目不存在或不可见")
@@ -44,8 +44,50 @@ func Require(r *http.Request, tx pgx.Tx, a Actor, permission string) error {
 	if err != nil {
 		return err
 	}
-	if !slices.Contains(permissions, permission) {
-		return Fail(403, "forbidden", "操作权限已变更")
+	for _, required := range append([]string{permission}, additional...) {
+		if !slices.Contains(permissions, required) {
+			return Fail(403, "forbidden", "操作权限已变更")
+		}
 	}
 	return nil
+}
+
+// LockCIRun must precede role and policy reads. A role may have changed
+// while waiting for a concurrent policy edit to commit.
+func LockCIRun(r *http.Request, tx pgx.Tx) error {
+	_, err := tx.Exec(r.Context(), "SELECT lock_ci_run_access($1)", r.PathValue("id"))
+	return err
+}
+
+// RequireCIRun checks the pipeline restriction under LockCIRun. Project
+// grants and source-specific checks still apply to every admission.
+func RequireCIRun(r *http.Request, tx pgx.Tx, a Actor, pipeline string) error {
+	ctx, project := r.Context(), r.PathValue("id")
+	var allowed bool
+	if err := tx.QueryRow(ctx, "SELECT ci_run_allowed($1,nullif($2,'default')::bigint,$3)", project, pipeline, a.ID).Scan(&allowed); err != nil {
+		return err
+	}
+	if !allowed {
+		return Fail(403, "ci_run_forbidden", "当前账号不在此流水线的运行名单中")
+	}
+	return nil
+}
+
+func requireRunReplay(r *http.Request, tx pgx.Tx, a Actor, id string) error {
+	var ci string
+	var temporary bool
+	err := tx.QueryRow(r.Context(), `SELECT coalesce(pipeline_id::text,'default'),runtime_sources IS NOT NULL
+ FROM build_run WHERE project_id=$1 AND id=$2 AND created_by=$3`, r.PathValue("id"), id, a.ID).Scan(&ci, &temporary)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Fail(404, "not_found", "运行不存在或不可见")
+	}
+	if err != nil {
+		return err
+	}
+	if temporary {
+		if err := Require(r, tx, a, "project.manage", "pipeline.view", "pipeline.run"); err != nil {
+			return err
+		}
+	}
+	return RequireCIRun(r, tx, a, ci)
 }

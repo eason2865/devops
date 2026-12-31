@@ -118,17 +118,19 @@ func (c *controller) receiveLog(ctx context.Context, key jobKey, attempt int, bo
 	}
 	return pgx.BeginFunc(ctx, c.db, func(tx pgx.Tx) error {
 		var author int64
-		var rerun, temporary bool
 		var states map[string]string
-		err := tx.QueryRow(ctx, `SELECT created_by,rerun_of IS NOT NULL,runtime_sources IS NOT NULL,stage_status FROM build_run
+		err := tx.QueryRow(ctx, `SELECT created_by,stage_status FROM build_run
 			WHERE project_id=$1 AND id=$2 AND attempt=$3 AND status='running'
 			AND lease_until>clock_timestamp() FOR UPDATE`, key.Project, key.Run, attempt).
-			Scan(&author, &rerun, &temporary, &states)
+			Scan(&author, &states)
 		if err != nil {
 			return err
 		}
-		access, err := membership(ctx, tx, key.Project, author)
-		if err != nil || !access.canExecute(rerun, temporary) {
+		allowed, err := key.canExecute(ctx, tx, author)
+		if err != nil {
+			return err
+		}
+		if !allowed {
 			return errors.New("build permission no longer available")
 		}
 		var current string

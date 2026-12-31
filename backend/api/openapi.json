@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DevOps Kubernetes API",
-    "version": "1.17.0",
+    "version": "1.18.0",
     "description": "通过 Kubernetes 的 web 服务访问控制台 API，默认使用 kubectl port-forward 转发至回环地址。独立集群使用 HTTPS 域名和 __Secure-devops 会话 Cookie。所有写请求使用 X-Requested-With，除会话登录和退出外，写请求都需提供幂等键。请求体最大 64 KiB。错误结构描述 Go API 响应，网关拦截请求时可能直接返回非 JSON 内容。"
   },
   "servers": [
@@ -1147,7 +1147,7 @@
           "Builds"
         ],
         "summary": "提交构建",
-        "description": "需要 pipeline.run 权限。省略 pipeline_id 选用默认流水线。请按同一 pipeline_id 读取 build_options，再提交模板、来源和摘要。建议附带选定时的 pipeline_version。版本变化返回 409 pipeline_changed，归档摘要变化返回 409 source_changed，缺少任务引用的附仓返回 409 source_alias_missing。202 表示已入队。排队或执行超过 20 分钟会超时，不自动重试。",
+        "description": "需要 pipeline.run 权限。省略 pipeline_id 选用默认流水线。请按同一 pipeline_id 读取 build_options，再提交模板、来源和摘要。建议附带选定时的 pipeline_version。版本变化返回 409 pipeline_changed，归档摘要变化返回 409 source_changed，缺少任务引用的附仓返回 409 source_alias_missing。202 表示已入队。排队或执行超过 20 分钟会超时，不自动重试。运行名单限制同样适用于重跑、令牌、Git 推送和请求重放。名单外的普通账号返回 403 ci_run_forbidden。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -1403,7 +1403,7 @@
           "Builds"
         ],
         "summary": "重新构建",
-        "description": "需要 pipeline.run 与 pipeline.rerun 权限。原构建须已结束，模板、来源、归档摘要和附加仓库清单须与该流水线当前有效绑定一致，任务分组仍须有效，否则返回 409 cannot_rerun。新记录沿用原构建的流水线版本、任务和变量快照，不接受 pipeline_version 覆盖。",
+        "description": "需要 pipeline.run 与 pipeline.rerun 权限。原构建须已结束，模板、来源、归档摘要和附加仓库清单须与该流水线当前有效绑定一致，任务分组仍须有效，否则返回 409 cannot_rerun。新记录沿用原构建的流水线版本、任务和变量快照，不接受 pipeline_version 覆盖。运行名单限制同样适用于重跑、令牌、Git 推送和请求重放。名单外的普通账号返回 403 ci_run_forbidden。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -8539,6 +8539,239 @@
           }
         }
       }
+    },
+    "/api/projects/{id}/ci_candidates": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "get": {
+        "operationId": "listCICandidates",
+        "tags": [
+          "Projects"
+        ],
+        "summary": "查询可运行 CI 的项目成员",
+        "description": "需要 project.manage 和 pipeline.view。仅限控制台会话。按成员编号倒序分页，列出拥有运行权限的有效普通成员。管理员自动拥有运行权限。",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "description": "按显示名模糊查找或用 #成员编号精确查找。"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/CIMemberPage"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          }
+        }
+      }
+    },
+    "/api/projects/{id}/ci_access/{ci}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        },
+        {
+          "name": "ci",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string",
+            "pattern": "^(default|[1-9][0-9]{0,18})$"
+          },
+          "description": "默认流水线使用 default，命名流水线使用流水线编号。"
+        }
+      ],
+      "get": {
+        "operationId": "getCIRunPolicy",
+        "tags": [
+          "Builds"
+        ],
+        "summary": "查看 CI 运行名单",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/CIRunPolicy"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          }
+        },
+        "description": "需要 project.manage 和 pipeline.view。仅限控制台会话。空名单沿用项目权限。"
+      },
+      "patch": {
+        "operationId": "updateCIRunPolicy",
+        "tags": [
+          "Builds"
+        ],
+        "summary": "按版本替换 CI 运行名单",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/CIRunPolicy"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeCIRunPolicy"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Fetch"
+          },
+          {
+            "$ref": "#/components/parameters/Key"
+          }
+        ],
+        "description": "需要 project.manage 和 pipeline.view。仅限控制台会话。传入 1 至 20 个有效成员关系编号，或传空数组解除限制。版本冲突返回 409 ci_access_changed，成员无效返回 422 invalid_ci_members。"
+      }
     }
   },
   "components": {
@@ -9096,7 +9329,9 @@
         "type": "object",
         "required": [
           "templates",
-          "sources"
+          "sources",
+          "can_run",
+          "run_restricted"
         ],
         "properties": {
           "templates": {
@@ -9158,6 +9393,14 @@
           "independent": {
             "type": "boolean",
             "description": "仅命名流水线使用独立源码绑定时为 true。省略或为 false 时按项目默认绑定处理。"
+          },
+          "can_run": {
+            "type": "boolean",
+            "description": "当前账号满足项目启动权限及本条 CI 的运行名单。暂停、归档及来源限制另行检查。"
+          },
+          "run_restricted": {
+            "type": "boolean",
+            "description": "是否限定运行成员。"
           }
         },
         "additionalProperties": false
@@ -11665,6 +11908,14 @@
           "source_required": {
             "type": "boolean",
             "description": "首次独立源码同步尚未成功。构建选项为空，提交构建返回 409 source_required。同步进行中不可改编排，失败后可修正任务引用并重试。"
+          },
+          "can_run": {
+            "type": "boolean",
+            "description": "当前账号满足项目启动权限及本条 CI 的运行名单。暂停、归档及来源限制另行检查。"
+          },
+          "run_restricted": {
+            "type": "boolean",
+            "description": "是否限定运行成员。"
           }
         },
         "required": [
@@ -12212,7 +12463,18 @@
           "items": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/Pipeline"
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/Pipeline"
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "can_run",
+                    "run_restricted"
+                  ]
+                }
+              ]
             },
             "maxItems": 97,
             "description": "活跃目录最多 97 条。归档记录每页最多 32 条。"
@@ -14207,6 +14469,93 @@
           "version",
           "server_time"
         ],
+        "additionalProperties": false
+      },
+      "CIMember": {
+        "type": "object",
+        "required": [
+          "id",
+          "display_name",
+          "eligible"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Id"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "eligible": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "description": "id 为成员关系编号。成员离开项目后显示名为空，eligible 为 false，重新加入时分配新编号。"
+      },
+      "CIMemberPage": {
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CIMember"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "pattern": "^([1-9][0-9]{0,18})?$",
+            "description": "下一页的 cursor，末页为空字符串。"
+          }
+        },
+        "additionalProperties": false
+      },
+      "CIRunPolicy": {
+        "type": "object",
+        "required": [
+          "version",
+          "members"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$",
+            "description": "名单独立版本，未配置时为 0。"
+          },
+          "members": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/CIMember"
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "ChangeCIRunPolicy": {
+        "type": "object",
+        "required": [
+          "version",
+          "member_ids"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "pattern": "^(0|[1-9][0-9]{0,18})$",
+            "description": "名单独立版本，未配置时为 0。"
+          },
+          "member_ids": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/Id"
+            },
+            "uniqueItems": true
+          }
+        },
         "additionalProperties": false
       }
     }

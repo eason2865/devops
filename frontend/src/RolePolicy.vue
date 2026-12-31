@@ -38,7 +38,7 @@ interface Rule {
 const rules: Record<string, Rule> = {
   'project.manage': {
     title:
-      '管理项目设置、Git 仓库与触发器、变量、集群、主机和环境|Manage project settings, Git repositories and triggers, variables, clusters, hosts and environments',
+      '管理项目设置、CI 运行名单、Git 仓库与触发器、变量、集群、主机和环境|Manage project settings, CI run lists, Git repositories and triggers, variables, clusters, hosts and environments',
   },
   'members.view': { title: '查看项目成员|View project members' },
   'members.manage': {

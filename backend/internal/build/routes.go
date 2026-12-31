@@ -149,13 +149,15 @@ func projectAccess(r *http.Request, tx pgx.Tx, a api.Actor) (int64, grants, erro
 }
 
 func options(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
-	id, _, src, err := authorize(r, tx, a)
+	id, access, src, err := authorize(r, tx, a)
 	if err != nil {
 		return nil, err
 	}
 	independent := false
+	pid := "default"
+	needsSource := false
 	if q := r.URL.Query(); q.Has("pipeline_id") {
-		pid := q.Get("pipeline_id")
+		pid = q.Get("pipeline_id")
 		if len(q["pipeline_id"]) != 1 || pid == "" {
 			return nil, invalidPipeline()
 		}
@@ -164,25 +166,30 @@ func options(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 			if err != nil {
 				return nil, err
 			}
-			if p.SourceRequired {
-				return map[string]any{"templates": []map[string]string{}, "sources": []map[string]string{}}, nil
+			needsSource = p.SourceRequired
+			if !needsSource {
+				src, err = src.withSources(r.Context(), tx, id, pid)
+				if err != nil {
+					return nil, err
+				}
+				_, independent = src.overrides[pid]
+				src = src.forPipeline(pid, "local-"+p.Kind+"@1")
 			}
-			src, err = src.withSources(r.Context(), tx, id, pid)
-			if err != nil {
-				return nil, err
-			}
-			_, independent = src.overrides[pid]
-			src = src.forPipeline(pid, "local-"+p.Kind+"@1")
 		}
 	}
-	if !src.bound() {
-		return map[string]any{"templates": []map[string]string{}, "sources": []map[string]string{}}, nil
+	rights, err := runPermissions(r, tx, a, access, []string{pid})
+	if err != nil {
+		return nil, err
+	}
+	result := map[string]any{"can_run": rights[pid].CanRun, "run_restricted": rights[pid].Restricted}
+	if needsSource || !src.bound() {
+		result["templates"] = []map[string]string{}
+		result["sources"] = []map[string]string{}
+		return result, nil
 	}
 	templateName, sourceName := src.names()
-	result := map[string]any{
-		"templates": []map[string]string{{"ref": src.Template, "name": templateName}},
-		"sources":   []map[string]any{{"ref": src.Source, "name": sourceName, "sha": src.sha, "extra_sources": src.extras}},
-	}
+	result["templates"] = []map[string]string{{"ref": src.Template, "name": templateName}}
+	result["sources"] = []map[string]any{{"ref": src.Source, "name": sourceName, "sha": src.sha, "extra_sources": src.extras}}
 	if independent {
 		result["independent"] = true
 	}
@@ -198,8 +205,11 @@ func checkAdmission(r *http.Request, tx pgx.Tx, a api.Actor, rerun bool) error {
 	if errors.Is(err, pgx.ErrNoRows) {
 		return api.Fail(404, "not_found", "项目不存在或不可见")
 	}
-	if err != nil || !paused {
+	if err != nil {
 		return err
+	}
+	if !paused {
+		return api.LockCIRun(r, tx)
 	}
 	permission := "pipeline.run"
 	if rerun {
@@ -244,6 +254,9 @@ func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	}
 	p, err := selectPipeline(r, tx, id, src.Template, in.Pipeline)
 	if err != nil {
+		return nil, err
+	}
+	if err = api.RequireCIRun(r, tx, a, p.ID); err != nil {
 		return nil, err
 	}
 	if p.SourceRequired {
@@ -404,6 +417,10 @@ func list(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
+	rows.Close()
+	if err = filterReruns(r, tx, a, access, items); err != nil {
+		return nil, err
+	}
 	return api.Page(items, next), nil
 }
 
@@ -453,6 +470,9 @@ func action(rerun bool) api.Handler {
 			return nil, err
 		}
 		if rerun {
+			if err = api.RequireCIRun(r, tx, a, old.PipelineID); err != nil {
+				return nil, err
+			}
 			if !old.CanRerun {
 				return nil, api.Fail(409, "cannot_rerun", "运行尚未结束或原始构建输入已不可用")
 			}
@@ -465,9 +485,17 @@ func action(rerun bool) api.Handler {
 		if !old.CanCancel {
 			return nil, api.Fail(409, "cannot_cancel", "运行已结束，无法取消")
 		}
-		return src.readRun(tx.QueryRow(ctx, `UPDATE build_run SET status='canceled',reason=$3,lease_until=NULL,source_lease_until=NULL,
+		canceled, err := src.readRun(tx.QueryRow(ctx, `UPDATE build_run SET status='canceled',reason=$3,lease_until=NULL,source_lease_until=NULL,
             stage_status=coalesce((SELECT jsonb_object_agg(key,CASE WHEN value='running' THEN 'canceled' ELSE value END)
                 FROM jsonb_each_text(stage_status)),'{}'::jsonb)
              WHERE project_id=$1 AND id=$2 RETURNING `+columns, id, rid, reason), a.ID, access)
+		if err != nil {
+			return nil, err
+		}
+		items := []run{canceled}
+		if err = filterReruns(r, tx, a, access, items); err != nil {
+			return nil, err
+		}
+		return items[0], nil
 	}
 }

@@ -94,21 +94,20 @@ func (p progress) reportResults(ctx context.Context, db *pgxpool.Pool, tests *ta
 		var branches branchPlan
 		var statuses map[string]string
 		var author int64
-		var rerun, temporary bool
 		var minimum *int64
-		err := tx.QueryRow(ctx, `SELECT stages,stage_groups,stage_branches,stage_status,created_by,rerun_of IS NOT NULL,runtime_sources IS NOT NULL,
+		err := tx.QueryRow(ctx, `SELECT stages,stage_groups,stage_branches,stage_status,created_by,
 			(task_options->$4::text->>'min_coverage')::bigint FROM build_run
 			WHERE project_id=$1 AND id=$2 AND status='running' AND attempt=$3
 			AND template_ref IN `+supportedTemplatesSQL+` AND lease_until>clock_timestamp()
-			FOR UPDATE`, p.Project, p.Run, p.Attempt, p.Stage).Scan(&stages, &groups, &branches, &statuses, &author, &rerun, &temporary, &minimum)
+			FOR UPDATE`, p.Project, p.Run, p.Attempt, p.Stage).Scan(&stages, &groups, &branches, &statuses, &author, &minimum)
 		if err != nil {
 			return err
 		}
-		access, err := membership(ctx, tx, p.Project, author)
+		allowed, err := p.canExecute(ctx, tx, author)
 		if err != nil {
 			return err
 		}
-		if !access.canExecute(rerun, temporary) {
+		if !allowed {
 			return errors.New("developer access revoked")
 		}
 		if len(groups) == 0 {

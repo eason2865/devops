@@ -3,7 +3,6 @@ package build
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"slices"
 	"time"
 
@@ -68,11 +67,11 @@ func (l runtimeLease) check(ctx context.Context, tx pgx.Tx, work *remoteWork, re
      stage_status='{"prepare":"failed"}' WHERE id=$1 AND source_lease_until>clock_timestamp()`, l.Run, reason)
 		return err
 	}
-	access, err := membership(ctx, tx, l.Project, actor)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	allowed, err := l.canExecute(ctx, tx, actor)
+	if err != nil {
 		return err
 	}
-	if !access.canExecute(false, true) {
+	if !allowed {
 		return fail("当前开发者权限或项目绑定已失效")
 	}
 

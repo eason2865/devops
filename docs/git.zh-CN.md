@@ -140,7 +140,7 @@ python3 scripts/runner.py bind 12 site \
 | GET | `/openapi/projects/{id}/git` |
 | GET、POST | `/openapi/projects/{id}/runs` |
 | GET | `/openapi/projects/{id}/pipelines`（指定命名 CI 时） |
-| GET | `/openapi/projects/{id}/build_options`（指定命名 CI 时） |
+| GET | `/openapi/projects/{id}/build_options`（默认和命名 CI 都需要） |
 
 以下命令以项目 1 构建当前项目为例。在项目根目录运行，首次安装时生成独立的 Webhook 密钥。将 PAT 通过密钥管理工具写入 `.local/github-1/pat`，文件仅包含令牌本身。请勿将密钥或 PAT 放入命令行、项目配置或 Git。
 
@@ -175,6 +175,9 @@ python3 scripts/github.py 1 --repository "$PWD" \
 | 503 | 本地队列满、配置读取失败或操作机不可用，恢复后从 GitHub 重新投递 |
 
 ## 运行语义和排查
+
+- 设置[运行名单](pipeline.zh-CN.md#运行权限)后，将接收器 PAT 所属的项目成员加入对应 CI。接收器在抓取前和更新绑定前读取 `build_options`，缺少 `can_run: true` 会跳过事件。检查 `skipped: no permission to run this pipeline` 时，核对 API 版本和账号的项目权限、运行名单。授权恢复后可手动构建，已跳过的事件不会自动重放。
+- 撤销运行权限不能撤销已经开始的源码绑定。若最后一次检查后才撤权，项目绑定可能更新，但新构建仍须通过服务端权限检查。
 
 - 每个项目最多 128 条待处理事件，存储在 `.local/delivery/github-<项目编号>.sqlite3`。有进行中的构建时等待。处理异常 30 秒后重试，其他可执行事件可以先处理。超出 24 小时停止尝试，检查项目构建历史再决定是否手动构建。进程日志打印投递 ID、构建编号、跳过原因或错误类型。
 - 接收器抓取指定引用到本机私有的 `refs/devops/github/<项目编号>`，不切换工作树、不执行仓库钩子、不递归抓取子模块。只构建抓取时仍指向该次推送的最新提交。连续推送时过时事件会跳过，带注解标签会解析到提交。源码 tar 上限为 32 MiB。

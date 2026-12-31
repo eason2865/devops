@@ -30,7 +30,7 @@ import RunLogDialog from './RunLogDialog.vue'
 import RunSources from './RunSources.vue'
 import { issue, sourceDescription, type RuntimeSources } from './repositorySources'
 import { label } from './navigation'
-import { archiveNotice, archiveRef, pipelineName, type Pipeline } from './stages'
+import { archiveNotice, archiveRef, pipelineName, runAccessNote, type Pipeline } from './stages'
 import { useVisibleRefresh } from './useVisibleRefresh'
 import { usePipelineFilter } from './usePipelineFilter'
 import PipelineFilter from './PipelineFilter.vue'
@@ -97,6 +97,9 @@ const loading = ref(false)
 const busy = ref(false)
 const open = ref(false)
 const options = ref<BuildOptions>()
+const runDenied = computed(
+  () => selected.value?.can_run === false || options.value?.can_run === false,
+)
 const template = ref('')
 const source = ref('')
 const selectedSource = computed(() => options.value?.sources.find((s) => s.ref === source.value))
@@ -112,6 +115,7 @@ watch(manageSources, (canManage) => {
 })
 const validOptions = computed(
   () =>
+    !runDenied.value &&
     !!selected.value?.version &&
     !!template.value &&
     !!source.value &&
@@ -250,13 +254,21 @@ async function choose(preferred = pipelineId.value, refreshList = true) {
     }
     // An unbound project can still have independently pinned pipelines. Never
     // substitute another CI for an explicit selection or a historical link.
-    if (!preferred && !selected.value && pipelines.value.length) {
-      const first = pipelines.value.find((item) => !item.source_required) ?? pipelines.value[0]
+    if (
+      !preferred &&
+      (!selected.value || selected.value.can_run === false) &&
+      pipelines.value.length
+    ) {
+      const first =
+        pipelines.value.find((item) => item.can_run !== false && !item.source_required) ??
+        pipelines.value.find((item) => item.can_run !== false) ??
+        pipelines.value[0]
       selectedPipeline.value = first.id
     }
-    if (!selected.value) return
+    if (!selected.value || runDenied.value) return
     const result = await buildOptions(selectedPipeline.value)
     options.value = result
+    if (result.can_run === false) return
     template.value = result.templates[0]?.ref ?? ''
     source.value = result.sources[0]?.ref ?? ''
   } catch (err) {
@@ -297,7 +309,11 @@ async function run() {
     else await load()
   } catch (err) {
     if (active !== scope) return
-    if (
+    if (err instanceof ApiError && err.code === 'ci_run_forbidden') {
+      pipeline.can_run = false
+      options.value = undefined
+      formError.value = explain(err)
+    } else if (
       err instanceof ApiError &&
       ['pipeline_changed', 'pipeline_unavailable'].includes(err.code ?? '')
     ) {
@@ -379,6 +395,7 @@ onBeforeUnmount(() => {
       )
     }}
   </p>
+  <p v-else-if="!canStart" role="status">{{ runAccessNote({}, canStart) }}</p>
   <p v-if="receipt?.id" class="success" role="status">
     {{
       t(receipt.canceled ? 'runs.cancelledNotice' : 'runs.accepted', {
@@ -660,7 +677,14 @@ onBeforeUnmount(() => {
     @close="open = false"
   >
     <form @submit.prevent="run">
-      <p v-if="selected?.source_required && options && !selectedSource" class="error" role="alert">
+      <p v-if="runDenied && selected && !formError" class="error" role="alert">
+        {{ runAccessNote({ can_run: false }, canStart) }}
+      </p>
+      <p
+        v-else-if="selected?.source_required && options && !selectedSource"
+        class="error"
+        role="alert"
+      >
         {{
           label(
             '独立源码尚未同步成功，请检查仓库和提交。|Independent sources are not ready. Check the repository and commit.',
@@ -682,7 +706,8 @@ onBeforeUnmount(() => {
       <fieldset
         v-if="
           pipelines.length &&
-          ((!busy && !selected) || (options && (pipelines.length > 1 || (template && source))))
+          ((!busy && (!selected || runDenied)) ||
+            (options && (pipelines.length > 1 || (template && source))))
         "
         :disabled="busy"
       >
@@ -699,7 +724,8 @@ onBeforeUnmount(() => {
               {{ label('当前流水线不可用，请重新选择|Unavailable. Select a pipeline') }}
             </option>
             <option v-for="p in pipelines" :key="p.id" :value="p.id">
-              {{ pipelineName(p.id, p.name) }} · v{{ p.version }}
+              {{ pipelineName(p.id, p.name) }} · v{{ p.version
+              }}{{ p.can_run === false ? label(' · 无运行权限| · No run access') : '' }}
             </option>
           </select></label
         >

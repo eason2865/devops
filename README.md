@@ -75,6 +75,8 @@ Each run pins the Git commits, source archive digest and pipeline version. A sav
 
 All three templates support the six reusable tasks listed under Archive CI. Each reusable task runs on its own copy of the selected repository. A script can [pass a file to downstream tasks](backend/api/README.md#pass-files-between-tasks) in the same branch or in later stages, including tasks from another repository. Each consumer gets a private copy. See [pipeline configuration](docs/pipeline.zh-CN.md) and [Job execution](docs/jobs.zh-CN.md).
 
+Use **More → Run access** on a CI pipeline to [limit who can start and rerun it](backend/api/README.md#ci-run-access). The same restriction applies to personal tokens and Git triggers. Each new pipeline starts with project permissions.
+
 ### Test results
 
 Open **Pipelines → Quality reports → Test results** to see cases by pipeline, build and task. Select a build number to inspect the matching task log. Reports survive failed builds, including those with no ZIP. Artifact checks remain a separate release requirement.
@@ -218,7 +220,7 @@ Administrators can create users and rotate sign-in credentials. Resetting a cred
 
 ## Release and upgrades
 
-Use an annotated tag for a reproducible source version. Release 1.17.0 requires migrations 001–054. Drain builds and apply the migrations and grants before upgrading the Worker and Job image. Production targets require Kubernetes. Reconfigure incompatible CD pipelines before resuming releases. Drain all older API replicas before enabling multi-service plans, publisher restrictions or deployment windows. Keep the API, console and operator scripts compatible with migration 054. Older APIs can serve restricted downloads.
+Use an annotated tag for a reproducible source version. Release 1.18.0 requires migrations 001–055. Drain builds and apply the migrations and grants before upgrading the Worker and Job image. Production targets require Kubernetes. Reconfigure incompatible CD pipelines before resuming releases. Stop older API replicas, Workers and Git receivers before enabling CI run lists, multi-service plans, publisher restrictions or deployment windows. Keep the API, console and operator scripts compatible with migration 055. Older APIs can serve restricted downloads.
 
 Pause repository syncs and production releases during the upgrade. Update the console, all API replicas, worker, build Job toolchain, optional Git connector and production drivers together. Back up each operator’s production claim journal. Before upgrading, [rehearse a database restore](docs/operations.zh-CN.md#验证备份) and review the [migration notes](docs/migrations.zh-CN.md). On Docker Desktop, [back up delivery data](docs/operations.zh-CN.md#同时备份交付文件) with `python3 scripts/backup.py --include-delivery`. Back up secrets, images and external storage separately.
 

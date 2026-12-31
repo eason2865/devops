@@ -212,6 +212,16 @@ func write(r *http.Request, tx pgx.Tx, a Actor, op string, h Handler, body []byt
 		if err == nil && !bytes.Equal(hash, sum[:]) {
 			return nil, 0, Fail(409, "idempotency_conflict", "同一请求键的内容已改变")
 		}
+		if err == nil && (r.Pattern == "POST /api/projects/{id}/runs" || r.Pattern == "POST /api/projects/{id}/runs/{run_id}/rerun") {
+			// A rerun's request body carries no pipeline ID. Use the original
+			// receipt, including when the pipeline has since been archived.
+			var receipt struct {
+				ID string `json:"id"`
+			}
+			if err = json.Unmarshal(result, &receipt); err == nil {
+				err = requireRunReplay(r, tx, a, receipt.ID)
+			}
+		}
 		// A reservation grants permission to start a rollout. The original
 		// operation ID is durable, but its quality and release gates can close.
 		if err == nil && r.Pattern == "POST /api/projects/{id}/releases/{release_id}/claim" {
@@ -267,17 +277,20 @@ func canReplay(r *http.Request, tx pgx.Tx, a Actor) error {
 	}
 	var permission string
 	switch r.Pattern {
-	case "POST /api/projects/{id}/runs":
-		permission = "pipeline.run"
-	case "POST /api/projects/{id}/runs/{run_id}/rerun":
-		permission = "pipeline.rerun"
+	case "PATCH /api/projects/{id}/ci_access/{ci}":
+		return Require(r, tx, a, "project.manage", "pipeline.view")
+	case "POST /api/projects/{id}/runs", "POST /api/projects/{id}/runs/{run_id}/rerun":
+		if err := LockCIRun(r, tx); err != nil {
+			return err
+		}
+		if r.PathValue("run_id") != "" {
+			return Require(r, tx, a, "pipeline.view", "pipeline.run", "pipeline.rerun")
+		}
+		return Require(r, tx, a, "pipeline.view", "pipeline.run")
 	case "POST /api/projects/{id}/runs/{run_id}/cancel":
 		permission = "pipeline.cancel"
 	case "POST /api/projects/{id}/cd_pipelines", "PATCH /api/projects/{id}/cd_pipelines/{cd_id}":
-		if err := Require(r, tx, a, "release.view"); err != nil {
-			return err
-		}
-		permission = "pipeline.edit"
+		return Require(r, tx, a, "pipeline.edit", "release.view")
 	case "DELETE /api/projects/{id}/pipelines/{pipeline_id}/source", "PATCH /api/projects/{id}/variables", "POST /api/projects/{id}/repositories", "PATCH /api/projects/{id}/repositories/{repository_id}",
 		"DELETE /api/projects/{id}/repositories/{repository_id}", "POST /api/projects/{id}/repositories/{repository_id}/probe", "POST /api/projects/{id}/repositories/{repository_id}/sync",
 		"POST /api/projects/{id}/resources/{resource_id}/probe", "POST /api/projects/{id}/resources", "PATCH /api/projects/{id}/resources/{resource_id}", "POST /api/projects/{id}/environments", "PATCH /api/projects/{id}/environments/{environment_id}", "PATCH /api/projects/{id}", "PATCH /api/projects/{id}/git":

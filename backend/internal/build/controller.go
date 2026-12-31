@@ -119,19 +119,18 @@ func (c *controller) receiveBundle(ctx context.Context, key jobKey, attempt int,
 	return stageFile(path, body, 96<<20, "", func(tmp string) error {
 		return pgx.BeginFunc(ctx, c.db, func(tx pgx.Tx) error {
 			var author int64
-			var rerun, temporary bool
-			err := tx.QueryRow(ctx, `SELECT created_by,rerun_of IS NOT NULL,runtime_sources IS NOT NULL FROM build_run
+			err := tx.QueryRow(ctx, `SELECT created_by FROM build_run
                 WHERE project_id=$1 AND id=$2 AND attempt=$3 AND status='running'
                 AND template_ref='local-stack@1' AND lease_until>clock_timestamp() FOR UPDATE`,
-				key.Project, key.Run, attempt).Scan(&author, &rerun, &temporary)
+				key.Project, key.Run, attempt).Scan(&author)
 			if err != nil {
 				return err
 			}
-			access, err := membership(ctx, tx, key.Project, author)
+			allowed, err := key.canExecute(ctx, tx, author)
 			if err != nil {
 				return err
 			}
-			if !access.canExecute(rerun, temporary) {
+			if !allowed {
 				return errors.New("build permission no longer available")
 			}
 			return os.Rename(tmp, path)
@@ -225,12 +224,21 @@ const allowedJobSQL = `coalesce(p.active AND (p.is_admin OR grants_for(m.roles) 
     CASE WHEN b.runtime_sources IS NOT NULL THEN ARRAY['pipeline.view','pipeline.run','project.manage']
          WHEN b.rerun_of IS NULL THEN ARRAY['pipeline.view','pipeline.run']
          ELSE ARRAY['pipeline.view','pipeline.run','pipeline.rerun'] END),false)
+    AND ci_run_allowed(b.project_id,b.pipeline_id,b.created_by)
     AND (b.runtime_sources IS NULL OR (b.rerun_of IS NULL AND b.source_base_sha = coalesce(
         (SELECT archive_sha FROM pipeline_source WHERE project_id=b.project_id AND pipeline_id=b.pipeline_id),
         (SELECT archive_sha FROM local_source WHERE project_id=b.project_id),'')))`
 
 const jobActorSQL = ` FROM build_run b LEFT JOIN member m ON m.project_id=b.project_id AND m.principal_id=b.created_by
     LEFT JOIN principal p ON p.id=b.created_by`
+
+func (c *controller) activeSource(ctx context.Context, key jobKey, attempt int) (string, error) {
+	var sha string
+	err := c.db.QueryRow(ctx, `SELECT b.sha`+jobActorSQL+`
+		WHERE b.project_id=$1 AND b.id=$2 AND b.status='running' AND b.attempt=$3
+		AND b.lease_until>clock_timestamp() AND `+allowedJobSQL, key.Project, key.Run, attempt).Scan(&sha)
+	return sha, err
+}
 
 func (c *controller) callback(w http.ResponseWriter, r *http.Request) {
 	key, ok := requestKey(r)
@@ -239,10 +247,7 @@ func (c *controller) callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown attempt", 401)
 		return
 	}
-	var sha string
-	err = c.db.QueryRow(r.Context(), `SELECT b.sha`+jobActorSQL+`
-		WHERE b.project_id=$1 AND b.id=$2 AND b.status='running' AND b.attempt=$3
-		AND b.lease_until>clock_timestamp() AND `+allowedJobSQL, key.Project, key.Run, attempt).Scan(&sha)
+	sha, err := c.activeSource(r.Context(), key, attempt)
 	if err != nil || !sourceDigest.MatchString(sha) {
 		http.Error(w, "inactive build", 409)
 		return
@@ -450,12 +455,16 @@ func (c *controller) reconcile(ctx context.Context) error {
 			_, _ = key.transition(ctx, c.db, &result{jobKey: key, Attempt: attempt, Reason: "Kubernetes Job ended without a completion report"})
 		}
 	}
-	// If the Worker disappeared after claiming but before Job creation, allow
-	// one minute for reconciliation, then retire the lease without replaying it.
+	// A claim may not yet have a visible Job. Only authorized attempts get
+	// the dispatch grace period. Retire revoked leases without replaying them.
 	for _, l := range running {
-		if l.PastDispatchGrace {
+		if !l.Allowed || l.PastDispatchGrace {
 			key := jobKey{l.Project, l.Run}
-			_, _ = key.transition(ctx, c.db, &result{jobKey: key, Attempt: l.Attempt, Reason: "Kubernetes Job no longer exists"})
+			reason := "Kubernetes Job no longer exists"
+			if !l.Allowed {
+				reason = "Build permission changed"
+			}
+			_, _ = key.transition(ctx, c.db, &result{jobKey: key, Attempt: l.Attempt, Reason: reason})
 		}
 	}
 	if active >= maxRunning {
@@ -522,7 +531,16 @@ func probeCallback(ctx context.Context, endpoint string) error {
 
 func (c *controller) dispatch(ctx context.Context, job assignment) error {
 	key := job.jobKey
-	var err error
+	// Claim and Job creation deliberately span separate transactions.
+	// Recheck before the POST and gate every callback independently.
+	sha, err := c.activeSource(ctx, key, job.Attempt)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if err != nil || sha != job.SHA {
+		_, _ = key.transition(ctx, c.db, &result{jobKey: key, Attempt: job.Attempt, Reason: "Build permission changed"})
+		return nil
+	}
 	if _, err = os.Stat(c.source(job.SHA)); err != nil {
 		err = errors.New("source snapshot missing; rebind this project")
 	} else if err = appendLog(c.output(key, "build.log"), strings.NewReader("Dispatching "+jobName(key, job.Attempt)+"\n")); err == nil {

@@ -30,6 +30,28 @@ func membership(ctx context.Context, tx pgx.Tx, project, user int64) (grants, er
 	return api.ProjectGrants(ctx, tx, project, user)
 }
 
+// The caller already holds the run row FOR UPDATE. Read both role grants
+// and the pipeline policy after the lock wait, in fresh statements, so
+// changes committed during a concurrent policy edit are visible.
+func (key jobKey) canExecute(ctx context.Context, tx pgx.Tx, author int64) (bool, error) {
+	if _, err := tx.Exec(ctx, "SELECT lock_ci_run_access($1)", key.Project); err != nil {
+		return false, err
+	}
+	access, err := membership(ctx, tx, key.Project, author)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var allowed, rerun, temporary bool
+	err = tx.QueryRow(ctx, `SELECT ci_run_allowed(project_id,pipeline_id,created_by),
+        rerun_of IS NOT NULL,runtime_sources IS NOT NULL
+        FROM build_run WHERE project_id=$1 AND id=$2 AND created_by=$3`, key.Project, key.Run, author).
+		Scan(&allowed, &rerun, &temporary)
+	return allowed && access.canExecute(rerun, temporary), err
+}
+
 // Only the runner can execute a build. Retire unsupported queued jobs and
 // expired leases atomically, without redispatching external work.
 func process(ctx context.Context, pool *pgxpool.Pool) error {

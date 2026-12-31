@@ -22,8 +22,8 @@ type approver struct {
 
 // Both environment directories are restricted to editors and never exposed
 // to bearer clients. Search the full project before applying the page limit.
-func directoryQuery(r *http.Request, tx pgx.Tx, actor api.Actor) (string, error) {
-	if err := api.Require(r, tx, actor, "project.manage"); err != nil {
+func directoryQuery(r *http.Request, tx pgx.Tx, actor api.Actor, additional ...string) (string, error) {
+	if err := api.Require(r, tx, actor, "project.manage", additional...); err != nil {
 		return "", err
 	}
 	query := r.URL.Query()

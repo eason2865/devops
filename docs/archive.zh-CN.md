@@ -4,7 +4,7 @@
 
 ## 接入仓库
 
-先完成[数据库迁移](migrations.zh-CN.md)至 054，同步更新控制台、API、Worker、Job 工具链和已启用的 Git 连接器。已有 Kubernetes CI 或 Site 项目可在「流水线 → CI 流水线」点击「新建流水线」，选择「空白自建」「Go 测试」或「Node.js 测试」创建 Archive CI。项目默认模板及发布流程不变。
+先完成[数据库迁移](migrations.zh-CN.md)至 055，同步更新控制台、API、Worker、Job 工具链和已启用的 Git 连接器。已有 Kubernetes CI 或 Site 项目可在「流水线 → CI 流水线」点击「新建流水线」，选择「空白自建」「Go 测试」或「Node.js 测试」创建 Archive CI。项目默认模板及发布流程不变。
 
 新建或编辑 CI 时可在画布的「源码」中选择一个主仓库和最多 8 个附加仓库。若项目已有默认来源，也可直接继承。Archive CI 接受任意类型的主仓库。请先按[仓库管理说明](git.zh-CN.md)测试各仓库的连接，再选择分支或标签并同步。
 

@@ -132,25 +132,25 @@ class Receiver:
         if (config['version'] != push['version'] or push['repository'] != self.name
                 or not matches(config, self.name, push['ref'])):
             return 'skipped: configuration changed or builds paused'
-        if 'pipeline.run' not in client.call(self.base)['permissions']:
-            raise PermissionError('Missing pipeline.run')
         if origin(self.repo) != self.name:
             raise ValueError('Local origin changed')
         binding = json.loads((runner.SOURCES/(self.project+'.json')).read_text())
         kind = binding['kind']
         if binding['project_id'] != self.project or kind not in ('stack', 'site'):
             raise ValueError('Invalid local binding')
-        template = 'local-'+kind+'@1'
         inherited_by = None
         if pipeline_id != 'default':
             if not any(p['id'] == pipeline_id and p['kind'] in (kind, 'archive')
                        for p in client.call(self.base+'/pipelines')['items']):
                 return 'skipped: pipeline archived or unavailable'
-            options = client.call(self.base+'/build_options?pipeline_id='+pipeline_id)
-            if options.get('independent'):
-                return 'skipped: independent pipeline source'
-            template = options['templates'][0]['ref']
             inherited_by = pipeline_id
+        options_path = self.base+'/build_options?pipeline_id='+pipeline_id
+        options = client.call(options_path)
+        if options.get('can_run') is not True:
+            return 'skipped: no permission to run this pipeline'
+        if options.get('independent') or not options['templates']:
+            return 'skipped: independent or unavailable pipeline source'
+        template = options['templates'][0]['ref']
         if any(r['status'] in ('pending', 'running') for r in
                client.call(self.base+'/runs?limit=100')['items']):
             return None
@@ -163,6 +163,13 @@ class Receiver:
             return 'run '+config['received_run']
         if config['version'] != push['version'] or config['paused']:
             return 'skipped: configuration changed or builds paused'
+        # Do not repin the project's inherited source after a revocation
+        # during fetch. Admission checks permissions again on the server.
+        current = client.call(options_path)
+        if current.get('can_run') is not True:
+            return 'skipped: no permission to run this pipeline'
+        if current.get('independent') or current['templates'] != options['templates']:
+            return 'skipped: pipeline source changed'
         source = runner.pin(self.project, kind, self.repo, commit=commit, reuse=binding, inherited_by=inherited_by)
         push['archive_sha'] = source['sha']
         run = client.call(self.base+'/runs',

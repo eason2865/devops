@@ -1,6 +1,6 @@
 import { t } from './i18n'
 import type { RuntimeSources } from './repositorySources'
-import { variablesConflict } from './errorMessages'
+import { actionErrors } from './errorMessages'
 
 export const roles = {
   get observer() {
@@ -73,7 +73,11 @@ export interface SourceRevision {
   alias: string
   commit: string
 }
-export interface BuildOptions {
+export interface RunAccess {
+  can_run?: boolean
+  run_restricted?: boolean
+}
+export interface BuildOptions extends RunAccess {
   independent?: boolean
   templates: { name: string; ref: string }[]
   sources: { name: string; ref: string; sha: string; extra_sources?: SourceRevision[] }[]
@@ -119,7 +123,8 @@ export class ApiError extends Error {
 
 export function explain(err: unknown) {
   if (err instanceof ApiError) {
-    const message = err.code === 'variables_conflict' ? variablesConflict : err.message
+    const message =
+      err.code && Object.hasOwn(actionErrors, err.code) ? actionErrors[err.code] : err.message
     return message + (err.requestId ? '（请求编号 ' + err.requestId + '）' : '')
   }
   if (isRecord(err) && err.name === 'AbortError') return ''

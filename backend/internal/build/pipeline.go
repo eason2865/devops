@@ -428,7 +428,7 @@ func configuration(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 const directoryColumns = "id::text,name,kind,version,stages,stage_groups,stage_branches,group_names,task_options,archived,source_request IS NOT NULL"
 
 func directory(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
-	id, _, source, err := authorize(r, tx, actor)
+	id, access, source, err := authorize(r, tx, actor)
 	if err != nil {
 		return nil, err
 	}
@@ -465,7 +465,20 @@ func directory(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 		next = names[31].ID
 		names = names[:32]
 	}
-	return api.Page(append(items, names...), next), nil
+	items = append(items, names...)
+	ids := make([]string, len(items))
+	for i, item := range items {
+		ids[i] = item.ID
+	}
+	rights, err := runPermissions(r, tx, actor, access, ids)
+	if err != nil {
+		return nil, err
+	}
+	page := make([]pipelineEntry, len(items))
+	for i, item := range items {
+		page[i] = pipelineEntry{item, rights[item.ID]}
+	}
+	return api.Page(page, next), nil
 }
 
 func saveNamed(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
