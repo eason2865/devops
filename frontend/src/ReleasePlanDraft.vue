@@ -1,7 +1,18 @@
 <script setup lang="ts">
 import { computed, ref, onBeforeUnmount } from 'vue'
-import { ArrowUp, ArrowDown, Pencil, Plus, Trash2 } from '@lucide/vue'
-import { explain, mutation, permits, serverTime, type Project, type User } from './api'
+import { ArrowUp, ArrowDown, Pencil, Plus, RefreshCw, Trash2 } from '@lucide/vue'
+import {
+  ApiError,
+  explain,
+  mutation,
+  page,
+  permits,
+  serverTime,
+  type Project,
+  type User,
+} from './api'
+import { actionErrors } from './errorMessages'
+import type { CDPipeline } from './CDPipelines.vue'
 import { t, translateError } from './i18n'
 import { label } from './navigation'
 import { wavesOf, waveTitle, type ReleasePlan, type ServiceDraft } from './releasePlan'
@@ -20,12 +31,17 @@ const waves = computed(() => wavesOf(services.value))
 const editing = ref<number>()
 const busy = ref(false)
 const error = ref('')
+const denied = ref(new Set<string>())
+const accessUnknown = ref(false)
+const restricted = computed(() => services.value.some(({ input }) => denied.value.has(input.cd_id)))
 const leave = ref<InstanceType<typeof PipelineLeave>>()
 const dirty = computed(() => !!name.value || services.value.length > 0)
 const length = computed(() => [...name.value.trim()].length)
 const canSubmit = computed(
   () =>
     !busy.value &&
+    !accessUnknown.value &&
+    !restricted.value &&
     !editingService.value &&
     length.value >= 1 &&
     length.value <= 80 &&
@@ -45,6 +61,7 @@ function apply(service: ServiceDraft) {
   if (i === undefined || busy.value) return
   const wave = services.value[i]?.wave || waves.value.length || 1
   services.value.splice(i, 1, { ...service, wave })
+  denied.value.delete(service.input.cd_id)
   editing.value = undefined
   error.value = ''
 }
@@ -74,6 +91,26 @@ let active = true
 onBeforeUnmount(() => {
   active = false
 })
+async function refreshAccess() {
+  busy.value = true
+  error.value = ''
+  try {
+    const { items } = await page<CDPipeline>('/projects/' + props.project.id + '/cd_pipelines')
+    if (!active) return
+    accessUnknown.value = false
+    const allowed = new Set(
+      items.filter((line) => line.can_request === true).map((line) => line.id),
+    )
+    denied.value = new Set(
+      services.value.map(({ input }) => input.cd_id).filter((id) => !allowed.has(id)),
+    )
+  } catch (err) {
+    accessUnknown.value = true
+    error.value = explain(err)
+  } finally {
+    busy.value = false
+  }
+}
 async function save() {
   if (!canSubmit.value) return
   const now = serverTime()
@@ -106,7 +143,10 @@ async function save() {
     })
     if (active) emit('created', result)
   } catch (err) {
-    error.value = explain(err)
+    if (active && err instanceof ApiError && err.code === 'cd_request_forbidden') {
+      await refreshAccess()
+      if (!error.value && !restricted.value) error.value = explain(err)
+    } else error.value = explain(err)
   } finally {
     busy.value = false
   }
@@ -131,6 +171,16 @@ async function save() {
     </div>
   </div>
   <p v-if="error" class="error" role="alert">{{ translateError(error) }}</p>
+  <p v-if="restricted || accessUnknown" class="error" role="alert">
+    {{
+      accessUnknown
+        ? label('无法核对 CD 申请权限，请重试。|Unable to check request access. Try again.')
+        : translateError(actionErrors.cd_request_forbidden)
+    }}
+    <button name="refresh_cd_access" :disabled="busy" @click="refreshAccess">
+      <RefreshCw />{{ label('重新检查权限|Recheck access') }}
+    </button>
+  </p>
   <fieldset :disabled="busy">
     <div class="draft-top">
       <label
@@ -184,6 +234,9 @@ async function save() {
         </select>
         <div>
           <strong><CellText :text="item.cdName" /></strong>
+          <small v-if="denied.has(item.input.cd_id)" class="danger">
+            {{ label('无申请权限|Cannot request') }}
+          </small>
           <small
             ><CellText
               :text="

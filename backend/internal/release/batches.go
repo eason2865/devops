@@ -86,7 +86,7 @@ func (in *batchInput) validate() error {
 }
 
 func createBatch(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
-	if err := api.Require(r, tx, a, "release.create"); err != nil {
+	if err := api.CDRequestAccess(r, tx, a); err != nil {
 		return nil, err
 	}
 	var body batchInput
@@ -94,6 +94,15 @@ func createBatch(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
 		return nil, err
 	}
 	if err := body.validate(); err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, wave := range body.Waves {
+		for _, service := range wave {
+			ids = append(ids, service.CD)
+		}
+	}
+	if err := api.RequireCDRequests(r, tx, a, ids); err != nil {
 		return nil, err
 	}
 	ctx, project := r.Context(), r.PathValue("id")

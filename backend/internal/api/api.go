@@ -223,6 +223,9 @@ func write(r *http.Request, tx pgx.Tx, a Actor, op string, h Handler, body []byt
 				err = requireRunReplay(r, tx, a, receipt.ID)
 			}
 		}
+		if err == nil && (r.Pattern == "POST /api/projects/{id}/releases" || r.Pattern == "POST /api/projects/{id}/release_plans") {
+			err = requireCDReplay(r, tx, a, result)
+		}
 		// A reservation grants permission to start a rollout. The original
 		// operation ID is durable, but its quality and release gates can close.
 		if err == nil && r.Pattern == "POST /api/projects/{id}/releases/{release_id}/claim" {
@@ -291,7 +294,9 @@ func canReplay(r *http.Request, tx pgx.Tx, a Actor) error {
 	case "POST /api/projects/{id}/runs/{run_id}/cancel":
 		permission = "pipeline.cancel"
 	case "POST /api/projects/{id}/cd_pipelines", "PATCH /api/projects/{id}/cd_pipelines/{cd_id}":
-		return Require(r, tx, a, "pipeline.edit", "release.view")
+		return CDWriteAccess(r, tx, a)
+	case "PATCH /api/projects/{id}/cd_edit_access/{cd_id}", "PATCH /api/projects/{id}/cd_request_access/{cd_id}":
+		return Require(r, tx, a, "project.manage", "release.view")
 	case "DELETE /api/projects/{id}/pipelines/{pipeline_id}/source", "PATCH /api/projects/{id}/variables", "POST /api/projects/{id}/repositories", "PATCH /api/projects/{id}/repositories/{repository_id}",
 		"DELETE /api/projects/{id}/repositories/{repository_id}", "POST /api/projects/{id}/repositories/{repository_id}/probe", "POST /api/projects/{id}/repositories/{repository_id}/sync",
 		"POST /api/projects/{id}/resources/{resource_id}/probe", "POST /api/projects/{id}/resources", "PATCH /api/projects/{id}/resources/{resource_id}", "POST /api/projects/{id}/environments", "PATCH /api/projects/{id}/environments/{environment_id}", "PATCH /api/projects/{id}", "PATCH /api/projects/{id}/git":
@@ -314,7 +319,9 @@ func canReplay(r *http.Request, tx pgx.Tx, a Actor) error {
 		return nil
 	case "POST /api/projects/{id}/checks":
 		permission = "checks.run"
-	case "POST /api/projects/{id}/release_plans", "POST /api/projects/{id}/releases", "POST /api/projects/{id}/releases/{release_id}/withdraw", "POST /api/projects/{id}/release_plans/{plan_id}/withdraw":
+	case "POST /api/projects/{id}/release_plans", "POST /api/projects/{id}/releases":
+		return CDRequestAccess(r, tx, a)
+	case "POST /api/projects/{id}/releases/{release_id}/withdraw", "POST /api/projects/{id}/release_plans/{plan_id}/withdraw":
 		permission = "release.create"
 	case "POST /api/projects/{id}/releases/{release_id}/claim", "POST /api/projects/{id}/deployments", "POST /api/projects/{id}/runs/{run_id}/images":
 		permission = "deployments.report"

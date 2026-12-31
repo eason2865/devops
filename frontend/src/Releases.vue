@@ -41,7 +41,7 @@ import {
   useDeploymentWindow,
   type WindowBounds,
 } from './deploymentWindow'
-import { protectedTarget, staleBatch } from './errorMessages'
+import { actionErrors, protectedTarget, staleBatch } from './errorMessages'
 import {
   approvalBlock,
   approvalProgress,
@@ -206,7 +206,7 @@ const stageId = ref('')
 const stages = computed(() => chosen.value?.destinations ?? [])
 const multi = computed(() => stages.value.length > 1)
 const destination = computed(() => stages.value.find((step) => step.id === stageId.value))
-const readyLines = computed(() =>
+const availableLines = computed(() =>
   lines.value.filter(
     (x) =>
       x.ready &&
@@ -215,6 +215,9 @@ const readyLines = computed(() =>
           !props.serviceEditor.reserved.some((item) => item.input.cd_id === x.id))),
   ),
 )
+const readyLines = computed(() => availableLines.value.filter((line) => line.can_request !== false))
+const denied = computed(() => chosen.value?.can_request === false)
+const denialMessage = computed(() => translateError(actionErrors.cd_request_forbidden))
 const environmentId = computed(() => destination.value?.id ?? chosen.value?.environment_id)
 const duplicate = computed(() =>
   props.serviceEditor?.reserved.some((item) => item.input.environment_id === environmentId.value),
@@ -229,7 +232,7 @@ const blockedChannels = computed(() => {
     return result
   }
   // Older directories only expose policies via linked stages.
-  for (const line of readyLines.value)
+  for (const line of lines.value.filter((item) => item.ready))
     for (const step of line.destinations ?? [])
       if (
         step.publishers?.length ||
@@ -262,6 +265,14 @@ const unavailable = computed(
     !!filter.value &&
     filter.value !== 'default' &&
     !readyLines.value.some((line) => line.id === filter.value),
+)
+const unavailableMessage = computed(() =>
+  lines.value.some((line) => line.id === filter.value && line.can_request === false)
+    ? denialMessage.value
+    : text(
+        '当前 CD 流水线或目标环境不可用。请切换流水线，或刷新后重试。',
+        'This CD pipeline or destination is unavailable. Choose another pipeline or refresh.',
+      ),
 )
 const canOpen = computed(
   () =>
@@ -375,6 +386,10 @@ const images = useChoicePages<{
       : path.value + '/runs/' + runId.value + '/images',
   undefined,
   (item) => (external.value ? item.id : item.image),
+  (err) => {
+    if (external.value && err instanceof ApiError && err.code === 'cd_request_forbidden')
+      denyCurrentRequest(err)
+  },
 )
 const image = images.selection
 const showImages = computed(() => images.items.value.length > 0 || images.remote.active)
@@ -390,6 +405,36 @@ watch([target, runId, source, cdId], () => {
 function refreshImages() {
   images.reset()
   void images.load()
+}
+function denyCurrentRequest(err: ApiError) {
+  lines.value = lines.value.map((line) =>
+    line.id === cdId.value ? { ...line, can_request: false } : line,
+  )
+  formError.value = explain(err)
+}
+async function refreshAccess() {
+  if (busy.value || !denied.value) return
+  const active = generation
+  busy.value = true
+  try {
+    // Only update access. Never silently rebase a draft onto a new CD or environment version.
+    const result = await page<CDPipeline>(path.value + '/cd_pipelines')
+    if (active !== generation) return
+    const current = result.items.find((line) => line.id === cdId.value)
+    if (current?.can_request !== true) {
+      formError.value = actionErrors.cd_request_forbidden
+      return
+    }
+    lines.value = lines.value.map((line) =>
+      line.id === current.id ? { ...line, can_request: true } : line,
+    )
+    formError.value = ''
+    if (external.value && images.error.value) refreshImages()
+  } catch (err) {
+    if (active === generation) formError.value = explain(err)
+  } finally {
+    if (active === generation) busy.value = false
+  }
 }
 function gatePassed(item: Release) {
   return item.source === 'external'
@@ -528,14 +573,14 @@ const ready = computed(() => {
     )
   return (
     modal.value === 'create' &&
-    (!props.serviceEditor ||
-      (!!environmentId.value && chosen.value && readyLines.value.includes(chosen.value))) &&
+    (!props.serviceEditor || !!environmentId.value) &&
     !requestHint.value &&
     !windowIssue.value &&
     timeoutMinutes.value !== null &&
     canCreate.value &&
     (external.value || (canSeeBuilds.value && !!run.value && !runsLoading.value)) &&
-    (cdId.value === 'default' || chosen.value?.ready === true) &&
+    ((!props.serviceEditor && cdId.value === 'default') ||
+      (!!chosen.value && readyLines.value.includes(chosen.value))) &&
     (!multi.value || !!destination.value) &&
     (!requestHelm.value || validHelm(chosen.value?.helm)) &&
     (target.value === 'staging' || (!!chosenImage.value && !images.loading.value))
@@ -568,7 +613,8 @@ async function openService() {
   cdId.value = ''
   try {
     await choices.load()
-    if (active !== generation || !original || choices.error.value) return
+    if (active !== generation || !original || choices.error.value || !readyLines.value.length)
+      return
     const input = original.input
     comment.value = input.reason
     if (input.approval_timeout_minutes) {
@@ -583,6 +629,10 @@ async function openService() {
       deployUntil.value = localWindowTime(Date.parse(input.deploy_until))
     }
     const line = readyLines.value.find((row) => row.id === input.cd_id)
+    if (lines.value.some((row) => row.id === input.cd_id && row.can_request === false)) {
+      formError.value = actionErrors.cd_request_forbidden
+      return
+    }
     if (
       !line ||
       !(line.destinations?.length
@@ -606,7 +656,7 @@ async function openService() {
         input.permit_id || input.image,
         input.permit_id ? '#' + input.permit_id + ' ' + (input.image.split('@')[1] || '') : '',
       )
-    if (active !== generation) return
+    if (active !== generation || denied.value) return
     if ((input.run_id && !run.value) || (input.image && !chosenImage.value))
       formError.value = text(
         '原制品不可用，请重新选择。',
@@ -789,7 +839,9 @@ async function save() {
     await list.load()
   } catch (err) {
     if (active !== generation) return
-    if (err instanceof ApiError && err.code === 'protected_target') {
+    if (!item && err instanceof ApiError && err.code === 'cd_request_forbidden') {
+      denyCurrentRequest(err)
+    } else if (err instanceof ApiError && err.code === 'protected_target') {
       protectedChannels.value.add(item?.target ?? target.value)
       decision.value = undefined
     } else if (err instanceof ApiError && err.code === 'promotion_required') {
@@ -937,12 +989,7 @@ onBeforeUnmount(reset)
       <button @click="choices.load()">{{ t('shell.retry') }}</button>
     </p>
     <p v-else-if="canCreate && unavailable && !choices.loading.value" role="alert" class="error">
-      {{
-        text(
-          '当前 CD 流水线或目标环境不可用。请切换流水线，或刷新后重试。',
-          'This CD pipeline or destination is unavailable. Choose another pipeline or refresh.',
-        )
-      }}
+      {{ unavailableMessage }}
     </p>
     <p v-if="closedRequest" role="alert">
       {{ text('申请', 'Request') }} #{{ closedRequest }}
@@ -1268,17 +1315,22 @@ onBeforeUnmount(reset)
   >
     <p v-if="serviceEditor && restoring" role="status">{{ t('runs.loading') }}</p>
     <p
-      v-else-if="serviceEditor && (choices.error.value || !readyLines.length)"
+      v-else-if="serviceEditor && (choices.error.value || (!readyLines.length && !denied))"
       role="alert"
       class="error"
     >
       {{
         choices.error.value
           ? translateError(choices.error.value)
-          : text(
-              '没有其他可用的 CD，请先为不同环境启用不同的命名 CD。',
-              'No other CD pipelines available. Enable separate named pipelines for distinct destinations.',
-            )
+          : availableLines.length
+            ? text(
+                '没有其他具备申请权限的 CD，请联系项目维护者。',
+                'You cannot request a release for any remaining CD pipeline. Contact a project maintainer.',
+              )
+            : text(
+                '没有其他可用的 CD，请先为不同环境启用不同的命名 CD。',
+                'No other CD pipelines available. Enable separate named pipelines for distinct destinations.',
+              )
       }}
       <button type="button" @click="openService">{{ t('shell.retry') }}</button>
     </p>
@@ -1424,14 +1476,20 @@ onBeforeUnmount(reset)
                 {{ text('选择 CD 流水线', 'Choose a CD pipeline') }}
               </option>
               <option v-else value="default">{{ text('默认发布', 'Default release') }}</option>
+              <option v-if="denied" disabled :value="cdId">
+                {{ chosen?.name }} · {{ text('无申请权限', 'Cannot request') }}
+              </option>
               <option v-for="line in readyLines" :value="line.id" :key="line.id">
                 {{ line.name }} ·
                 {{ line.destinations?.map((s) => s.name).join(' → ') || line.environment_name }}
               </option>
             </select>
           </label>
+          <button v-if="denied" type="button" name="refresh_cd_access" @click="refreshAccess">
+            <RefreshCw />{{ text('重新检查权限', 'Recheck access') }}
+          </button>
         </template>
-        <template v-if="!selected && (!serviceEditor || chosen)">
+        <template v-if="!selected && !denied && (!serviceEditor || chosen)">
           <template v-if="multi">
             <label
               >{{ text('发布阶段', 'Deployment stage') }}

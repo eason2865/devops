@@ -46,7 +46,15 @@ func (line cdPipeline) path() []delivery.Destination {
 	return path
 }
 
-const cdFields = `SELECT (
+type cdEntry struct {
+	cdPipeline
+	CanEdit           bool `json:"can_edit"`
+	EditRestricted    bool `json:"edit_restricted"`
+	CanRequest        bool `json:"can_request"`
+	RequestRestricted bool `json:"request_restricted"`
+}
+
+const cdColumns = `SELECT (
       SELECT jsonb_agg(jsonb_build_object('id',d.id::text,'name',d.name,'version',d.version::text,'target',d.target,
             'approval_mode',d.approval_mode,'approvers',environment_approvers(d.approver_ids),
             'approval_levels',d.approval_levels,'publishers',environment_approvers(d.publisher_ids))
@@ -59,11 +67,24 @@ const cdFields = `SELECT (
         SELECT 1 FROM unnest(c.prerequisite_ids) AS s(id)
         LEFT JOIN project_environment d ON d.project_id=c.project_id AND d.id=s.id
         LEFT JOIN project_resource r ON r.project_id=d.project_id AND r.id=d.resource_id
-        WHERE d.enabled IS NOT TRUE OR r.enabled IS NOT TRUE OR d.target <> 'staging')
+        WHERE d.enabled IS NOT TRUE OR r.enabled IS NOT TRUE OR d.target <> 'staging')`
+
+const cdFrom = `
     FROM cd_pipeline c JOIN project_environment e ON e.project_id=c.project_id AND e.id=c.environment_id
     JOIN project_resource res ON res.project_id=e.project_id AND res.id=e.resource_id
     CROSS JOIN LATERAL (` + delivery.PathModeSQL + `) policy
     WHERE c.project_id=$1`
+
+const cdFields = cdColumns + cdFrom
+
+// Read actor-specific flags in the same snapshot as the directory. These
+// flags never enter release snapshots or idempotent write responses.
+const cdDirectory = cdColumns + `,
+    $3::boolean AND cd_edit_allowed(c.project_id,c.id,$2),
+    EXISTS (SELECT FROM cd_edit_policy p WHERE p.project_id=c.project_id AND p.cd_id=c.id AND cardinality(p.member_ids)>0),
+    $4::boolean AND cd_request_allowed(c.project_id,c.id,$2),
+    EXISTS (SELECT FROM cd_request_policy p WHERE p.project_id=c.project_id AND p.cd_id=c.id AND cardinality(p.member_ids)>0)
+    ` + cdFrom + " ORDER BY c.id"
 
 func positiveID(s string) bool {
 	id, e := strconv.ParseInt(s, 10, 64)
@@ -82,11 +103,13 @@ func cdList(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 	if !slices.Contains(grants, "release.view") && !slices.Contains(grants, "release.create") && !slices.Contains(grants, "deployments.view") {
 		return nil, api.Fail(403, "forbidden", "操作权限已变更")
 	}
-	rows, err := tx.Query(r.Context(), cdFields+" ORDER BY c.id", project)
+	canEdit := slices.Contains(grants, "pipeline.edit") && slices.Contains(grants, "release.view")
+	canRequest := slices.Contains(grants, "release.create") && slices.Contains(grants, "release.view")
+	rows, err := tx.Query(r.Context(), cdDirectory, project, actor.ID, canEdit, canRequest)
 	if err != nil {
 		return nil, err
 	}
-	items, err := pgx.CollectRows(rows, pgx.RowToStructByPos[cdPipeline])
+	items, err := pgx.CollectRows(rows, pgx.RowToStructByPos[cdEntry])
 	if err != nil {
 		return nil, err
 	}
@@ -99,10 +122,8 @@ func cdList(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
 }
 
 func cdSave(r *http.Request, tx pgx.Tx, actor api.Actor) (any, error) {
-	for _, perm := range []string{"pipeline.edit", "release.view"} {
-		if err := api.Require(r, tx, actor, perm); err != nil {
-			return nil, err
-		}
+	if err := api.CDWriteAccess(r, tx, actor); err != nil {
+		return nil, err
 	}
 	var in struct {
 		Name            string                     `json:"name"`

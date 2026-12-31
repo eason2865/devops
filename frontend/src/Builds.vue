@@ -481,8 +481,6 @@ onBeforeUnmount(() => {
               ? route.query.stage
               : undefined
           "
-          :path="path"
-          :pause-logs="!!logRun"
           :show-logs="permits(project, 'pipeline.view')"
           @logs="showLog(r, $event)"
         />

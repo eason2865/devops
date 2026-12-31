@@ -21,9 +21,7 @@ import CellText from './CellText.vue'
 
 const props = defineProps<{
   run: Run
-  path?: string
   initialStage?: string
-  pauseLogs?: boolean
   showLogs?: boolean
   compact?: boolean
 }>()
@@ -89,7 +87,7 @@ const detailId = useId()
 const timeline = ref<HTMLOListElement>()
 const chosen = ref(props.initialStage ?? '')
 const selected = computed<string>((previous) => {
-  if (!props.path || !props.showLogs) return ''
+  if (props.compact || !props.showLogs) return ''
   const list = tasks.value
   return (
     (
@@ -241,14 +239,7 @@ const progress = computed(() => {
           </div>
         </li>
       </ol>
-      <RunNode
-        v-if="path && selected"
-        :id="detailId"
-        :run="run"
-        :path="path"
-        :stage="selected"
-        :pause-logs="pauseLogs"
-      />
+      <RunNode v-if="selected" :id="detailId" :run="run" :stage="selected" />
     </div>
   </section>
 </template>

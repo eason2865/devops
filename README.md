@@ -18,7 +18,7 @@ When creating or copying a pipeline, inherit the project sources or pin one prim
 
 To test a change across repositories, open **Runs**, start a build and select **Choose branches or tags for this run**. Select a revision for each bound remote. The run records the exact commits, while the next regular build uses the saved sources. One-off artifacts support download and verification only. See [one-off builds](backend/api/README.md#one-off-builds).
 
-Search for `#19` in runs, artifacts or checks to find build 19 exactly. The same syntax matches the request ID in releases and the deployment ID in deployments. Select a linked build number to inspect its task parameters and logs.
+Search for `#19` in runs, artifacts or checks to find build 19 exactly. The same syntax matches the request ID in releases and the deployment ID in deployments. Select a build number to inspect task parameters. Use the log icon beside a task to open its output.
 
 ## Architecture
 
@@ -79,7 +79,7 @@ Use **More → Run access** on a CI pipeline to [limit who can start and rerun i
 
 ### Test results
 
-Open **Pipelines → Quality reports → Test results** to see cases by pipeline, build and task. Select a build number to inspect the matching task log. Reports survive failed builds, including those with no ZIP. Artifact checks remain a separate release requirement.
+Open **Pipelines → Quality reports → Test results** to see cases by pipeline, build and task. Select a build number to locate the task, then use its log icon. Reports survive failed builds, including those with no ZIP. Artifact checks remain a separate release requirement.
 
 Go tests, Node.js tests and Site unit tests report automatically. A Shell, Python or Node.js script can write a [JUnit XML report](backend/api/README.md#task-test-results) to `$DEVOPS_JUNIT`. A failed case, an error or an invalid explicit report fails that task even when the script exits successfully.
 
@@ -136,6 +136,8 @@ For staging, the `stack` driver updates DevOps on the local Docker Desktop clust
 
 ### Coordinate multiple services
 
+In **Releases → CD pipelines**, use the **Access** column to [limit editing and requesting releases separately](backend/api/README.md#cd-access). These lists cover one named CD pipeline. Use environment publishers to protect a target across pipelines.
+
 In **Releases → Release plans**, submit [one plan](backend/api/README.md#multi-service-release-plans) for 2–20 services in a project. Use a different CD pipeline and environment for each. Each service requires its own approval. Operators start deployments manually and report the outcome of each service. For example, a portal rollout can wait for both API and worker deployments.
 
 ```mermaid
@@ -184,7 +186,7 @@ In a second terminal at the repository root, bind the current Git HEAD. Replace 
 python3 scripts/runner.py bind 1 stack
 ```
 
-1. As `dev01`, open **Pipelines → CI pipelines** and run the default Kubernetes CI pipeline. Expand a build under **Runs** and select a task to inspect its saved configuration, effective parameters and logs. The console shows the last 16 KiB by default. When available, extended logs contain up to 128 KiB per task.
+1. As `dev01`, open **Pipelines → CI pipelines** and run the default Kubernetes CI pipeline. Expand a build under **Runs** and select a task to inspect its saved configuration and effective parameters. Open logs from the row or a task’s log icon. The console shows the last 16 KiB by default. When available, extended logs contain up to 128 KiB per task.
 2. As `qa01`, open **Pipelines → Quality reports** to verify the ZIP digest, archive structure and HTML.
 3. As `dev01`, request a staging release for that build. As `qa01`, review the request. The latest check for the artifact must pass at request, approval, staging download and successful deployment reporting.
 
@@ -204,6 +206,8 @@ For rollback, retain the previous images and the operator's receipts. Run the fo
 python3 scripts/deliver.py 1 1 --rollback < "$PUBLISHER_TOKEN_FILE"
 ```
 
+Select a sidebar group name to open its first available page. The arrow expands or collapses the group without leaving the current page. When upgrading from an older web version, reload open tabs once after saving drafts.
+
 ## Guides
 
 | Task | Documentation |
@@ -220,7 +224,7 @@ Administrators can create users and rotate sign-in credentials. Resetting a cred
 
 ## Release and upgrades
 
-Use an annotated tag for a reproducible source version. Release 1.19.0 requires migrations 001–056. Drain builds and apply the migrations and grants before upgrading the Worker and Job image. Production targets require Kubernetes. Reconfigure incompatible CD pipelines before resuming releases. Stop older API replicas, Workers and Git receivers before enabling CI edit or run lists, multi-service plans, publisher restrictions or deployment windows. Keep the API, console and operator scripts compatible with migration 056. Older APIs can serve restricted downloads.
+Use an annotated tag for a reproducible source version. Release 1.20.0 requires migrations 001–057. Drain builds and apply the migrations and grants before upgrading the Worker and Job image. Production targets require Kubernetes. Reconfigure incompatible CD pipelines before resuming releases. Stop older API replicas, Workers and Git receivers before enabling CD edit or request lists, CI edit or run lists, multi-service plans, publisher restrictions or deployment windows. Keep the API, console and operator scripts compatible with migration 057. Older APIs can serve restricted downloads.
 
 Pause repository syncs and production releases during the upgrade. Update the console, all API replicas, worker, build Job toolchain, optional Git connector and production drivers together. Back up each operator’s production claim journal. Before upgrading, [rehearse a database restore](docs/operations.zh-CN.md#验证备份) and review the [migration notes](docs/migrations.zh-CN.md). On Docker Desktop, [back up delivery data](docs/operations.zh-CN.md#同时备份交付文件) with `python3 scripts/backup.py --include-delivery`. Back up secrets, images and external storage separately.
 

@@ -20,7 +20,10 @@ type externalImage struct {
 }
 
 func images(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
-	if err := api.Require(r, tx, a, "release.create"); err != nil {
+	if err := api.CDRequestAccess(r, tx, a); err != nil {
+		return nil, err
+	}
+	if err := api.RequireCDRequests(r, tx, a, []string{r.PathValue("cd_id")}); err != nil {
 		return nil, err
 	}
 	params := r.URL.Query()

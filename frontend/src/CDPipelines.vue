@@ -10,6 +10,10 @@ export interface Destination extends ApprovalPolicy, PublisherPolicy {
   target: 'staging' | 'production'
 }
 export interface CDPipeline {
+  can_edit?: boolean
+  edit_restricted?: boolean
+  can_request?: boolean
+  request_restricted?: boolean
   rollout_strategy?: RolloutStrategy
   helm?: HelmConfig
   delivery_mode?: 'site' | 'stack' | 'image' | 'unsupported'
@@ -53,6 +57,8 @@ import {
   ClipboardList,
   Copy,
   History,
+  LockKeyhole,
+  Shield,
   Pencil,
   Plus,
   RefreshCw,
@@ -60,6 +66,7 @@ import {
   Search,
 } from '@lucide/vue'
 import { ApiError, explain, mutation, permits, type Project } from './api'
+import { actionErrors } from './errorMessages'
 import { useSearchQuery } from './useSearchQuery'
 import { useLocalPages } from './useLocalPages'
 import ListPager from './ListPager.vue'
@@ -70,6 +77,7 @@ import { approvalLabel } from './approval'
 import { helmDraft, helmSummary, rolloutLabel, validHelm } from './rollout'
 import HelmFields from './HelmFields.vue'
 import PipelineStart, { type PipelinePreset } from './PipelineStart.vue'
+import PipelineAccess from './PipelineAccess.vue'
 import Modal from './Modal.vue'
 import AdminList from './AdminList.vue'
 import CellText from './CellText.vue'
@@ -87,6 +95,31 @@ const path = computed(() => '/projects/' + props.project.id)
 const canEdit = computed(
   () => permits(props.project, 'pipeline.edit') && permits(props.project, 'release.view'),
 )
+const canManageAccess = computed(
+  () => permits(props.project, 'project.manage') && permits(props.project, 'release.view'),
+)
+const lists = [
+  { action: 'cd_edit', flag: 'edit_restricted', title: '编辑权限|Edit access', name: '编辑|Edit' },
+  {
+    action: 'cd_request',
+    flag: 'request_restricted',
+    title: '申请权限|Request access',
+    name: '申请|Request',
+  },
+] as const
+const access = ref<{ pipeline: CDPipeline; action: (typeof lists)[number]['action'] }>()
+const mayEdit = (item: CDPipeline) => canEdit.value && item.can_edit !== false
+function accessSaved() {
+  saved.value =
+    access.value?.action === 'cd_edit'
+      ? '已更新编辑权限。|Edit access updated.'
+      : '已更新申请权限。|Request access updated.'
+  access.value = undefined
+  void lines.load('poll')
+}
+watch(canManageAccess, (allowed) => {
+  if (!allowed) access.value = undefined
+})
 const lines = usePages<CDPipeline>(() => path.value + '/cd_pipelines')
 const targets = usePages<Environment>(() => path.value + '/environments')
 const { items, loading, error } = lines
@@ -176,7 +209,24 @@ function start(preset: PipelinePreset) {
 const original = ref<CDPipeline>()
 const busy = ref(false)
 const formError = ref('')
-const saved = ref(false)
+const saved = ref('')
+const revoked = ref(false)
+async function refreshAccess() {
+  const current = original.value
+  if (!current) return
+  await lines.load('poll')
+  if (current !== original.value) return
+  const row = items.value.find((item) => item.id === current.id)
+  if (error.value) formError.value = error.value
+  else if (!row || row.version !== current.version)
+    formError.value = label(
+      '流水线已更新，请关闭后重新编辑。|The pipeline changed. Close and edit again.',
+    )
+  else if (mayEdit(row)) {
+    revoked.value = false
+    formError.value = ''
+  } else formError.value = actionErrors.cd_edit_forbidden
+}
 let generation = 0
 let submit = mutation()
 const enabledTargets = computed(() =>
@@ -233,6 +283,7 @@ function environment(kind: string) {
 }
 function close() {
   starting.value = false
+  revoked.value = false
   steps.value = []
   draft.value = undefined
   original.value = undefined
@@ -244,16 +295,17 @@ function reset() {
   close()
   busy.value = false
   lines.reset()
-  saved.value = false
+  access.value = undefined
+  saved.value = ''
   submit = mutation()
 }
 function edit(item?: CDPipeline, copy = false) {
-  if (!canEdit.value) return
+  if (!canEdit.value || (item && !copy && !mayEdit(item))) return
   original.value = copy ? undefined : item
   // Older API replicas omit this field even for a rolling production pipeline.
   strategy.value = item?.target === 'production' ? item.rollout_strategy : 'canary'
   helm.value = helmDraft(item?.helm)
-  saved.value = false
+  saved.value = ''
   const suffix = copy ? label(' 副本| copy') : ''
   draft.value = {
     name: [...(item?.name ?? '')].slice(0, 64 - suffix.length).join('') + suffix,
@@ -283,10 +335,11 @@ async function save(toggle?: CDPipeline) {
       }
   if (!d || busy.value || !canEdit.value || (!toggle && !valid.value)) return
   const editing = toggle ?? original.value
+  if (revoked.value || (editing && !mayEdit(editing))) return
   const current = generation
   busy.value = true
   formError.value = ''
-  saved.value = false
+  saved.value = ''
   try {
     await submit(
       path.value + '/cd_pipelines' + (editing ? '/' + editing.id : ''),
@@ -295,10 +348,19 @@ async function save(toggle?: CDPipeline) {
     )
     if (current !== generation) return
     close()
-    saved.value = true
+    saved.value = '发布流水线已保存。|CD pipeline saved.'
     await lines.load()
   } catch (e) {
     if (current !== generation) return
+    if (e instanceof ApiError && e.code === 'cd_edit_forbidden') {
+      if (!toggle) {
+        revoked.value = true
+        formError.value = explain(e)
+      }
+      await lines.load('poll')
+      if (toggle && current === generation && !error.value) error.value = explain(e)
+      return
+    }
     const message =
       e instanceof ApiError && e.code === 'cd_name_taken'
         ? label('名称已存在，请更换名称。|Choose another name.')
@@ -364,7 +426,7 @@ onBeforeUnmount(reset)
     </select>
   </div>
   <p v-if="saved" role="status" class="success">
-    {{ label('发布流水线已保存。|CD pipeline saved.') }}
+    {{ label(saved) }}
   </p>
   <p v-if="error" role="alert" class="error">
     {{ translateError(error) }} <button @click="lines.load()">{{ t('shell.retry') }}</button>
@@ -391,7 +453,7 @@ onBeforeUnmount(reset)
     v-else-if="items.length"
     class="cd-list"
     title="CD 流水线|CD pipelines"
-    :columns="['名称|Name', '目标环境|Destination', '状态|Status', '操作|Actions']"
+    :columns="['名称|Name', '目标环境|Destination', '状态|Status', '权限|Access', '操作|Actions']"
   >
     <article v-for="item in pageRows" :key="item.id" role="row">
       <div role="cell" class="name">
@@ -429,22 +491,66 @@ onBeforeUnmount(reset)
           }}</span
         ></span
       >
+      <div role="cell" class="access">
+        <template v-if="canManageAccess">
+          <button
+            v-for="list in lists"
+            :key="list.action"
+            class="text"
+            :name="list.action + '_access'"
+            :aria-label="label(list.title) + ' ' + item.name"
+            :title="
+              label(list.title) +
+              ' · ' +
+              label(
+                item[list.flag]
+                  ? '仅限指定成员|Selected members only'
+                  : '按项目权限|Project permissions',
+              )
+            "
+            :disabled="busy"
+            @click="access = { pipeline: item, action: list.action }"
+          >
+            <LockKeyhole v-if="item[list.flag]" />
+            <Shield v-else />
+            {{ label(list.name) }}
+          </button>
+        </template>
+        <template v-else>
+          <small v-if="item.edit_restricted">{{
+            label(
+              canEdit && !mayEdit(item) ? '无编辑权限|Cannot edit' : '编辑受限|Restricted edits',
+            )
+          }}</small>
+          <small v-if="item.request_restricted">{{
+            label(
+              permits(project, 'release.create') && item.can_request === false
+                ? '无申请权限|Cannot request'
+                : '申请受限|Restricted requests',
+            )
+          }}</small>
+          <small v-if="!item.edit_restricted && !item.request_restricted">{{
+            label('按项目权限|Project permissions')
+          }}</small>
+        </template>
+      </div>
       <div role="cell" class="actions">
         <RouterLink
           v-if="permits(project, 'release.view')"
           :to="{ path: path + '/releases', query: { cd_id: item.id } }"
           :aria-label="label('发布申请|Release requests') + ' ' + item.name"
           :title="label('发布申请|Release requests')"
-          ><ClipboardList />{{ label('发布申请|Requests') }}</RouterLink
+          ><ClipboardList /><span>{{ label('发布申请|Requests') }}</span></RouterLink
         >
         <RouterLink
           v-if="permits(project, 'deployments.view')"
           :to="{ path: path + '/deployments', query: { cd_id: item.id } }"
+          :aria-label="label('部署记录|Deployments') + ' ' + item.name"
           :title="label('部署记录|Deployments')"
-          ><History />{{ label('记录|History') }}</RouterLink
+          ><History /><span>{{ label('记录|History') }}</span></RouterLink
         >
         <button
-          v-if="canEdit"
+          v-if="mayEdit(item)"
           class="text"
           :disabled="busy"
           :aria-label="label('编辑|Edit') + ' ' + item.name"
@@ -464,7 +570,7 @@ onBeforeUnmount(reset)
           <Copy />
         </button>
         <button
-          v-if="canEdit && (item.enabled || item.delivery_mode !== 'unsupported')"
+          v-if="mayEdit(item) && (item.enabled || item.delivery_mode !== 'unsupported')"
           class="text"
           :disabled="busy"
           :aria-label="
@@ -479,6 +585,14 @@ onBeforeUnmount(reset)
     </article>
   </AdminList>
   <ListPager v-model="pageNumber" :pages="pageCount" :disabled="loading || busy" />
+  <PipelineAccess
+    v-if="access && canManageAccess"
+    :project-id="project.id"
+    :pipeline="access.pipeline"
+    :action="access.action"
+    @close="access = undefined"
+    @saved="accessSaved"
+  />
   <PipelineStart v-if="starting" @close="starting = false" @choose="start" />
   <Modal
     v-if="draft"
@@ -491,12 +605,26 @@ onBeforeUnmount(reset)
     @close="close"
   >
     <form @submit.prevent="save()">
+      <button
+        v-if="revoked"
+        type="button"
+        name="refresh_cd_access"
+        :disabled="loading || busy"
+        @click="refreshAccess"
+      >
+        <RefreshCw />{{ label('重新检查权限|Recheck access') }}
+      </button>
       <p v-if="choicesError" class="error" role="alert">
         {{ translateError(choicesError) }}
         <button type="button" @click="targets.load()">{{ t('shell.retry') }}</button>
       </p>
       <p v-else-if="waiting" role="status">{{ t('runs.loading') }}</p>
-      <fieldset v-else :disabled="busy">
+      <fieldset v-else :disabled="busy || revoked">
+        <small v-if="!original">{{
+          label(
+            '新流水线沿用项目权限，复制时不继承编辑和申请名单。|New pipelines use project permissions. Editor and requester lists are not copied.',
+          )
+        }}</small>
         <label
           >{{ label('流水线名称|Pipeline name')
           }}<input required maxlength="64" name="name" v-model="draft.name"
@@ -591,7 +719,13 @@ onBeforeUnmount(reset)
           <legend>{{ label('生产发布策略|Production rollout') }}</legend>
           <div>
             <label v-for="mode in ['canary', 'rolling', 'helm'] as const" :key="mode">
-              <input type="radio" name="rollout_strategy" v-model="strategy" :value="mode" required />
+              <input
+                type="radio"
+                name="rollout_strategy"
+                v-model="strategy"
+                :value="mode"
+                required
+              />
               {{ rolloutLabel(mode) }}
             </label>
           </div>
@@ -627,7 +761,7 @@ onBeforeUnmount(reset)
           {{ t('workspace.cancel') }}</button><button
           type="submit"
           class="primary"
-          :disabled="busy || waiting || !!choicesError || !valid"
+          :disabled="busy || revoked || waiting || !!choicesError || !valid"
         >
           {{ t('workspace.save') }}
         </button>
@@ -685,9 +819,21 @@ onBeforeUnmount(reset)
 }
 
 .cd-list {
-  --columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(104px, 0.85fr) minmax(256px, 1fr);
+  --columns: minmax(0, 1fr) minmax(0, 1.3fr) minmax(84px, 0.75fr) minmax(148px, 0.85fr)
+    minmax(162px, 1.6fr);
   --compact-columns: minmax(0, 1fr) auto;
-  --compact-areas: 'name state' 'target target' 'actions actions';
+  --compact-areas: 'name state' 'target target' 'access access' 'actions actions';
+}
+.access {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0 4px;
+}
+.state .badge {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 small {
   display: block;
@@ -746,12 +892,23 @@ small {
   width: 16px;
   height: 16px;
 }
+@container admin-list (660px < width < 1040px) {
+  .actions a span {
+    display: none;
+  }
+  .actions a {
+    padding: 6px;
+  }
+}
 @container admin-list (max-width:660px) {
   .name {
     grid-area: name;
   }
   .target {
     grid-area: target;
+  }
+  .access {
+    grid-area: access;
   }
   .state {
     grid-area: state;

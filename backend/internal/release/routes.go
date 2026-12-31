@@ -209,12 +209,20 @@ type releaseInput struct {
 }
 
 func create(r *http.Request, tx pgx.Tx, a api.Actor) (any, error) {
-	if err := api.Require(r, tx, a, "release.create"); err != nil {
+	if err := api.CDRequestAccess(r, tx, a); err != nil {
 		return nil, err
 	}
 	var in releaseInput
 	if err := api.Decode(r, &in); err != nil {
 		return nil, err
+	}
+	if in.CD != "" && in.CD != "default" {
+		if !positiveID(in.CD) {
+			return nil, api.Fail(422, "invalid_release", "请检查发布流水线编号")
+		}
+		if err := api.RequireCDRequests(r, tx, a, []string{in.CD}); err != nil {
+			return nil, err
+		}
 	}
 	return createRequest(r, tx, a, in, nil, nil)
 }

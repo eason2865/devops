@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "DevOps Kubernetes API",
-    "version": "1.19.0",
+    "version": "1.20.0",
     "description": "通过 Kubernetes 的 web 服务访问控制台 API，默认使用 kubectl port-forward 转发至回环地址。独立集群使用 HTTPS 域名和 __Secure-devops 会话 Cookie。所有写请求使用 X-Requested-With，除会话登录和退出外，写请求都需提供幂等键。请求体最大 64 KiB。错误结构描述 Go API 响应，网关拦截请求时可能直接返回非 JSON 内容。"
   },
   "servers": [
@@ -1794,7 +1794,7 @@
           "Releases"
         ],
         "summary": "提交发布申请",
-        "description": "需要 release.create 权限。项目构建须成功且最新复检通过，未复检返回 409 check_required，未通过返回 409 check_failed。生产须指定本次构建登记的镜像或获准的外部镜像，预发布不能指定镜像。前置环境必须按顺序成功部署同一构建和同一 CD 版本。前序部署缺失、乱序、被回退或替换时返回 409 promotion_required。同一制品在同一环境已有待审批申请时返回 409 duplicate_plan。新申请为 pending，审批和部署分别进行。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。可提前审批。可设置审批时限和一次性部署窗口，均省略时不限时。两个边界均须精确到秒并带时区。时间无效返回 422 invalid_deployment_window。已撤回或超时后可用新幂等键重新申请。重提时原申请被锁返回 409 release_busy，可稍后用本次幂等键和原请求体重试。申请固定当次环境的审批策略。指定名单已失效或无法满足禁止自审的要求时返回 409 approvers_unavailable。启用指定审批或限制发布人后，同通道默认发布无法新建、批准、下载或开始部署，返回 409 protected_target。指定发布人时，申请人须在本阶段名单中且仍有申请资格，否则返回 403 not_publisher。名单失效返回 409 publishers_unavailable。",
+        "description": "需要 release.create 权限。项目构建须成功且最新复检通过，未复检返回 409 check_required，未通过返回 409 check_failed。生产须指定本次构建登记的镜像或获准的外部镜像，预发布不能指定镜像。前置环境必须按顺序成功部署同一构建和同一 CD 版本。前序部署缺失、乱序、被回退或替换时返回 409 promotion_required。同一制品在同一环境已有待审批申请时返回 409 duplicate_plan。新申请为 pending，审批和部署分别进行。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。可提前审批。可设置审批时限和一次性部署窗口，均省略时不限时。两个边界均须精确到秒并带时区。时间无效返回 422 invalid_deployment_window。已撤回或超时后可用新幂等键重新申请。重提时原申请被锁返回 409 release_busy，可稍后用本次幂等键和原请求体重试。申请固定当次环境的审批策略。指定名单已失效或无法满足禁止自审的要求时返回 409 approvers_unavailable。启用指定审批或限制发布人后，同通道默认发布无法新建、批准、下载或开始部署，返回 409 protected_target。指定发布人时，申请人须在本阶段名单中且仍有申请资格，否则返回 403 not_publisher。名单失效返回 409 publishers_unavailable。需要 release.view 和 release.create。每条具名 CD 均须通过申请名单校验，平台管理员除外。拒绝时返回 403 cd_request_forbidden。提交及幂等重试均校验，发布计划整单成功或失败。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -1948,7 +1948,7 @@
           "Releases"
         ],
         "summary": "提交多服务发布计划",
-        "description": "需要 release.create。每项沿用独立申请的版本、环境准入、审批和质量门禁。所有服务原子提交，任一无效则全部回滚。重复环境、CD、数量或名称不合法返回 422 invalid_batch，后批窗口不可能晚于前批开启返回 409 batch_window_conflict。审批通过后仍须由操作机逐项部署。",
+        "description": "需要 release.create。每项沿用独立申请的版本、环境准入、审批和质量门禁。所有服务原子提交，任一无效则全部回滚。重复环境、CD、数量或名称不合法返回 422 invalid_batch，后批窗口不可能晚于前批开启返回 409 batch_window_conflict。审批通过后仍须由操作机逐项部署。需要 release.view 和 release.create。每条具名 CD 均须通过申请名单校验，平台管理员除外。拒绝时返回 403 cd_request_forbidden。提交及幂等重试均校验，发布计划整单成功或失败。",
         "parameters": [
           {
             "$ref": "#/components/parameters/Fetch"
@@ -5610,7 +5610,7 @@
           "Builds"
         ],
         "summary": "查询发布流水线",
-        "description": "需要 release.view、release.create 或 deployments.view。仅返回命名发布流水线。destinations 为完整有序路径，顶层 environment_id、environment_name、environment_version 和 target 指末级环境。",
+        "description": "需要 release.view、release.create 或 deployments.view。仅返回命名发布流水线。destinations 为完整有序路径，顶层 environment_id、environment_name、environment_version 和 target 指末级环境。can_edit 和 can_request 仅反映项目权限与名单，不代表环境、制品或发布条件已就绪。",
         "responses": {
           "200": {
             "description": "成功",
@@ -5663,7 +5663,7 @@
           "Builds"
         ],
         "summary": "创建发布流水线",
-        "description": "需要 pipeline.edit 和 release.view。可按顺序配置本项目的多个环境，独立选择发布时的构建。每个项目最多 64 条。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。",
+        "description": "需要 pipeline.edit 和 release.view。可按顺序配置本项目的多个环境，独立选择发布时的构建。每个项目最多 64 条。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。新建和复制均按项目权限创建，不继承原 CD 的名单。",
         "responses": {
           "400": {
             "$ref": "#/components/responses/Error400"
@@ -5758,7 +5758,7 @@
           "Builds"
         ],
         "summary": "修改或停用发布流水线",
-        "description": "需要 pipeline.edit 和 release.view。提交当前 version。更新会产生新版本，旧审批和旧版本的前序部署不能用于新版本。仍可回退和上报失败。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。",
+        "description": "需要 pipeline.edit 和 release.view。提交当前 version。更新会产生新版本，旧审批和旧版本的前序部署不能用于新版本。仍可回退和上报失败。生产通道只支持 Kubernetes。路径中的非生产阶段须使用同类制品。不支持的目标或制品组合返回 422 unsupported_deployment。编辑及启停均需满足本条 CD 的编辑名单，拒绝时返回 403 cd_edit_forbidden。幂等重试也会复核。",
         "responses": {
           "200": {
             "description": "成功",
@@ -8306,7 +8306,7 @@
             }
           }
         ],
-        "description": "需要 release.create。只有单环境且目标为 Kubernetes 生产环境的启用中命名 CD 流水线才返回匹配当前版本的有效许可。"
+        "description": "需要 release.create。只有单环境且目标为 Kubernetes 生产环境的启用中命名 CD 流水线才返回匹配当前版本的有效许可。需要 release.view 和 release.create。每条具名 CD 均须通过申请名单校验，平台管理员除外。拒绝时返回 403 cd_request_forbidden。提交及幂等重试均校验，发布计划整单成功或失败。"
       }
     },
     "/api/projects/{id}/test_reports": {
@@ -9004,6 +9004,468 @@
           }
         ],
         "description": "需要 project.manage 和 pipeline.view。仅限控制台会话。传入 1 至 20 个有效成员关系编号，或传空数组解除限制。版本冲突返回 409 ci_access_changed，成员无效返回 422 invalid_ci_members。"
+      }
+    },
+    "/api/projects/{id}/cd_edit_candidates": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "get": {
+        "operationId": "listCDEditCandidates",
+        "tags": [
+          "Projects"
+        ],
+        "summary": "查询可编辑发布流水线的项目成员",
+        "description": "需要 project.manage 和 release.view。仅限控制台会话。按成员关系编号倒序分页，返回具备 release.view 和 pipeline.edit 的有效普通成员。平台管理员不受名单限制。",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "description": "按显示名模糊查找或用 #成员编号精确查找。"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/CIMemberPage"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          }
+        }
+      }
+    },
+    "/api/projects/{id}/cd_edit_access/{cd_id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        },
+        {
+          "name": "cd_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Id"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getCDEditPolicy",
+        "tags": [
+          "Builds"
+        ],
+        "summary": "查看 CD 编辑名单",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/CDEditPolicy"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          }
+        },
+        "description": "需要 project.manage 和 release.view。仅限控制台会话。仅适用于具名 CD，空名单沿用项目权限。编辑名单独立保存，不修改编排版本、审批和发布快照。"
+      },
+      "patch": {
+        "operationId": "updateCDEditPolicy",
+        "tags": [
+          "Builds"
+        ],
+        "summary": "按版本替换 CD 编辑名单",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/CDEditPolicy"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeCDEditPolicy"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Fetch"
+          },
+          {
+            "$ref": "#/components/parameters/Key"
+          }
+        ],
+        "description": "需要 project.manage 和 release.view。仅限控制台会话。传入 1 至 20 个有效成员关系编号，或传空数组解除限制。版本冲突返回 409 cd_access_changed，成员无效返回 422 invalid_cd_members。"
+      }
+    },
+    "/api/projects/{id}/cd_request_candidates": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        }
+      ],
+      "get": {
+        "operationId": "listCDRequestCandidates",
+        "tags": [
+          "Projects"
+        ],
+        "summary": "查询可申请发布流水线的项目成员",
+        "description": "需要 project.manage 和 release.view。仅限控制台会话。按成员关系编号倒序分页，返回具备 release.view 和 release.create 的有效普通成员。平台管理员不受名单限制。",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            },
+            "description": "按显示名模糊查找或用 #成员编号精确查找。"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/CIMemberPage"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          }
+        }
+      }
+    },
+    "/api/projects/{id}/cd_request_access/{cd_id}": {
+      "parameters": [
+        {
+          "$ref": "#/components/parameters/id"
+        },
+        {
+          "name": "cd_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Id"
+          }
+        }
+      ],
+      "get": {
+        "operationId": "getCDRequestPolicy",
+        "tags": [
+          "Builds"
+        ],
+        "summary": "查看 CD 申请名单",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/CDRequestPolicy"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          }
+        },
+        "description": "需要 project.manage 和 release.view。仅限控制台会话。仅适用于具名 CD，空名单沿用项目权限。申请名单独立保存，不修改编排版本、审批和发布快照。"
+      },
+      "patch": {
+        "operationId": "updateCDRequestPolicy",
+        "tags": [
+          "Builds"
+        ],
+        "summary": "按版本替换 CD 申请名单",
+        "responses": {
+          "200": {
+            "description": "成功",
+            "headers": {
+              "X-Request-ID": {
+                "$ref": "#/components/headers/RequestId"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "request_id",
+                    "data"
+                  ],
+                  "properties": {
+                    "request_id": {
+                      "type": "string"
+                    },
+                    "data": {
+                      "$ref": "#/components/schemas/CDRequestPolicy"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeCDRequestPolicy"
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Fetch"
+          },
+          {
+            "$ref": "#/components/parameters/Key"
+          }
+        ],
+        "description": "需要 project.manage 和 release.view。仅限控制台会话。传入 1 至 20 个有效成员关系编号，或传空数组解除限制。版本冲突返回 409 cd_access_changed，成员无效返回 422 invalid_cd_members。"
       }
     }
   },
@@ -12994,6 +13456,22 @@
           },
           "helm": {
             "$ref": "#/components/schemas/HelmConfig"
+          },
+          "can_edit": {
+            "type": "boolean",
+            "description": "当前账号是否可修改此 CD。仅列表返回。"
+          },
+          "can_request": {
+            "type": "boolean",
+            "description": "当前账号是否具有发起申请的权限。仅列表返回。"
+          },
+          "edit_restricted": {
+            "type": "boolean",
+            "description": "是否设置了编辑名单。仅列表返回。"
+          },
+          "request_restricted": {
+            "type": "boolean",
+            "description": "是否设置了申请名单。仅列表返回。"
           }
         },
         "additionalProperties": false,
@@ -13034,7 +13512,19 @@
           "items": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/CDPipeline"
+              "allOf": [
+                {
+                  "$ref": "#/components/schemas/CDPipeline"
+                },
+                {
+                  "required": [
+                    "can_edit",
+                    "can_request",
+                    "edit_restricted",
+                    "request_restricted"
+                  ]
+                }
+              ]
             }
           },
           "next_cursor": {
@@ -14816,6 +15306,38 @@
           }
         ],
         "description": "编辑名单与运行名单结构相同，版本和成员相互独立。"
+      },
+      "CDEditPolicy": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/CIRunPolicy"
+          }
+        ],
+        "description": "具名 CD 的编辑名单。与 CI 名单结构相同，版本和成员相互独立。"
+      },
+      "ChangeCDEditPolicy": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ChangeCIRunPolicy"
+          }
+        ],
+        "description": "具名 CD 的编辑名单。与 CI 名单结构相同，版本和成员相互独立。"
+      },
+      "CDRequestPolicy": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/CIRunPolicy"
+          }
+        ],
+        "description": "具名 CD 的申请名单。与 CI 名单结构相同，版本和成员相互独立。"
+      },
+      "ChangeCDRequestPolicy": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/ChangeCIRunPolicy"
+          }
+        ],
+        "description": "具名 CD 的申请名单。与 CI 名单结构相同，版本和成员相互独立。"
       }
     }
   }

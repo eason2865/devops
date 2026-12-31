@@ -5,11 +5,11 @@ import Notice from './Notice.vue'
 import AccountMenu from './AccountMenu.vue'
 
 import { t, translateError } from './i18n'
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import Appearance from './Appearance.vue'
 import SingleSignOn from './SingleSignOn.vue'
 import TokenLogin from './TokenLogin.vue'
-import { useRoute, useRouter } from 'vue-router'
+import { isNavigationFailure, NavigationFailureType, useRoute, useRouter } from 'vue-router'
 import {
   ChevronDown,
   PanelLeft,
@@ -55,6 +55,21 @@ const current = ref<Project>()
 const error = ref('')
 const loading = ref(true)
 const menu = ref(false)
+const menuTrigger = ref<HTMLButtonElement>()
+const closeTrigger = ref<HTMLButtonElement>()
+const desktop = window.matchMedia('(min-width: 881px)')
+const wide = ref(desktop.matches)
+function resizeSidebar() {
+  wide.value = desktop.matches
+  menu.value = false
+}
+async function drawer(show: boolean) {
+  if (wide.value || menu.value === show) return
+  menu.value = show
+  await nextTick()
+  const target = show ? closeTrigger : menuTrigger
+  target.value?.focus()
+}
 const signOut = mutation()
 const compact = ref(false)
 try {
@@ -75,8 +90,14 @@ const eligible = computed(() =>
       )
     : projects.value,
 )
-function singleLinkLabel(group: ReturnType<typeof menuFor>[number]) {
-  return label(group.icon === 'FolderKanban' ? group.name : group.links[0].text)
+type Group = ReturnType<typeof menuFor>[number]
+function groupCurrent(group: Group) {
+  if (active.value?.icon !== group.icon) return
+  if (tool.value === 'projects' || group.links.length === 1) return 'page'
+  if (expanded.value !== group.icon || (wide.value && compact.value)) return 'location'
+}
+function groupLabel(group: Group) {
+  return label(group.links.length > 1 ? group.name : group.links[0].text)
 }
 function menuLink(id: string) {
   if (!liveTools.includes(id) || current.value) return destination(id, current.value)
@@ -107,15 +128,22 @@ function childLink(id: string) {
     },
   }
 }
-function followLink(icon: string) {
+async function followLink(
+  event: MouseEvent,
+  icon: string,
+  navigate: (e: MouseEvent) => Promise<unknown>,
+) {
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+  // A draft guard can cancel navigation. Do not select a different group
+  // or change the user's rail preference until the link actually opens.
+  const failure = await navigate(event)
+  if (failure && !isNavigationFailure(failure, NavigationFailureType.duplicated)) return
+  if (compact.value && wide.value) collapse()
   menu.value = false
   expanded.value = icon
 }
 function expand(icon: string) {
-  if (compact.value && window.matchMedia('(min-width: 881px)').matches) {
-    collapse()
-    expanded.value = icon
-  } else expanded.value = expanded.value === icon ? '' : icon
+  expanded.value = expanded.value === icon ? '' : icon
 }
 const sectionsForUser = computed(() => {
   if (!me.value) return []
@@ -309,6 +337,7 @@ watch(
   },
 )
 onMounted(async () => {
+  desktop.addEventListener('change', resizeSidebar)
   if (typeof BroadcastChannel !== 'undefined') {
     channel = new BroadcastChannel('devops-session')
     channel.onmessage = () => void reloadIdentity()
@@ -319,6 +348,7 @@ onMounted(async () => {
   await refresh()
 })
 onUnmounted(() => {
+  desktop.removeEventListener('change', resizeSidebar)
   clearListState()
   activeRefresh?.abort()
   resetSession()
@@ -341,20 +371,23 @@ onUnmounted(() => {
       <h1>{{ t('shell.welcome') }}</h1>
       <p v-if="loading" role="status">{{ t('shell.loading') }}</p>
       <template v-else>
-        <p v-if="error" class="error" role="alert">{{ translateError(error) }}</p>
+        <p v-if="error" class="error" role="alert">
+          {{ translateError(error) }}
+        </p>
         <TokenLogin @authenticated="signedIn" />
         <SingleSignOn />
       </template>
     </section>
   </main>
-  <div v-else class="shell" :class="{ compact }" @keydown.esc="menu = false">
-    <a class="skip" href="#content">{{ t('shell.skip') }}</a>
-    <header>
+  <div v-else class="shell" :class="{ compact }" @keydown.esc="drawer(false)">
+    <a class="skip" href="#content" :inert="menu">{{ t('shell.skip') }}</a>
+    <header :inert="menu">
       <button
         class="mobile"
         :aria-label="t('shell.nav')"
         :aria-expanded="menu"
-        @click="menu = !menu"
+        ref="menuTrigger"
+        @click="drawer(true)"
       >
         <Menu />
       </button>
@@ -428,11 +461,16 @@ onUnmounted(() => {
       <Notice :me="me" :key="me.id" />
       <Appearance />
     </header>
-    <div v-if="menu" class="shade" @click="menu = false"></div>
+    <div v-if="menu" class="shade" @click="drawer(false)"></div>
     <aside :class="{ open: menu }">
       <div class="brand">
         <img src="/mark.svg" width="32" alt="" /><span>DevOps</span
-        ><button :aria-label="t('shell.close')" class="mobile push" @click="menu = false">
+        ><button
+          :aria-label="t('shell.close')"
+          class="mobile push"
+          ref="closeTrigger"
+          @click="drawer(false)"
+        >
           <X />
         </button>
       </div>
@@ -445,38 +483,28 @@ onUnmounted(() => {
             class="module"
             :class="{
               current: active?.icon === g.icon,
-              chosen:
-                active?.icon === g.icon &&
-                (tool === 'projects' || expanded !== g.icon || g.links.length === 1),
+              chosen: groupCurrent(g),
             }"
           >
-            <RouterLink
-              v-if="g.links.length === 1 || g.icon === 'FolderKanban'"
-              :to="menuLink(g.links[0].id)"
-              :aria-label="singleLinkLabel(g)"
-              :title="singleLinkLabel(g)"
-              @click="followLink(g.icon)"
-            >
-              <component :is="symbols[g.icon]" /><span>{{ singleLinkLabel(g) }}</span>
+            <RouterLink custom :to="childLink(g.links[0].id)" v-slot="{ href, navigate }">
+              <a
+                :href="href"
+                :aria-current="groupCurrent(g)"
+                :aria-label="groupLabel(g)"
+                :title="groupLabel(g)"
+                @click="followLink($event, g.icon, navigate)"
+              >
+                <component :is="symbols[g.icon]" /><span>{{ groupLabel(g) }}</span>
+              </a>
             </RouterLink>
             <button
-              v-if="g.icon === 'FolderKanban' && g.links.length > 1"
+              v-if="g.links.length > 1"
               class="branch-toggle"
               :aria-expanded="expanded === g.icon"
-              :aria-label="label('项目菜单|Project menu')"
+              :aria-label="label(g.name) + label('菜单| menu')"
               @click="expand(g.icon)"
             >
               <ChevronDown class="push" />
-            </button>
-            <button
-              v-else-if="g.links.length > 1"
-              :aria-label="label(g.name)"
-              :title="label(g.name)"
-              :aria-expanded="expanded === g.icon"
-              @click="expand(g.icon)"
-            >
-              <component :is="symbols[g.icon]" /><span>{{ label(g.name) }}</span
-              ><ChevronDown class="push" />
             </button>
           </div>
           <div v-if="expanded === g.icon && g.links.length > 1" class="subnav">
@@ -484,19 +512,26 @@ onUnmounted(() => {
               v-for="l in g.links.filter((l) => l.id !== 'projects')"
               :key="l.id"
               :to="childLink(l.id)"
-              :class="{ selected: tool === l.id }"
-              @click="followLink(g.icon)"
+              custom
+              v-slot="{ href, navigate }"
             >
-              {{ label(l.text) }}
+              <a
+                :href="href"
+                :class="{ selected: tool === l.id }"
+                :aria-current="tool === l.id ? 'page' : undefined"
+                @click="followLink($event, g.icon, navigate)"
+                >{{ label(l.text) }}</a
+              >
             </RouterLink>
           </div>
         </template>
       </nav>
       <AccountMenu :me="me" :key="me.id" @logout="logout" @navigate="menu = false" />
     </aside>
-    <main id="content" tabindex="-1">
+    <main :inert="menu" id="content" tabindex="-1">
       <p v-if="error" class="error" role="alert">
-        {{ translateError(error) }} <button @click="refresh()">{{ t('shell.retry') }}</button>
+        {{ translateError(error) }}
+        <button @click="refresh()">{{ t('shell.retry') }}</button>
       </p>
       <section v-if="route.params.id && !current" class="card empty">
         <h2>{{ t('shell.unavailable') }}</h2>
@@ -504,7 +539,9 @@ onUnmounted(() => {
         <RouterLink to="/projects">{{ t('shell.back') }}</RouterLink>
       </section>
       <section v-else-if="!active && !route.meta.personal" class="card empty">
-        <h2>{{ label('页面不存在或无权访问|Page unavailable or access denied') }}</h2>
+        <h2>
+          {{ label('页面不存在或无权访问|Page unavailable or access denied') }}
+        </h2>
         <RouterLink to="/home">{{ label('返回项目列表|Back to projects') }}</RouterLink>
       </section>
       <RouterView v-else v-slot="{ Component }">

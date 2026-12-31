@@ -5,11 +5,10 @@ import { label } from './navigation'
 import { sourceDescription } from './repositorySources'
 import { stageName, taskName, taskType } from './stages'
 import { t } from './i18n'
-import RunLog from './RunLog.vue'
 import TaskArtifacts from './TaskArtifacts.vue'
 import { archiveProducer } from './taskArtifacts'
 
-const props = defineProps<{ run: Run; stage: string; path: string; pauseLogs?: boolean }>()
+const props = defineProps<{ run: Run; stage: string }>()
 const boundary = computed(() => props.stage === 'prepare' || props.stage === 'archive')
 // Every lookup uses the instance ID from the run, including the suffix of a parallel copy.
 const option = computed(() => props.run.task_options?.[props.stage])
@@ -129,13 +128,6 @@ function displayValue(key: string, value: string) {
           : label('本次未记录自定义参数|No custom parameters recorded')
       }}</small>
     </div>
-    <RunLog
-      :key="path + '/' + run.id"
-      :path="path"
-      :run-id="run.id"
-      :fixed-stage="stage"
-      :paused="pauseLogs"
-    />
   </section>
 </template>
 
@@ -170,9 +162,8 @@ dl {
   padding: 0;
   margin-top: 8px;
 }
-.config,
-.task-artifacts,
-.parameters {
+.config:not(:last-child),
+.task-artifacts {
   border-bottom: 1px solid var(--line);
   padding-bottom: 10px;
   margin-bottom: 9px;

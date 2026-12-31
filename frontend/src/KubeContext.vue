@@ -24,6 +24,8 @@ const reading = ref(false)
 const dragging = ref(false)
 const limit = 1024 * 1024
 const tooBig = '配置不能超过 1 MiB|Configuration must be at most 1 MiB'
+const unavailable =
+  '无法加载 Kubeconfig 工具。请刷新页面后重新导入。|Could not load the kubeconfig tools. Reload the page and import again.'
 const invalid =
   '无法识别 Kubeconfig，请检查格式、上下文名称和集群引用。|Invalid kubeconfig. Check the format, context names and cluster references.'
 let revision = 0
@@ -41,9 +43,13 @@ watch(
       return
     }
     try {
-      const { sealConfig } = await import('./sealConfig')
+      const tools = await import('./sealConfig').catch(() => undefined)
       if (id !== attempt) return
-      const result = await sealConfig(source, context, props.project)
+      if (!tools) {
+        message.value = unavailable
+        return
+      }
+      const result = await tools.sealConfig(source, context, props.project)
       if (id !== attempt) return
       if (props.server && (result.server !== props.server || result.ca !== props.ca)) {
         message.value =
@@ -133,9 +139,13 @@ watch(
     reading.value = true
     const timer = setTimeout(async () => {
       try {
-        const { parseDocument } = await import('yaml')
+        const yaml = await import('yaml').catch(() => undefined)
         if (id !== revision) return
-        const doc = parseDocument(text, { schema: 'core', logLevel: 'error' })
+        if (!yaml) {
+          issue.value = unavailable
+          return
+        }
+        const doc = yaml.parseDocument(text, { schema: 'core', logLevel: 'error' })
         if (doc.errors.length || doc.warnings.length) throw Error()
         const data = doc.toJS({ maxAliasCount: 0 })
         if (

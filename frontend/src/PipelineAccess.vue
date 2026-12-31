@@ -18,12 +18,60 @@ interface Policy {
 }
 const props = defineProps<{
   projectId: string
-  pipeline: Pipeline
-  action: 'run' | 'edit'
+  pipeline: Pick<Pipeline, 'id' | 'name'>
+  action: 'run' | 'edit' | 'cd_edit' | 'cd_request'
 }>()
 const emit = defineEmits<{ close: []; saved: [] }>()
-const edit = props.action === 'edit'
-const base = '/projects/' + props.projectId + (edit ? '/ci_edit_' : '/ci_')
+const cd = props.action.startsWith('cd_')
+const base =
+  '/projects/' +
+  props.projectId +
+  '/' +
+  { run: 'ci_', edit: 'ci_edit_', cd_edit: 'cd_edit_', cd_request: 'cd_request_' }[props.action]
+const editing = {
+  title: '编辑权限|Edit access',
+  toggle: 'restrict_edits',
+  limit: '仅允许指定成员编辑|Limit edits to selected members',
+  list: '编辑名单|Edit list',
+  empty:
+    '暂无可选成员。请先授予项目流水线编辑权限。|No eligible members. Grant pipeline edit permission in the project first.',
+  clear:
+    '确认解除限制，恢复按项目权限编辑|Remove the restriction and restore project edit permissions',
+}
+const copy = {
+  edit: {
+    ...editing,
+    hint: '仅限制编排修改、重命名和归档，仍须具备项目编辑权限。运行、复制和源码绑定权限不变。名单同样适用于个人令牌，平台管理员不受名单限制。|Editing, renaming and archiving still require project edit permission. Running, copying and source binding are unaffected. The list applies to token owners. Platform administrators are exempt.',
+  },
+  run: {
+    title: '运行权限|Run access',
+    toggle: 'restrict_runs',
+    limit: '仅允许指定成员运行|Limit runs to selected members',
+    list: '运行名单|Run list',
+    empty:
+      '暂无可选成员。请先授予项目运行权限。|No eligible members. Grant run permission in the project first.',
+    clear:
+      '确认解除限制，恢复按项目权限运行|Remove the restriction and restore project run permissions',
+    hint: '运行和重跑仍须具备对应项目权限。名单同样适用于个人令牌和 Git 触发账号，平台管理员不受名单限制。|Starting and rerunning builds still requires project permissions. The list also applies to personal token owners and Git trigger accounts. Platform administrators are exempt.',
+  },
+  cd_edit: {
+    ...editing,
+    empty:
+      '暂无可选成员。请先授予项目流水线编辑和发布查看权限。|No eligible members. Grant pipeline edit and release view permissions first.',
+    hint: '修改编排、重命名和启停仍需项目编辑权限。复制和申请权限不变。名单适用于个人令牌，平台管理员不受名单限制。|Editing, renaming and enabling or disabling this CD pipeline still require project edit permission. Copying and requesting releases are unaffected. Token owners are covered. Platform administrators are exempt.',
+  },
+  cd_request: {
+    title: '申请权限|Request access',
+    toggle: 'restrict_requests',
+    limit: '仅允许指定成员发起发布申请|Limit release requests to selected members',
+    list: '申请名单|Request list',
+    empty:
+      '暂无可选成员。请先授予项目发布申请权限。|No eligible members. Grant permission to request releases in this project first.',
+    clear:
+      '确认解除限制，恢复按项目权限申请|Remove the restriction and restore project request permissions',
+    hint: '适用于此 CD 的各阶段及发布计划，仍须具备项目和环境权限。已有申请不受影响。名单适用于个人令牌，平台管理员不受名单限制。|Applies to every stage of this CD pipeline and to release plans. Project and environment permissions still apply. Existing requests are unaffected. Token owners are covered. Platform administrators are exempt.',
+  },
+}[props.action]
 const path = base + 'access/' + props.pipeline.id
 const submit = mutation()
 const controller = new AbortController()
@@ -114,7 +162,8 @@ async function save() {
     )
     if (!controller.signal.aborted) emit('saved')
   } catch (err) {
-    conflict.value = err instanceof ApiError && err.code === 'ci_access_changed'
+    conflict.value =
+      err instanceof ApiError && err.code === (cd ? 'cd_access_changed' : 'ci_access_changed')
     error.value = explain(err)
   } finally {
     saving.value = false
@@ -125,12 +174,7 @@ onBeforeUnmount(() => controller.abort())
 </script>
 
 <template>
-  <Modal
-    :title="label(edit ? '编辑权限|Edit access' : '运行权限|Run access')"
-    :busy="saving"
-    :error
-    @close="close"
-  >
+  <Modal :title="label(copy.title)" :busy="saving" :error @close="close">
     <form class="ci-access" @submit.prevent="save">
       <strong>{{ pipelineName(pipeline.id, pipeline.name) }}</strong>
       <p v-if="reading" role="status">{{ t('shell.loading') }}</p>
@@ -153,24 +197,14 @@ onBeforeUnmount(() => controller.abort())
           }}
         </p>
         <label class="toggle"
-          ><input
-            type="checkbox"
-            :name="edit ? 'restrict_edits' : 'restrict_runs'"
-            v-model="restricted"
-          />
-          {{
-            label(
-              edit
-                ? '仅允许指定成员编辑|Limit edits to selected members'
-                : '仅允许指定成员运行|Limit runs to selected members',
-            )
-          }}</label
+          ><input type="checkbox" :name="copy.toggle" v-model="restricted" />
+          {{ label(copy.limit) }}</label
         >
         <template v-if="restricted">
           <MemberMultiSelect
             v-model="members"
-            name="ci_member"
-            :title="label(edit ? '编辑名单|Edit list' : '运行名单|Run list')"
+            :name="cd ? 'cd_member' : 'ci_member'"
+            :title="label(copy.list)"
             :items="candidates.items.value"
             :selected
             :remote="candidates.remote"
@@ -192,13 +226,7 @@ onBeforeUnmount(() => controller.abort())
             "
             role="status"
           >
-            {{
-              label(
-                edit
-                  ? '暂无可选成员。请先授予项目流水线编辑权限。|No eligible members. Grant pipeline edit permission in the project first.'
-                  : '暂无可选成员。请先授予项目运行权限。|No eligible members. Grant run permission in the project first.',
-              )
-            }}
+            {{ label(copy.empty) }}
           </small>
           <small v-if="invalid" class="error" role="alert">{{
             label('请移除失效成员。|Remove ineligible members first.')
@@ -214,29 +242,21 @@ onBeforeUnmount(() => controller.abort())
         </template>
         <label v-if="clearing" class="toggle">
           <input type="checkbox" name="confirm_unrestrict" v-model="clearConfirmed" />
-          {{
-            label(
-              edit
-                ? '确认解除限制，恢复按项目权限编辑|Remove the restriction and restore project edit permissions'
-                : '确认解除限制，恢复按项目权限运行|Remove the restriction and restore project run permissions',
-            )
-          }}
+          {{ label(copy.clear) }}
         </label>
         <small class="hint">
-          {{
-            label(
-              edit
-                ? '仅限制编排修改、重命名和归档，仍须具备项目编辑权限。运行、复制和源码绑定权限不变。名单同样适用于个人令牌，平台管理员不受名单限制。|Editing, renaming and archiving still require project edit permission. Running, copying and source binding are unaffected. The list applies to token owners. Platform administrators are exempt.'
-                : '运行和重跑仍须具备对应项目权限。名单同样适用于个人令牌和 Git 触发账号，平台管理员不受名单限制。|Starting and rerunning builds still requires project permissions. The list also applies to personal token owners and Git trigger accounts. Platform administrators are exempt.',
-            )
-          }}
+          {{ label(copy.hint) }}
         </small>
       </fieldset>
       <div class="actions">
         <button type="button" :disabled="saving" @click="emit('close')">
           {{ changed ? label('放弃修改|Discard changes') : t('workspace.cancel') }}
         </button>
-        <button name="save_ci_access" class="primary" :disabled="!canSave">
+        <button
+          :name="cd ? 'save_cd_access' : 'save_ci_access'"
+          class="primary"
+          :disabled="!canSave"
+        >
           {{ label('保存权限|Save access') }}
         </button>
       </div>

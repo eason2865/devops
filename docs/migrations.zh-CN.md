@@ -39,9 +39,12 @@ kubectl --context docker-desktop -n devops exec db-0 -- psql -X -U postgres -d d
 - 使用能在事务中执行的普通 SQL，禁止自行提交事务、执行 psql 元命令或使用 `CREATE INDEX CONCURRENTLY`。索引构建可能阻塞写入，先在相近规模的备份副本演练并确认时限与维护窗口。
 - 优先添加可选列、表或索引。在安装脚本的授权段列出角色所需的最小权限。若新程序依赖新增结构，同步更新安装脚本和[后端启动检查](../backend/internal/service/database.go)中的最低版本。先验证新旧镜像均可读写，再切换应用。
 
-## 升级到 056
+## 升级到 057
 
-当前 API 和 Worker 要求至少 056。升级前暂停新构建、仓库同步和发布，等待队列排空，使用原版本备份并验证数据库与交付文件。停用旧版 API 及存量连接，按本机或[外部集群](cluster.zh-CN.md)流程完成迁移。先准备新版 Job 工具链镜像，再更新 Worker、Git 连接器、全部 API 副本、前端和操作机。确认 Worker 引用新镜像后再恢复触发器和发布。
+当前 API 和 Worker 要求至少 057。升级前暂停新构建、仓库同步和发布，等待队列排空，使用原版本备份并验证数据库与交付文件。停用旧版 API 及存量连接，按本机或[外部集群](cluster.zh-CN.md)流程完成迁移。先准备新版 Job 工具链镜像，再更新 Worker、Git 连接器、全部 API 副本、前端和操作机。确认 Worker 引用新镜像后再恢复触发器和发布。
+
+- [057](../backend/migrations/057_cd_access.sql) 为具名 CD 增加独立的[编辑和申请名单](operations.zh-CN.md#cd-流水线权限)。现有流水线沿用项目权限，审批、部署和回执保留原快照。迁移并重新授权后，替换全部 API 实例、控制台和 Worker，再设置名单。旧标签页先保存草稿并刷新。
+  - 对照原库，核对恢复校验中的 `restricted_edit_cd` 和 `restricted_request_cd`。两项分别统计 `cd_edit_policy` 和 `cd_request_policy` 中 `cardinality(member_ids)>0` 的行数。旧 API 不校验名单。任一名单非空时禁止降级到旧 API，恢复备份后需核对备份以来的授权变更。
 
 - [056](../backend/migrations/056_ci_edit_policy.sql) 增加 [CI 编辑名单](pipeline.zh-CN.md#编辑权限)。保留原有编排、运行名单及历史构建，新增编辑名单默认为空。重新执行授权脚本，API 需要读取和写入 `ci_edit_policy`，Worker 无需访问。设置编辑名单前须替换全部旧 API 实例，旧实例不会限制编排修改和归档。
   - 将恢复校验的 `restricted_edit_ci` 与原库 `SELECT count(*) FROM ci_edit_policy WHERE cardinality(member_ids)>0` 比对，并单独核对 `restricted_ci`。名单非空时保留支持 056 的版本，优先向前修复。如需整套恢复，在重新开放写入前核对备份后的编排和授权变更。

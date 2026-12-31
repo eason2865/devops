@@ -19,6 +19,7 @@ export function useChoicePages<T extends { id?: string }>(
   path: () => string,
   include: (item: T) => boolean = () => true,
   key: (item: T) => string | undefined = (item) => item.id,
+  onError?: (err: unknown) => void,
 ) {
   const selection = ref('')
   const pinned = shallowRef<T>()
@@ -89,7 +90,10 @@ export function useChoicePages<T extends { id?: string }>(
         }
       } while (cursor.value)
     } catch (err) {
-      if (!signal.aborted) error.value = explain(err)
+      if (!signal.aborted) {
+        error.value = explain(err)
+        onError?.(err)
+      }
     } finally {
       if (!signal.aborted) loading.value = false
     }

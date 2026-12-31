@@ -34,7 +34,7 @@ type principal struct {
 }
 
 func Register(m *http.ServeMux) {
-	registerCIAccess(m)
+	registerPipelineAccess(m)
 	registerPolicy(m)
 	registerInventory(m)
 	api.Handle(m, "GET /api/admin/projects", admin(directory))

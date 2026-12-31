@@ -837,6 +837,8 @@ header .appearance {
   color: var(--link);
 }
 .module {
+  display: flex;
+  align-items: stretch;
   border-radius: 8px;
   margin-bottom: 3px;
 }
@@ -844,7 +846,8 @@ header .appearance {
 .module button {
   display: flex;
   align-items: center;
-  width: 100%;
+  min-width: 0;
+  flex: 1;
   margin: 0;
   padding: 10px 12px;
   gap: 11px;
@@ -863,8 +866,14 @@ header .appearance {
   background: var(--active);
   color: var(--active-text);
 }
+.module button.branch-toggle {
+  flex: 0 0 40px;
+  justify-content: center;
+  padding: 0;
+}
 .module button .push {
-  width: 14px;
+  width: 16px;
+  margin: 0;
   color: var(--muted);
 }
 .module button[aria-expanded='true'] .push {
@@ -1099,15 +1108,6 @@ header .appearance {
   }
 }
 
-.module {
-  display: flex;
-  align-items: center;
-}
-.module button.branch-toggle {
-  width: 36px;
-  padding: 10px;
-  flex: none;
-}
 .shell > header .project-picker select {
   min-width: 0;
   max-width: 100%;

@@ -33,8 +33,6 @@ const props = defineProps<{
   path: string
   runId: string
   initialStage?: string
-  fixedStage?: string
-  paused?: boolean
   taskOptions?: Run['task_options']
 }>()
 
@@ -44,8 +42,7 @@ const toggleLabel = computed(() =>
 )
 const log = ref<RunLogs>()
 const retained = ref(false)
-const choice = ref(props.initialStage || '')
-const stage = computed(() => props.fixedStage ?? choice.value)
+const stage = ref(props.initialStage || '')
 const loading = ref(false)
 const error = ref('')
 const wrap = ref(true)
@@ -68,13 +65,15 @@ const updated = computed(() => {
 const text = computed(() =>
   selected.value
     .map((item) => {
-      const notes = props.fixedStage ? [] : [taskName(item.stage, props.taskOptions)]
+      const notes = [taskName(item.stage, props.taskOptions)]
       if (item.extended) notes.push(label('仅显示日志末尾|Showing log tail'))
       else if (item.truncated) notes.push(label('早期输出已截断|Earlier output was truncated'))
       if (!item.complete)
         notes.push(active.value ? label('实时片段|Live snapshot') : label('未完整回传|Partial log'))
       return (
-        (notes.length ? '── ' + notes.join(' · ') + ' ──\n' : '') +
+        '── ' +
+        notes.join(' · ') +
+        ' ──\n' +
         (item.content || label('此阶段无输出|No output from this stage'))
       )
     })
@@ -199,7 +198,7 @@ function mergeTails(items: StageLog[], previous: StageLog[]) {
 }
 
 async function load(full = false) {
-  if (loading.value || controller.signal.aborted || props.paused) return
+  if (loading.value || controller.signal.aborted) return
   window.clearTimeout(timer)
   loading.value = true
   try {
@@ -227,7 +226,7 @@ async function load(full = false) {
   } finally {
     loading.value = false
     const delay = error.value ? retryDelay.value : active.value ? 3 : 0
-    if (delay && !controller.signal.aborted && !document.hidden && !props.paused) {
+    if (delay && !controller.signal.aborted && !document.hidden) {
       const retryFull = full && !!error.value
       timer = window.setTimeout(() => void load(retryFull), delay * 1000)
     }
@@ -242,13 +241,6 @@ function visibilityChanged() {
   window.clearTimeout(timer)
   if (!document.hidden) void load()
 }
-watch(
-  () => props.paused,
-  (paused) => {
-    if (paused) window.clearTimeout(timer)
-    else if (!document.hidden && (!log.value || active.value || retryDelay.value)) void load()
-  },
-)
 onMounted(() => {
   void load()
   document.addEventListener('visibilitychange', visibilityChanged)
@@ -261,13 +253,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div :class="{ inline: fixedStage, fullscreen }">
+  <div :class="{ fullscreen }">
     <div class="toolbar">
-      <strong v-if="fixedStage">{{ label('节点日志|Task log') }}</strong>
       <select
-        v-else
         v-searchable
-        v-model="choice"
+        v-model="stage"
         :aria-label="label('执行阶段|Stage')"
         :disabled="!log?.items.length"
       >
@@ -349,7 +339,6 @@ onBeforeUnmount(() => {
           <RefreshCw />
         </button>
         <button
-          v-if="!fixedStage"
           type="button"
           :title="toggleLabel"
           :aria-label="toggleLabel"
@@ -360,13 +349,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <div v-if="hasMore || frequent" class="log-note">
-      <button
-        type="button"
-        v-if="hasMore"
-        class="text"
-        :disabled="loading || paused"
-        @click="expand"
-      >
+      <button type="button" v-if="hasMore" class="text" :disabled="loading" @click="expand">
         {{ label(loading && retained ? '正在加载…|Loading…' : '加载更多日志|Load retained logs') }}
       </button>
       <span v-if="frequent">{{
@@ -388,9 +371,7 @@ onBeforeUnmount(() => {
     ><template v-for="part in chunks" :key="part.index ?? 'tail'">{{ part.plain }}<mark v-if="part.hit" :class="{current:part.index===current}">{{part.hit}}</mark></template></pre>
     <p v-else-if="!error" class="empty" role="status">{{ empty }}</p>
     <div v-if="log" class="meta">
-      <span v-if="!fixedStage" class="badge" :class="log.status">{{
-        t(`runs.${log.status}`)
-      }}</span>
+      <span class="badge" :class="log.status">{{ t(`runs.${log.status}`) }}</span>
       <span v-if="updated">{{ label('更新于|Updated') }} {{ updated }}</span>
       <span v-if="error">{{ label('显示上次成功读取的日志|Showing the last available log') }}</span>
       <span v-else-if="active">{{ label('每 3 秒刷新|Refreshes every 3 s') }}</span>
@@ -461,10 +442,6 @@ mark.current {
   background: #ffca68;
   outline: 1px solid #ffca68;
 }
-.inline .log-search {
-  order: 1;
-  flex-basis: 100%;
-}
 .toolbar,
 .meta {
   display: flex;
@@ -504,32 +481,6 @@ pre {
   overflow: auto;
   tab-size: 4;
   overscroll-behavior: contain;
-}
-.inline .toolbar {
-  margin-bottom: 6px;
-}
-.inline .actions button {
-  padding: 5px;
-  min-height: 30px;
-}
-.inline .actions svg {
-  width: 16px;
-  height: 16px;
-}
-.inline pre {
-  height: auto;
-  max-height: clamp(148px, 32dvh, 320px);
-  padding: 10px 12px;
-  font-size: 12px;
-}
-.inline .empty {
-  text-align: left;
-  margin: 0;
-  padding: 8px 0;
-  color: var(--muted);
-}
-.inline .meta {
-  margin-top: 6px;
 }
 pre.wrap {
   white-space: pre-wrap;

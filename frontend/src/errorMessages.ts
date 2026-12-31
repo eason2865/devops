@@ -7,6 +7,10 @@ export const actionErrors: Record<string, string> = {
   variables_conflict: variablesConflict,
   ci_access_changed: '权限已变更，请核对最新名单后再保存。',
   invalid_ci_members: '有成员已失效或缺少相应项目权限，请核对名单后再保存。',
+  cd_access_changed: '权限已变更，请核对最新名单后再保存。',
+  invalid_cd_members: '有成员已失效或缺少相应项目权限，请核对名单后再保存。',
+  cd_edit_forbidden: '你不在编辑名单中，请联系项目维护者。',
+  cd_request_forbidden: '你不在申请名单中，请联系项目维护者。',
   ci_run_forbidden: '你不在运行名单中，请联系项目维护者。',
   ci_edit_forbidden: '你不在编辑名单中，请联系项目维护者。',
 }
@@ -16,6 +20,8 @@ export const errorMessages: Record<string, string> = {
   [actionErrors.ci_access_changed]: 'Access changed. Review the current list before saving.',
   [actionErrors.invalid_ci_members]:
     'A member is unavailable or lacks the required project permission. Check the list before saving.',
+  [actionErrors.cd_request_forbidden]:
+    'You are not on the request list. Contact a project maintainer.',
   [actionErrors.ci_run_forbidden]: 'You are not on the run list. Contact a project maintainer.',
   [actionErrors.ci_edit_forbidden]: 'You are not on the edit list. Contact a project maintainer.',
   [variablesConflict]:

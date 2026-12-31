@@ -299,6 +299,8 @@ def restore_database(directory, delivery):
             SELECT 'projects', count(*) FROM project;
             SELECT 'restricted_ci', count(*) FROM ci_run_policy WHERE cardinality(member_ids)>0;
             SELECT 'restricted_edit_ci', count(*) FROM ci_edit_policy WHERE cardinality(member_ids)>0;
+            SELECT 'restricted_edit_cd', count(*) FROM cd_edit_policy WHERE cardinality(member_ids)>0;
+            SELECT 'restricted_request_cd', count(*) FROM cd_request_policy WHERE cardinality(member_ids)>0;
             SELECT 'releases', count(*) FROM release_plan;
             SELECT 'release_plans', count(*) FROM release_batch;
             SELECT 'deployments', count(*) FROM deployment_record;

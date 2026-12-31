@@ -110,7 +110,9 @@ const showLogHint = computed(
   () => permits(props.project, 'pipeline.view') && items.value.some(needsLog),
 )
 const logHint = computed(() =>
-  label('点击构建号查看任务日志。|Select the build number to view the task log.'),
+  label(
+    '点击构建号定位任务，再点击节点旁的日志图标。|Select the build number, then the log icon beside the task.',
+  ),
 )
 function taskTitle(row: Report) {
   return row.task_name && row.task_name !== row.stage ? row.task_name : stageName(row.stage)

@@ -3,7 +3,22 @@ import vue from '@vitejs/plugin-vue'
 
 export default defineConfig(({ command, mode }) => {
   const plugins = [vue()]
-  if (command !== 'serve') return { plugins }
+  if (command !== 'serve')
+    return {
+      plugins,
+      build: {
+        rolldownOptions: {
+          output: {
+            codeSplitting: {
+              groups: [
+                { name: 'framework', test: /node_modules\/(?:@vue|vue|vue-router|@lucide)\// },
+                { name: 'messages', test: /src\/\w+Messages\.ts$/ },
+              ],
+            },
+          },
+        },
+      },
+    }
 
   // Keep the upstream address in the dev server, never in the browser bundle.
   const { DEVOPS_API_PROXY = 'http://127.0.0.1:18180' } = loadEnv(mode, process.cwd(), 'DEVOPS_')
